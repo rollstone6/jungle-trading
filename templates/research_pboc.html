@@ -194,6 +194,43 @@
         let D = null;
         let inFlight = false;
 
+        // 校验页面实际消费的字段，再写入任何 DOM 或图表。保留旧缓存的缺省/空值兜底。
+        function validateSnapshot(d) {
+            const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+            const isString = x => typeof x === 'string';
+            const check = valid => { if (!valid) throw new Error(); };
+            const fields = (row, numbers, strings = []) => {
+                check(isObject(row));
+                numbers.forEach(key => check(row[key] == null || Number.isFinite(row[key])));
+                strings.forEach(key => check(row[key] == null || isString(row[key])));
+            };
+            const rows = (items, validateRow) => {
+                if (items == null) return;
+                check(Array.isArray(items));
+                items.forEach(validateRow);
+            };
+
+            fields(d, ['parse_errors', 'tomorrow_maturity']);
+            if (d.today != null) fields(d.today, ['inflow', 'maturity']);
+            if (d.balance != null) fields(d.balance, ['total']);
+            rows(d.daily, row => {
+                fields(row, ['inflow', 'maturity', 'net', 'cum', 'index', 'rr', 'bo']);
+                check(isString(row.date) && (row.future == null || typeof row.future === 'boolean'));
+            });
+            rows(d.future_dist, row => {
+                fields(row, ['rr', 'bo']);
+                check(isString(row.month));
+            });
+            rows(d.rr_ops, row => fields(row, ['amount', 'rate', 'term_days'], ['date']));
+            rows(d.upcoming_bo, row => fields(row, ['amount', 'days_to_maturity'], ['date', 'term', 'date_maturity']));
+            if (d.points != null) {
+                check(isObject(d.points));
+                for (const key of ['status', 'outlook', 'env', 'risk']) {
+                    rows(d.points[key], point => fields(point, [], ['tone', 'title', 'text']));
+                }
+            }
+        }
+
         async function load(refresh = false) {
             if (inFlight) return;
             inFlight = true;
@@ -216,20 +253,19 @@
                 failure = '返回的数据格式有误';
                 const d = await r.json();
                 if (!d || typeof d.fetchedAt !== 'string' || !d.fetchedAt.trim()) throw new Error();
-                failure = '暂时无法显示返回的数据';
-                if (d.stale) {
-                    // 有正在展示的数据就不覆盖；首屏没有数据时才展示回退缓存。
-                    if (D) {
-                        announce('error', '刷新失败：服务端返回旧缓存。已保留当前数据，请稍后重试。');
-                    } else {
-                        render(d);
-                        D = d;
-                        announce('error', '刷新失败：当前显示旧缓存。请稍后重试。');
-                    }
+                // 已有快照时，服务端回退的旧缓存不参与发布。
+                if (d.stale && D) {
+                    announce('error', '刷新失败：服务端返回旧缓存。已保留当前数据，请稍后重试。');
                     return;
                 }
+                validateSnapshot(d);
+                failure = '暂时无法显示返回的数据';
                 render(d);
                 D = d;
+                if (d.stale) {
+                    announce('error', '刷新失败：当前显示旧缓存。请稍后重试。');
+                    return;
+                }
                 // rr_ops 已按日期倒序；today.date 在没有逆回购公告时也可能有值。
                 const latest = d.rr_ops?.[0]?.date;
                 const recent = latest ? `最近逆回购公告：${latest}` : '未收录逆回购公告';
