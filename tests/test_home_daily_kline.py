@@ -236,11 +236,11 @@ def test_bad_upstream_keeps_cache_and_indicators(home, kind):
     assert home.writes() == []
     assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
     assert charts[STOCK] == json.loads(before["kline_data"])
-    assert "截至 2026-11-13" in text
+    assert "截至 11-13" in text
 
 
 def test_revisit_keeps_legal_zero_indicators(home):
-    home.seed(last=LATEST, zeros=True)
+    home.seed(last=LATEST, short=False, zeros=True)
     home.quotes[STOCK] = "20261203150000"
     home.visit(count=2)
     assert home.daily_calls == {}
@@ -248,14 +248,22 @@ def test_revisit_keeps_legal_zero_indicators(home):
     assert home.row()["macd_hist"] == 0
 
 
-def test_shanghai_new_year_weekend_does_not_advance_legacy_cache(home):
+def test_shanghai_new_year_weekend_preserves_confirmed_cache(home):
     home.now = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)  # 上海 1 月 2 日
-    home.seed(last=date(2026, 12, 31))
+    home.seed(last=date(2026, 12, 31), short=False)
     home.quotes[STOCK] = "20261231150000"
     (text, _), = home.visit()
     assert "截至 2026-12-31" in text
     assert home.daily_calls == {}
     assert home.writes() == []
+
+
+def test_older_quote_does_not_regress_legacy_cache(home):
+    home.seed(last=LATEST)
+    home.quotes[STOCK] = "20261202150000"
+    (_, charts), = home.visit()
+    assert charts[STOCK][-1]["date"] == "12-03"
+    assert home.daily_calls == {} and home.writes() == []
 
 
 @pytest.mark.parametrize("stamp,volume", [(None, "500"), ("20261203150000", "0"),
@@ -280,7 +288,7 @@ def test_open_market_does_not_refresh_a_warm_cache(home):
     home.quotes[STOCK] = "20261203145900"
     home.upstream[STOCK] = bars_ending(LATEST)
     (text, _), = home.visit()
-    assert "截至 2026-11-13" in text
+    assert "截至 11-13" in text
     assert home.daily_calls == {}
     assert home.writes() == []
 
@@ -292,7 +300,7 @@ def test_intraday_cold_cache_bootstraps_without_provisional_bar(home):
     home.upstream[STOCK] = bars_ending(LATEST)
     (text, charts), = home.visit()
     bars = json.loads(home.row()["kline_data"])
-    assert bars and bars[-1]["date"] == "12-02"
+    assert bars and bars[-1]["date"] == "2026-12-02"
     assert len(bars) == 250
     assert "截至 2026-12-02" in text
     assert charts[STOCK] == bars
@@ -333,7 +341,7 @@ def test_stale_response_is_not_retried_until_cooldown_expires(home, monkeypatch)
     clock[0] += 61
     home.upstream[STOCK] = bars_ending(LATEST)
     (_, final), = home.visit()
-    assert final[STOCK][-1]["date"] == "12-03"
+    assert final[STOCK][-1]["date"] == "2026-12-03"
     assert home.writes() == [STOCK]
     assert home.daily_calls == {STOCK: 2}
 
@@ -363,3 +371,26 @@ def test_parallel_writer_cache_wins_over_pending_refresh(home):
     assert charts[STOCK] == other_bars == json.loads(home.row()["kline_data"])
     assert home.row()["ma3"] == 77
     assert home.writes() == [STOCK]
+
+
+def test_cross_year_long_halt_preserves_verified_year(home):
+    old, resumed = date(2026, 1, 7), date(2027, 1, 5)
+    home.seed(last=old)
+    home.now = datetime(2027, 1, 5, 8, tzinfo=timezone.utc)
+    home.quotes[STOCK] = "20270105150001"
+    home.upstream[STOCK] = bars_ending(old)[1:] + bars_ending(resumed, count=1)
+    results = home.visit(count=2)
+    assert all("截至 2027-01-05" in text for text, _ in results)
+    assert all(c[STOCK][-1]["date"] == "2027-01-05" for _, c in results)
+    assert json.loads(home.row()["kline_data"])[-1]["date"] == "2027-01-05"
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == [STOCK]
+
+
+def test_undated_legacy_cache_never_displays_future_year(home):
+    home.seed(last=date(2026, 1, 7))
+    home.now = datetime(2027, 1, 5, 8, tzinfo=timezone.utc)
+    (text, charts), = home.visit()
+    assert "截至 01-07" in text and "截至 2027-01-07" not in text
+    assert charts[STOCK][-1]["date"] == "01-07"
+    assert home.daily_calls == {} and home.writes() == []

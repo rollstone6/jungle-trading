@@ -27,12 +27,39 @@ _INDICATORS = (
 )
 
 
+def _ending_date(bars: list[dict]) -> str:
+    return str(bars[-1].get("date", "")) if bars else ""
+
+
 def cached_day(bars: list[dict], now: datetime) -> date | None:
-    if bars:
-        day, = parse_bar_date([bars[-1].get("date", "")], anchor=now)
-        if day == day:  # pandas NaT 不等于自身
-            return day.date()
-    return None
+    raw = _ending_date(bars)
+    try:
+        day = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    return day if raw == day.isoformat() and day <= now.date() else None
+
+
+def _asof_label(bars: list[dict], now: datetime) -> str:
+    confirmed = cached_day(bars, now)
+    if confirmed is not None:
+        return confirmed.isoformat()
+    # 旧缓存只有月日，未核实时不向页面报告猜测的年份。
+    raw = _ending_date(bars)
+    return raw if len(raw) == 5 else ""
+
+
+def _needs_refresh(bars: list[dict], cutoff: date, now: datetime) -> bool:
+    previous = cached_day(bars, now)
+    if previous is not None:
+        return previous < cutoff
+    legacy = _ending_date(bars)
+    if len(legacy) == 5 and cutoff < now.date():
+        # 历史报价不能覆盖可能比它更新的旧缓存；今日收盘报价则可验证未知年份。
+        upper, = parse_bar_date([legacy], anchor=now)
+        if upper == upper and cutoff < upper.date() <= now.date():
+            return False
+    return True
 
 
 def closed_day(quote: dict, now: datetime, *, bootstrap: bool = False) -> date | None:
@@ -85,7 +112,7 @@ def _read_cache(code: str, now: datetime) -> tuple[str | None, dict]:
     data = dict(row)
     raw = data.pop("kline_data")
     data["kline"] = json.loads(raw or "[]")
-    data["kline_asof"] = cached_day(data["kline"], now)
+    data["kline_asof"] = _asof_label(data["kline"], now)
     return raw, data
 
 
@@ -96,8 +123,8 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
             return {}
         bootstrap = len(old["kline"]) < 10
         cutoff = closed_day(quote, now, bootstrap=bootstrap)
-        previous = old["kline_asof"]
-        if cutoff is None or (previous is not None and previous >= cutoff):
+        previous = cached_day(old["kline"], now)
+        if cutoff is None or not _needs_refresh(old["kline"], cutoff, now):
             return old
         bars = []
         try:
@@ -116,9 +143,7 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
             _retry_after[code] = (cutoff, monotonic() + 60)
             return old
 
-        asof = date.fromisoformat(bars[-1]["date"])
-        for bar in bars:
-            bar["date"] = bar["date"][5:]
+        asof = bars[-1]["date"]
         upper, _, lower = calc_boll(bars)
         metrics = (
             *(calc_ma(bars, n) for n in _MA_PERIODS), upper, lower, *calc_kdj(bars),
@@ -139,9 +164,9 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
 
 
 async def _refresh_position(p: dict, quote: dict, now: datetime) -> None:
-    previous = p["kline_asof"] = cached_day(p["kline"], now)
+    p["kline_asof"] = _asof_label(p["kline"], now)
     cutoff = closed_day(quote, now, bootstrap=len(p["kline"]) < 10)
-    if cutoff is None or (previous is not None and previous >= cutoff):
+    if cutoff is None or not _needs_refresh(p["kline"], cutoff, now):
         return
     code = p["code"]
     job = _pending.get(code)
