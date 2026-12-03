@@ -55,19 +55,22 @@ def _needs_refresh(bars: list[dict], cutoff: date, now: datetime) -> bool:
 
 def _legacy_advances(old: list[dict], bars: list[dict]) -> bool:
     """用完整日期序列唯一定位旧末日，不按访问日补年份。"""
-    old_dates = [bar.get("date") for bar in old]
-    days = [bar["date"] for bar in bars]
+    short = len(old) < 10
+    minimum = len(old) if short else 10
+    ohlcv = ("open", "high", "low", "close", "volume")
     matches = []
-    for end, day in enumerate(days, 1):
-        overlap = min(end, len(old_dates))
-        if overlap < 10 or old_dates[-1] not in (day, day[5:]):
+    for end, bar in enumerate(bars, 1):
+        day = bar["date"]
+        overlap = min(end, len(old))
+        if overlap < minimum or old[-1].get("date") not in (day, day[5:]):
             continue
-        # 允许腾讯窗口已裁去部分旧历史，但必须吻合整个可比较的连续后缀。
-        if all(cached in (actual, actual[5:]) for cached, actual in
-               zip(old_dates[-overlap:], days[end-overlap:end])):
+        # 长缓存允许窗口裁掉旧历史；短缓存必须逐根匹配完整的日期及 OHLCV。
+        if all(cached.get("date") in (actual["date"], actual["date"][5:])
+               and (not short or all(cached.get(k) == actual[k] for k in ohlcv))
+               for cached, actual in zip(old[-overlap:], bars[end-overlap:end])):
             matches.append(end)
     # 同日不重写（即使候选成交量通过报价校验），多解或无解也不重写。
-    return len(matches) == 1 and matches[0] < len(days)
+    return len(matches) == 1 and matches[0] < len(bars)
 
 
 def closed_day(quote: dict, now: datetime, *, bootstrap: bool = False) -> date | None:
@@ -144,9 +147,9 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
         except (TimeoutError, OSError, TypeError, ValueError) as exc:
             logger.warning("持仓日K %s 拉取失败: %s", code, type(exc).__name__)
         quote_date = datetime.strptime(quote["quote_time"], "%Y%m%d%H%M%S").date()
-        # 同源日棒若连收盘报价累计成交量都没追上，仍是盘中快照。
+        # 腾讯报价累计量和日线成交量均按手比较；少一手也不能确认收盘。
         lagging = (bars and bars[-1]["date"] == quote_date.isoformat()
-                   and bars[-1]["volume"] + 1 < quote["volume"])
+                   and bars[-1]["volume"] < quote["volume"])
         # 只有盘中冷启动才能退到更早的历史日；收盘报价要求对应日棒。
         require_cutoff = quote_date == cutoff
         unverified = bars and old["kline"] and previous is None and not _legacy_advances(old["kline"], bars)

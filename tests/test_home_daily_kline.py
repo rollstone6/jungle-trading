@@ -121,7 +121,7 @@ class Home:
         if isinstance(items, Exception):
             raise items
         raw = [[b[k] for k in ("date", "open", "close", "high", "low", "volume")] for b in items]
-        return httpx.Response(200, json={"data": {symbol: {"day" if code == ETF else "qfqday": raw}}})
+        return httpx.Response(200, json={"code": 0, "data": {symbol: {"day" if code == ETF else "qfqday": raw}}})
 
     async def request(self, client):
         response = await client.get("/", params={"pw" + "d": getattr(self.main, "SITE_" + "PASSWORD")})
@@ -248,8 +248,9 @@ def test_revisit_keeps_legal_zero_indicators(home):
     assert home.row()["macd_hist"] == 0
 
 
-@pytest.mark.parametrize("status", [302, 503])
-def test_non_2xx_kline_with_valid_json_keeps_snapshot(home, monkeypatch, status):
+@pytest.mark.parametrize("status, code", [(302, 0), (503, 0), (200, 1)],
+                         ids=["redirect", "unavailable", "business-error"])
+def test_tencent_failure_with_valid_bars_keeps_snapshot(home, monkeypatch, status, code):
     home.seed()
     before = home.row()
     home.quotes[STOCK] = "20261203150000"
@@ -259,7 +260,7 @@ def test_non_2xx_kline_with_valid_json_keeps_snapshot(home, monkeypatch, status)
     async def transport(request):
         response = await original(request)
         if request.url.host == "web.ifzq.gtimg.cn":
-            return httpx.Response(status, content=response.content)
+            return httpx.Response(status, json={**response.json(), "code": code})
         return response
 
     monkeypatch.setattr(home, "transport", transport)
@@ -318,6 +319,43 @@ def test_legacy_without_matching_date_sequence_keeps_snapshot(home):
     assert home.writes() == []
     assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
     assert charts[STOCK] == json.loads(before["kline_data"])
+
+
+@pytest.mark.parametrize("case", ["advances", "duplicate", "no-match", "partial", "same-day"])
+def test_short_legacy_cache_requires_unique_full_ohlcv_alignment(home, case):
+    home.seed()
+    old = json.loads(home.row()["kline_data"])[-9:]
+    with closing(home.db.get_db()) as conn, conn:
+        conn.execute("UPDATE positions SET kline_data=? WHERE code=?", (json.dumps(old), STOCK))
+    before = home.row()
+    history = bars_ending(OLD, count=11)
+    aligned = history[-len(old):]
+    for cached, actual in zip(old, aligned):
+        assert cached["date"] == actual["date"][5:]
+        actual.update({k: v for k, v in cached.items() if k != "date"})
+    new_days = [b for b in bars_ending(LATEST) if b["date"] > OLD.isoformat()]
+    if case == "duplicate":
+        history = [{**b, "date": "2020" + b["date"][4:]} for b in aligned] + history
+    elif case == "no-match":
+        aligned[0]["volume"] += 1
+    elif case == "partial":
+        history = aligned[1:]
+    elif case == "same-day":
+        new_days = []
+    home.quotes[STOCK] = "20261113150000" if case == "same-day" else "20261203150000"
+    home.upstream[STOCK] = history + new_days
+
+    (text, charts), = home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    if case == "advances":
+        assert home.writes() == [STOCK, STOCK]  # Fixture write, then refresh write.
+        assert charts[STOCK] == json.loads(home.row()["kline_data"])
+        assert charts[STOCK][-1]["date"] == LATEST.isoformat()
+        assert f"截至 {LATEST}" in text
+    else:
+        assert home.writes() == [STOCK]
+        assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+        assert charts[STOCK] == old
 
 
 @pytest.mark.parametrize("stamp,volume", [(None, "500"), ("20261203150000", "0"),
@@ -419,6 +457,40 @@ def test_same_day_bar_with_lagging_volume_is_not_final(home):
     (_, charts), = home.visit()
     assert charts[STOCK][-1]["date"] == "11-13"
     assert home.writes() == []
+
+
+def test_closing_last_lot_must_arrive_before_daily_cache_is_written(home, monkeypatch):
+    daily = importlib.import_module("app.services.home_daily")
+    clock = [100.0]
+    monkeypatch.setattr(daily, "monotonic", lambda: clock[0])
+    home.seed(short=False)
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    home.quote_volumes[STOCK] = "1001"
+    home.upstream[STOCK] = bars_ending(LATEST, price=20)
+
+    (_, charts), = home.visit()
+    assert charts[STOCK] == json.loads(before["kline_data"])
+    # The existing realtime path may advance quote volume, but nothing else.
+    assert home.row() == {**before, "volume": 1001}
+    assert home.writes() == []
+    assert home.daily_calls == {STOCK: 1}
+
+    home.upstream[STOCK][-1]["volume"] = 1001
+    home.visit()  # Still in cooldown.
+    assert home.daily_calls == {STOCK: 1}
+    clock[0] += 61
+    (_, recovered), (_, repeated) = home.visit(count=2)
+    after = home.row()
+    assert recovered[STOCK] == repeated[STOCK] == json.loads(after["kline_data"])
+    assert recovered[STOCK][-1]["date"] == LATEST.isoformat()
+    assert recovered[STOCK][-1]["volume"] == 1001
+    assert after["ma3"] != before["ma3"]
+    assert {k: v for k, v in after.items() if k not in DAILY_FIELDS} == {
+        k: v for k, v in {**before, "volume": 1001}.items() if k not in DAILY_FIELDS
+    }
+    assert home.writes() == [STOCK]
+    assert home.daily_calls == {STOCK: 2}
 
 
 def test_parallel_writer_cache_wins_over_pending_refresh(home):
