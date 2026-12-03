@@ -1,0 +1,365 @@
+"""Offline homepage ASGI regression tests (actual SQLite and SSR, no lifespan)."""
+import asyncio
+import importlib
+import json
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+from html.parser import HTMLParser
+
+import httpx
+import pytest
+
+
+STOCK = "300251"
+ETF = "513310"
+OLD = date(2026, 11, 13)
+LATEST = date(2026, 12, 3)
+DAILY_FIELDS = {
+    "kline_data", "ma3", "ma8", "ma20", "ma60", "ma120", "ma250",
+    "boll_upper", "boll_lower", "kdj_k", "kdj_d", "kdj_j", "macd_dif",
+    "macd_dea", "macd_hist", "regime_label", "volume_ratio",
+}
+
+
+def bars_ending(end, count=251, price=10):
+    bars = []
+    while len(bars) < count:
+        if end.weekday() < 5:
+            px = round(price + (count - len(bars)) / 100, 2)
+            bars.append(dict(date=end.isoformat(), open=px, close=px,
+                             low=px-1, high=px+1, volume=1000-len(bars)))
+        end -= timedelta(days=1)
+    return bars[::-1]
+
+
+class ChartParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.charts = {}
+        self.code = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if attrs.get("id", "").startswith("kcard-"):
+            self.code = attrs["id"].removeprefix("kcard-")
+        if "data-kline" in attrs:
+            self.charts[self.code] = json.loads(attrs["data-kline"])
+
+
+class Home:
+    def __init__(self, main, db):
+        self.main = main
+        self.db = db
+        self.now = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
+        self.quotes = {}
+        self.quote_volumes = {}
+        self.upstream = {}
+        self.daily_calls = Counter()
+        self.delay = 0
+        self.active = self.peak = 0
+        self.on_fetch = None
+
+    def seed(self, code=STOCK, last=OLD, *, short=True, zeros=False):
+        bars = bars_ending(last) if last else []
+        if short:
+            for bar in bars:
+                bar["date"] = bar["date"][5:]
+        with closing(self.db.get_db()) as conn, conn:
+            conn.execute("""INSERT INTO positions
+                (code, name, sector, quantity, cost_price, latest_price, change_pct,
+                 high, low, open_price, volume, news, quote_time, kline_data)
+                VALUES (?, '样本', '测试板块', 250, 12.5, 23, 1, 24, 22, 22.5, 500,
+                        ?, '2026-12-03 15:00:00', ?)""",
+                (code, '[{"title":"fixture"}]', json.dumps(bars)))
+            conn.execute("""UPDATE positions SET ma3=99, ma8=99, ma20=99, ma60=99,
+                         ma120=99, ma250=99, boll_upper=99, boll_lower=99,
+                         kdj_k=99, kdj_d=99, kdj_j=99, macd_dif=99, macd_dea=99,
+                         macd_hist=?, regime_label='旧分类', volume_ratio=99 WHERE code=?""",
+                         (0 if zeros else 99, code))
+            conn.executescript("""CREATE TABLE IF NOT EXISTS daily_writes (code TEXT);
+                CREATE TRIGGER IF NOT EXISTS watch_daily AFTER UPDATE OF kline_data ON positions
+                BEGIN INSERT INTO daily_writes VALUES (NEW.code); END;""")
+
+    def row(self, code=STOCK):
+        with closing(self.db.get_db()) as conn:
+            return dict(conn.execute("SELECT * FROM positions WHERE code=?", (code,)).fetchone())
+
+    def writes(self):
+        with closing(self.db.get_db()) as conn:
+            return [r[0] for r in conn.execute("SELECT code FROM daily_writes ORDER BY rowid")]
+
+    async def transport(self, request):
+        if request.url.host == "qt.gtimg.cn":
+            lines = []
+            for code, stamp in self.quotes.items():
+                fields = [""] * 45
+                for i, val in {1: "样本", 3: "23", 5: "22.5", 6: self.quote_volumes.get(code, "500"), 30: stamp,
+                               32: "1", 33: "24", 34: "22"}.items():
+                    fields[i] = val
+                prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
+                lines.append(f'v_{prefix}{code}="' + "~".join(fields) + '";')
+            return httpx.Response(200, text="\n".join(lines))
+        if request.url.host == "finance.pae.baidu.com":
+            return httpx.Response(403, json={})
+        if request.url.host != "web.ifzq.gtimg.cn":
+            pytest.fail(f"unexpected outbound HTTP host: {request.url.host}")
+        symbol, period, _, _, count, adjust = request.url.params["param"].split(",")
+        assert period == "day" and int(count) >= 250 and adjust == "qfq"
+        code = symbol[2:]
+        self.daily_calls[code] += 1
+        if self.on_fetch:
+            self.on_fetch(code)
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await asyncio.sleep(self.delay)
+        finally:
+            self.active -= 1
+        items = self.upstream[code]
+        if isinstance(items, Exception):
+            raise items
+        raw = [[b[k] for k in ("date", "open", "close", "high", "low", "volume")] for b in items]
+        return httpx.Response(200, json={"data": {symbol: {"day" if code == ETF else "qfqday": raw}}})
+
+    async def request(self, client):
+        response = await client.get("/", params={"pw" + "d": getattr(self.main, "SITE_" + "PASSWORD")})
+        assert response.status_code == 200
+        parser = ChartParser()
+        parser.feed(response.text)
+        return response.text, parser.charts
+
+    def visit(self, count=1):
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.main.app),
+                                         base_url="http://127.0.0.1", trust_env=False) as client:
+                return [await self.request(client) for _ in range(count)]
+        return asyncio.run(run())
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    path = tmp_path / "fixture.sqlite"
+    decoy = tmp_path / "wrong.sqlite"
+    real_connect = sqlite3.connect
+    with closing(real_connect(decoy)) as conn, conn:
+        conn.execute("CREATE TABLE sentinel (value TEXT)")
+        conn.execute("INSERT INTO sentinel VALUES ('untouched')")
+    decoy_before = decoy.read_bytes()
+    opened = []
+
+    def guarded_connect(name, *args, **kwargs):
+        assert str(name) == str(path), "test SQLite connection escaped fixture path"
+        opened.append(name)
+        conn = real_connect(name, *args, **kwargs)
+        assert conn.execute("PRAGMA database_list").fetchone()[2] == str(path)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", guarded_connect)
+    with pytest.raises(AssertionError, match="escaped fixture path"):
+        sqlite3.connect(decoy)
+    monkeypatch.setenv("SITE_" + "PASSWORD", "fixture")
+    db = importlib.import_module("app.models.database")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    main = importlib.import_module("app.main")
+    if hasattr(main, "refresh_positions"):
+        daily = importlib.import_module("app.services.home_daily")
+        monkeypatch.setattr(daily, "_slots", asyncio.Semaphore(4))
+        monkeypatch.setattr(daily, "_retry_after", {})
+        monkeypatch.setattr(daily, "_pending", {})
+    monkeypatch.setattr(main, "_start_scheduler", lambda: pytest.fail("scheduler must not run"))
+    assert main._scheduler is None
+    db.init_db()
+    fixture = Home(main, db)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixture.now.astimezone(tz) if tz else fixture.now.replace(tzinfo=None)
+
+    async def offline_transport(_transport, request):
+        return await fixture.transport(request)
+
+    monkeypatch.setattr(main, "datetime", Clock)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", offline_transport)
+    yield fixture
+    assert opened and path.is_file()
+    assert main._scheduler is None
+    assert decoy.read_bytes() == decoy_before
+
+
+def test_closed_quote_refreshes_full_cache_and_ssr(home):
+    home.seed()
+    before = home.row()
+    assert len(json.loads(before["kline_data"])) == 251
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(LATEST, price=20)
+    (text, charts), = home.visit()
+    after = home.row()
+    bars = json.loads(after["kline_data"])
+    assert bars[-1]["date"].endswith("12-03"), "首页未写回该标的已收盘日K"
+    assert charts[STOCK] == bars
+    assert "截至 2026-12-03" in text
+    assert {k: v for k, v in before.items() if k not in DAILY_FIELDS | {"updated_at"}} == {
+        k: v for k, v in after.items() if k not in DAILY_FIELDS | {"updated_at"}}
+    from app.services.market import calc_ma, calc_boll, calc_kdj, calc_macd, calc_volume_ratio
+    from app.services.regime import classify_regime
+    for n in (3, 8, 20, 60, 120, 250):
+        assert after[f"ma{n}"] == calc_ma(bars, n)
+    assert (after["boll_upper"], after["boll_lower"]) == calc_boll(bars)[::2]
+    assert tuple(after[f"kdj_{k}"] for k in ("k", "d", "j")) == calc_kdj(bars)
+    assert tuple(after[f"macd_{k}"] for k in ("dif", "dea", "hist")) == calc_macd(bars)
+    assert after["volume_ratio"] == calc_volume_ratio(bars)
+    assert after["regime_label"] == classify_regime(bars)["label"]
+    assert home.writes() == [STOCK]
+
+
+@pytest.mark.parametrize("kind", ["empty", "stale", "short", "exception", "bad-date", "nan", "reversed"])
+def test_bad_upstream_keeps_cache_and_indicators(home, kind):
+    home.seed()
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    fresh = bars_ending(LATEST)
+    if kind == "bad-date":
+        fresh[-1]["date"] = "bad-date"
+    if kind == "nan":
+        # Tencent numeric values are ordinarily JSON strings.
+        fresh[-1]["close"] = "NaN"
+    home.upstream[STOCK] = {
+        "empty": [], "stale": bars_ending(OLD), "short": fresh[-249:],
+        "exception": httpx.ConnectError("fixture outage"),
+        "bad-date": fresh, "nan": fresh, "reversed": fresh[::-1],
+    }[kind]
+    (text, charts), = home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == []
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+    assert charts[STOCK] == json.loads(before["kline_data"])
+    assert "截至 2026-11-13" in text
+
+
+def test_revisit_keeps_legal_zero_indicators(home):
+    home.seed(last=LATEST, zeros=True)
+    home.quotes[STOCK] = "20261203150000"
+    home.visit(count=2)
+    assert home.daily_calls == {}
+    assert home.writes() == []
+    assert home.row()["macd_hist"] == 0
+
+
+def test_shanghai_new_year_weekend_does_not_advance_legacy_cache(home):
+    home.now = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)  # 上海 1 月 2 日
+    home.seed(last=date(2026, 12, 31))
+    home.quotes[STOCK] = "20261231150000"
+    (text, _), = home.visit()
+    assert "截至 2026-12-31" in text
+    assert home.daily_calls == {}
+    assert home.writes() == []
+
+
+@pytest.mark.parametrize("stamp,volume", [(None, "500"), ("20261203150000", "0"),
+                                         ("202612031501xx", "500"), ("20261204150000", "500")])
+def test_each_ticker_needs_its_own_valid_quote(home, stamp, volume):
+    home.seed(STOCK)
+    home.seed(ETF)
+    home.quotes[ETF] = "20261203150000"
+    home.upstream[ETF] = bars_ending(LATEST)
+    if stamp is not None:
+        home.quotes[STOCK] = stamp
+        home.quote_volumes[STOCK] = volume
+    home.visit()
+    assert home.daily_calls == {ETF: 1}
+    assert home.writes() == [ETF]
+    assert json.loads(home.row()["kline_data"])[-1]["date"] == "11-13"
+
+
+def test_open_market_does_not_refresh_a_warm_cache(home):
+    home.now = datetime(2026, 12, 3, 6, 59, tzinfo=timezone.utc)
+    home.seed()
+    home.quotes[STOCK] = "20261203145900"
+    home.upstream[STOCK] = bars_ending(LATEST)
+    (text, _), = home.visit()
+    assert "截至 2026-11-13" in text
+    assert home.daily_calls == {}
+    assert home.writes() == []
+
+
+def test_intraday_cold_cache_bootstraps_without_provisional_bar(home):
+    home.now = datetime(2026, 12, 3, 6, 59, tzinfo=timezone.utc)
+    home.seed(last=None)
+    home.quotes[STOCK] = "20261203145900"
+    home.upstream[STOCK] = bars_ending(LATEST)
+    (text, charts), = home.visit()
+    bars = json.loads(home.row()["kline_data"])
+    assert bars and bars[-1]["date"] == "12-02"
+    assert len(bars) == 250
+    assert "截至 2026-12-02" in text
+    assert charts[STOCK] == bars
+    assert home.writes() == [STOCK]
+
+
+def test_parallel_requests_share_fetches_with_four_slot_limit(home):
+    codes = [f"6000{i:02d}" for i in range(8)]
+    home.delay = 0.03
+    for code in codes:
+        home.seed(code)
+        home.quotes[code] = "20261203150000"
+        home.upstream[code] = bars_ending(LATEST)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=home.main.app),
+                                     base_url="http://127.0.0.1", trust_env=False) as client:
+            await asyncio.gather(*(home.request(client) for _ in range(6)))
+
+    asyncio.run(run())
+    assert home.daily_calls == dict.fromkeys(codes, 1)
+    assert Counter(home.writes()) == dict.fromkeys(codes, 1)
+    assert home.peak == 4
+
+
+def test_stale_response_is_not_retried_until_cooldown_expires(home, monkeypatch):
+    daily = importlib.import_module("app.services.home_daily")
+    clock = [100.0]
+    monkeypatch.setattr(daily, "monotonic", lambda: clock[0])
+    home.seed()
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(date(2026, 12, 2))
+    (_, first), (_, second) = home.visit(count=2)
+    assert first[STOCK] == second[STOCK] == json.loads(home.row()["kline_data"])
+    assert first[STOCK][-1]["date"] == "11-13"
+    assert home.writes() == []
+    assert home.daily_calls == {STOCK: 1}
+    clock[0] += 61
+    home.upstream[STOCK] = bars_ending(LATEST)
+    (_, final), = home.visit()
+    assert final[STOCK][-1]["date"] == "12-03"
+    assert home.writes() == [STOCK]
+    assert home.daily_calls == {STOCK: 2}
+
+
+def test_same_day_bar_with_lagging_volume_is_not_final(home):
+    home.seed()
+    home.quotes[STOCK] = "20261203160000"
+    home.upstream[STOCK] = bars_ending(LATEST)
+    home.quote_volumes[STOCK] = "1200"  # Last upstream bar has only 1000 lots.
+    (_, charts), = home.visit()
+    assert charts[STOCK][-1]["date"] == "11-13"
+    assert home.writes() == []
+
+
+def test_parallel_writer_cache_wins_over_pending_refresh(home):
+    home.seed()
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(LATEST)
+    other_bars = [{**b, "date": b["date"][5:]} for b in bars_ending(LATEST, price=77)]
+
+    def competing_write(code):
+        with closing(home.db.get_db()) as conn, conn:
+            conn.execute("UPDATE positions SET kline_data=?, ma3=77 WHERE code=?", (json.dumps(other_bars), code))
+
+    home.on_fetch = competing_write
+    (_, charts), = home.visit()
+    assert charts[STOCK] == other_bars == json.loads(home.row()["kline_data"])
+    assert home.row()["ma3"] == 77
+    assert home.writes() == [STOCK]

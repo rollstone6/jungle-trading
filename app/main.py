@@ -19,10 +19,10 @@ from pydantic import BaseModel
 
 from app.models.database import init_db, get_db
 from app.services.market import (
-    fetch_realtime_tencent, fetch_kline_baidu, fetch_news_eastmoney,
-    calc_ma, calc_boll, calc_kdj, calc_macd, calc_volume_ratio
+    fetch_realtime_tencent, fetch_news_eastmoney,
 )
 from app.services import etf_flow
+from app.services.home_daily import SHANGHAI, refresh_positions
 from app.services.portfolio import (
     get_account, get_all_positions, calc_position_metrics, calc_boundary_proximity,
     build_tech_pills,
@@ -312,65 +312,7 @@ async def index(request: Request, pwd: str = Depends(check_password)):
     conn.commit()
     conn.close()
 
-    # Fetch kline for each if not cached or recalculate indicators
-    conn = get_db()
-    for p in positions:
-        # 检查是否缺少技术指标字段（新表结构）
-        needs_indicators = not all([
-            p.get("ma3"), p.get("ma8"), p.get("ma20"), p.get("ma60"),
-            p.get("ma120"), p.get("ma250"), p.get("boll_upper"),
-            p.get("kdj_k"), p.get("kdj_d"), p.get("kdj_j"),
-            p.get("macd_dif"), p.get("macd_dea"), p.get("macd_hist")
-        ])
-        
-        # 如果没有K线或需要重新计算指标
-        if not p["kline"] or len(p["kline"]) < 10 or needs_indicators:
-            klines = await fetch_kline_baidu(p["code"], 250)
-            if klines:
-                p["kline"] = klines
-                # 计算技术指标
-                p["ma3"] = calc_ma(klines, 3)
-                p["ma8"] = calc_ma(klines, 8)
-                p["ma20"] = calc_ma(klines, 20)
-                p["ma60"] = calc_ma(klines, 60)
-                p["ma120"] = calc_ma(klines, 120)
-                p["ma250"] = calc_ma(klines, 250)
-                p["volume_ratio"] = calc_volume_ratio(klines)
-                
-                # 布林带
-                boll_upper, _, boll_lower = calc_boll(klines)
-                p["boll_upper"] = boll_upper
-                p["boll_lower"] = boll_lower
-                
-                # KDJ
-                kdj_k, kdj_d, kdj_j = calc_kdj(klines)
-                p["kdj_k"] = kdj_k
-                p["kdj_d"] = kdj_d
-                p["kdj_j"] = kdj_j
-                
-                # MACD
-                macd_dif, macd_dea, macd_hist = calc_macd(klines)
-                p["macd_dif"] = macd_dif
-                p["macd_dea"] = macd_dea
-                p["macd_hist"] = macd_hist
-                
-                # 走势分类
-                from app.services.regime import classify_regime
-                regime_info = classify_regime(klines)
-                p["regime_label"] = regime_info.get("label", "")
-                
-                conn.execute("""
-                    UPDATE positions SET kline_data=?, ma3=?, ma8=?, ma20=?, ma60=?, ma120=?, ma250=?,
-                        boll_upper=?, boll_lower=?, kdj_k=?, kdj_d=?, kdj_j=?,
-                        macd_dif=?, macd_dea=?, macd_hist=?, regime_label=?, volume_ratio=?
-                    WHERE code=?
-                """, (json.dumps(klines), p["ma3"], p["ma8"], p["ma20"], p["ma60"], 
-                      p["ma120"], p["ma250"], boll_upper, boll_lower,
-                      kdj_k, kdj_d, kdj_j, macd_dif, macd_dea, macd_hist,
-                      p["regime_label"], p["volume_ratio"], p["code"]))
-                conn.commit()  # 即写即提交：不跨后续网络 await 持有写锁
-    conn.commit()
-    conn.close()
+    await refresh_positions(positions, quotes, datetime.now(SHANGHAI))
 
     # Fetch news if not cached
     conn = get_db()

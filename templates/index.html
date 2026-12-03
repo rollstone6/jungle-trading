@@ -862,7 +862,7 @@
                     {% if pos.kline %}
                     <div class="kline-card collapsed" id="kcard-{{ pos.code }}">
                         <button class="kline-head kline-toggle" type="button" aria-expanded="false" aria-controls="kcard-{{ pos.code }}">
-                            <strong>日K</strong>
+                            <strong>日K{% if pos.kline_asof %} · 截至 {{ pos.kline_asof }}{% endif %}</strong>
                             <span class="kchev">▸ 展开</span>
                         </button>
                         <div class="mini-kline" data-kline='{{ pos.kline|tojson }}'></div>
