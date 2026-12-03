@@ -9,7 +9,6 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from app.models.database import get_db
-from app.services.dates import parse_bar_date
 from app.services.market import (
     calc_boll, calc_kdj, calc_ma, calc_macd, calc_volume_ratio, fetch_kline_tencent,
 )
@@ -51,15 +50,24 @@ def _asof_label(bars: list[dict], now: datetime) -> str:
 
 def _needs_refresh(bars: list[dict], cutoff: date, now: datetime) -> bool:
     previous = cached_day(bars, now)
-    if previous is not None:
-        return previous < cutoff
-    legacy = _ending_date(bars)
-    if len(legacy) == 5 and cutoff < now.date():
-        # 历史报价不能覆盖可能比它更新的旧缓存；今日收盘报价则可验证未知年份。
-        upper, = parse_bar_date([legacy], anchor=now)
-        if upper == upper and cutoff < upper.date() <= now.date():
-            return False
-    return True
+    return previous is None or previous < cutoff
+
+
+def _legacy_advances(old: list[dict], bars: list[dict]) -> bool:
+    """用完整日期序列唯一定位旧末日，不按访问日补年份。"""
+    old_dates = [bar.get("date") for bar in old]
+    days = [bar["date"] for bar in bars]
+    matches = []
+    for end, day in enumerate(days, 1):
+        overlap = min(end, len(old_dates))
+        if overlap < 10 or old_dates[-1] not in (day, day[5:]):
+            continue
+        # 允许腾讯窗口已裁去部分旧历史，但必须吻合整个可比较的连续后缀。
+        if all(cached in (actual, actual[5:]) for cached, actual in
+               zip(old_dates[-overlap:], days[end-overlap:end])):
+            matches.append(end)
+    # 同日不重写（即使候选成交量通过报价校验），多解或无解也不重写。
+    return len(matches) == 1 and matches[0] < len(days)
 
 
 def closed_day(quote: dict, now: datetime, *, bootstrap: bool = False) -> date | None:
@@ -81,7 +89,7 @@ def closed_day(quote: dict, now: datetime, *, bootstrap: bool = False) -> date |
 
 
 async def fetch_closed_bars(code: str, cutoff: date, previous: date | None, minimum: int) -> list[dict]:
-    raw = await fetch_kline_tencent(code, days=275, full_date=True)
+    raw = await fetch_kline_tencent(code, days=275, full_date=True, require_success=True)
     bars = []
     latest = date.min
     for bar in raw:
@@ -139,7 +147,10 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
         # 同源日棒若连收盘报价累计成交量都没追上，仍是盘中快照。
         lagging = (bars and bars[-1]["date"] == quote_date.isoformat()
                    and bars[-1]["volume"] + 1 < quote["volume"])
-        if not bars or lagging or (not bootstrap and bars[-1]["date"] != cutoff.isoformat()):
+        # 只有盘中冷启动才能退到更早的历史日；收盘报价要求对应日棒。
+        require_cutoff = quote_date == cutoff
+        unverified = bars and old["kline"] and previous is None and not _legacy_advances(old["kline"], bars)
+        if not bars or lagging or unverified or (require_cutoff and bars[-1]["date"] != cutoff.isoformat()):
             _retry_after[code] = (cutoff, monotonic() + 60)
             return old
 

@@ -154,11 +154,14 @@ async def fetch_kline_baidu(code: str, days: int = 120) -> list[dict]:
     return await fetch_kline_tencent(code, days)
 
 
-async def fetch_kline_tencent(code: str, days: int = 120, full_date: bool = False) -> list[dict]:
+async def fetch_kline_tencent(
+    code: str, days: int = 120, full_date: bool = False, *, require_success: bool = False,
+) -> list[dict]:
     """腾讯日K线 - 备用
 
     full_date=True 时保留完整 YYYY-MM-DD 日期（跨年的长周期数据回测用），
     默认仍归一化为 MM-DD（持仓缓存格式）。
+    首页写缓存时可要求 HTTP 2xx；其他调用方保留原行为。
     """
     prefix = "sh" if code.startswith(("6", "5", "9")) else "sz"
     url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={prefix}{code},day,,,{days},qfq"
@@ -166,6 +169,8 @@ async def fetch_kline_tencent(code: str, days: int = 120, full_date: bool = Fals
     async with _client(timeout=15) as client:
         try:
             resp = await client.get(url)
+            if require_success:
+                resp.raise_for_status()
             data = resp.json()
             kline_key = f"{prefix}{code}"
             day_data = data.get("data", {}).get(kline_key, {})

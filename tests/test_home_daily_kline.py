@@ -248,6 +248,28 @@ def test_revisit_keeps_legal_zero_indicators(home):
     assert home.row()["macd_hist"] == 0
 
 
+@pytest.mark.parametrize("status", [302, 503])
+def test_non_2xx_kline_with_valid_json_keeps_snapshot(home, monkeypatch, status):
+    home.seed()
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(LATEST)
+    original = home.transport
+
+    async def transport(request):
+        response = await original(request)
+        if request.url.host == "web.ifzq.gtimg.cn":
+            return httpx.Response(status, content=response.content)
+        return response
+
+    monkeypatch.setattr(home, "transport", transport)
+    (_, charts), = home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == []
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+    assert charts[STOCK] == json.loads(before["kline_data"])
+
+
 def test_shanghai_new_year_weekend_preserves_confirmed_cache(home):
     home.now = datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc)  # 上海 1 月 2 日
     home.seed(last=date(2026, 12, 31), short=False)
@@ -261,9 +283,41 @@ def test_shanghai_new_year_weekend_preserves_confirmed_cache(home):
 def test_older_quote_does_not_regress_legacy_cache(home):
     home.seed(last=LATEST)
     home.quotes[STOCK] = "20261202150000"
+    home.upstream[STOCK] = bars_ending(date(2026, 12, 2))
     (_, charts), = home.visit()
     assert charts[STOCK][-1]["date"] == "12-03"
-    assert home.daily_calls == {} and home.writes() == []
+    assert home.writes() == []
+
+
+def test_legacy_same_day_keeps_complete_snapshot(home):
+    home.seed(last=LATEST)
+    old = json.loads(home.row()["kline_data"])
+    old[-1]["volume"] = 1600
+    with closing(home.db.get_db()) as conn, conn:
+        conn.execute("UPDATE positions SET kline_data=? WHERE code=?", (json.dumps(old), STOCK))
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    home.quote_volumes[STOCK] = "1000"
+    home.upstream[STOCK] = bars_ending(LATEST, price=20)
+    (_, charts), = home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == [STOCK]  # Only the fixture's write above.
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+    assert charts[STOCK] == old
+
+
+def test_legacy_without_matching_date_sequence_keeps_snapshot(home):
+    home.seed()
+    # Same terminal month/day in the new series, but not the same trading-day sequence.
+    fresh = [b for b in bars_ending(LATEST, count=260) if b["date"] != "2026-11-12"]
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = fresh
+    (_, charts), = home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == []
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+    assert charts[STOCK] == json.loads(before["kline_data"])
 
 
 @pytest.mark.parametrize("stamp,volume", [(None, "500"), ("20261203150000", "0"),
@@ -305,6 +359,17 @@ def test_intraday_cold_cache_bootstraps_without_provisional_bar(home):
     assert "截至 2026-12-02" in text
     assert charts[STOCK] == bars
     assert home.writes() == [STOCK]
+
+
+def test_closed_quote_does_not_bootstrap_with_stale_bars(home):
+    home.seed(last=None)
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(OLD)
+    home.visit(count=2)
+    assert home.writes() == []
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+    assert home.daily_calls == {STOCK: 1}
 
 
 def test_parallel_requests_share_fetches_with_four_slot_limit(home):
@@ -373,16 +438,17 @@ def test_parallel_writer_cache_wins_over_pending_refresh(home):
     assert home.writes() == [STOCK]
 
 
-def test_cross_year_long_halt_preserves_verified_year(home):
-    old, resumed = date(2026, 1, 7), date(2027, 1, 5)
+@pytest.mark.parametrize("old_day,resumed_day,visit_day", [(7, 5, 5), (9, 8, 11)])
+def test_cross_year_long_halt_preserves_verified_year(home, old_day, resumed_day, visit_day):
+    old, resumed = date(2026, 1, old_day), date(2027, 1, resumed_day)
     home.seed(last=old)
-    home.now = datetime(2027, 1, 5, 8, tzinfo=timezone.utc)
-    home.quotes[STOCK] = "20270105150001"
+    home.now = datetime(2027, 1, visit_day, 8, tzinfo=timezone.utc)
+    home.quotes[STOCK] = f"{resumed:%Y%m%d}150001"
     home.upstream[STOCK] = bars_ending(old)[1:] + bars_ending(resumed, count=1)
     results = home.visit(count=2)
-    assert all("截至 2027-01-05" in text for text, _ in results)
-    assert all(c[STOCK][-1]["date"] == "2027-01-05" for _, c in results)
-    assert json.loads(home.row()["kline_data"])[-1]["date"] == "2027-01-05"
+    assert all(f"截至 {resumed}" in text for text, _ in results)
+    assert all(c[STOCK][-1]["date"] == resumed.isoformat() for _, c in results)
+    assert json.loads(home.row()["kline_data"])[-1]["date"] == resumed.isoformat()
     assert home.daily_calls == {STOCK: 1}
     assert home.writes() == [STOCK]
 
