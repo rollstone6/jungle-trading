@@ -30,13 +30,17 @@ def _ending_date(bars: list[dict]) -> str:
     return str(bars[-1].get("date", "")) if bars else ""
 
 
-def cached_day(bars: list[dict], now: datetime) -> date | None:
-    raw = _ending_date(bars)
+def _iso_day(raw: str) -> date | None:
     try:
         day = date.fromisoformat(raw)
     except ValueError:
         return None
-    return day if raw == day.isoformat() and day <= now.date() else None
+    return day if raw == day.isoformat() else None
+
+
+def cached_day(bars: list[dict], now: datetime) -> date | None:
+    day = _iso_day(_ending_date(bars))
+    return day if day is not None and day <= now.date() else None
 
 
 def _asof_label(bars: list[dict], now: datetime) -> str:
@@ -71,6 +75,14 @@ def _legacy_advances(old: list[dict], bars: list[dict]) -> bool:
             matches.append(end)
     # 同日不重写（即使候选成交量通过报价校验），多解或无解也不重写。
     return len(matches) == 1 and matches[0] < len(bars)
+
+
+def _drops_cached_day(old: list[dict], bars: list[dict]) -> bool:
+    # 只守住重叠窗口内已知的交易日，不猜旧年份，也不比较复权价格。
+    first, last = bars[0]["date"], bars[-1]["date"]
+    dates = {bar["date"] for bar in bars}
+    return any(first <= day <= last and day not in dates and _iso_day(day) is not None
+               for bar in old if isinstance(day := bar.get("date"), str))
 
 
 def closed_day(quote: dict, now: datetime, *, bootstrap: bool = False) -> date | None:
@@ -153,7 +165,8 @@ async def _refresh(code: str, quote: dict, now: datetime) -> dict:
         # 只有盘中冷启动才能退到更早的历史日；收盘报价要求对应日棒。
         require_cutoff = quote_date == cutoff
         unverified = bars and old["kline"] and previous is None and not _legacy_advances(old["kline"], bars)
-        if not bars or lagging or unverified or (require_cutoff and bars[-1]["date"] != cutoff.isoformat()):
+        if (not bars or lagging or unverified or (require_cutoff and bars[-1]["date"] != cutoff.isoformat())
+                or _drops_cached_day(old["kline"], bars)):
             _retry_after[code] = (cutoff, monotonic() + 60)
             return old
 

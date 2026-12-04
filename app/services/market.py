@@ -161,7 +161,7 @@ async def fetch_kline_tencent(
 
     full_date=True 时保留完整 YYYY-MM-DD 日期（跨年的长周期数据回测用），
     默认仍归一化为 MM-DD（持仓缓存格式）。
-    首页写缓存时要求 HTTP 2xx 且无显式业务错误；其他调用方保留原行为。
+    首页写缓存时要求 HTTP 2xx、无显式业务错误且日棒列齐全；其他调用方保留原行为。
     """
     prefix = "sh" if code.startswith(("6", "5", "9")) else "sz"
     url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={prefix}{code},day,,,{days},qfq"
@@ -180,6 +180,8 @@ async def fetch_kline_tencent(
             raw = day_data.get("qfqday") or day_data.get("day") or []
             klines = []
             for item in raw:
+                if require_success and (not isinstance(item, list) or len(item) < 6):
+                    return []
                 date_str = item[0]
                 # Normalize date to MM-DD unless full_date requested
                 if not full_date and len(date_str) >= 10:

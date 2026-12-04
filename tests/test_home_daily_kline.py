@@ -471,8 +471,11 @@ def test_closing_last_lot_must_arrive_before_daily_cache_is_written(home, monkey
 
     (_, charts), = home.visit()
     assert charts[STOCK] == json.loads(before["kline_data"])
-    # The existing realtime path may advance quote volume, but nothing else.
-    assert home.row() == {**before, "volume": 1001}
+    # The existing realtime path can update quote volume and its row timestamp.
+    comparable = before.keys() - {"updated_at"}
+    quoted = {**before, "volume": 1001}
+    current = home.row()
+    assert {k: current[k] for k in comparable} == {k: quoted[k] for k in comparable}
     assert home.writes() == []
     assert home.daily_calls == {STOCK: 1}
 
@@ -486,11 +489,99 @@ def test_closing_last_lot_must_arrive_before_daily_cache_is_written(home, monkey
     assert recovered[STOCK][-1]["date"] == LATEST.isoformat()
     assert recovered[STOCK][-1]["volume"] == 1001
     assert after["ma3"] != before["ma3"]
-    assert {k: v for k, v in after.items() if k not in DAILY_FIELDS} == {
-        k: v for k, v in {**before, "volume": 1001}.items() if k not in DAILY_FIELDS
-    }
+    unrelated = comparable - DAILY_FIELDS
+    assert {k: after[k] for k in unrelated} == {k: quoted[k] for k in unrelated}
     assert home.writes() == [STOCK]
     assert home.daily_calls == {STOCK: 2}
+
+
+@pytest.mark.parametrize("missing_index", [-20, -1], ids=["inside-window", "old-tail"])
+def test_overlap_gap_preserves_cache_until_complete_response(home, monkeypatch, missing_index):
+    daily = importlib.import_module("app.services.home_daily")
+    clock = [100.0]
+    monkeypatch.setattr(daily, "monotonic", lambda: clock[0])
+    home.seed(short=False)
+    before = home.row()
+    cached = json.loads(before["kline_data"])
+    missing = cached[missing_index]["date"]
+    complete = bars_ending(LATEST, count=251, price=20)
+    assert cached[0]["date"] < complete[0]["date"] < missing
+    assert any(bar["date"] == missing for bar in complete)
+    # Request a longer window so merely counting rows cannot detect the gap.
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = [b for b in bars_ending(LATEST, count=275, price=20) if b["date"] != missing]
+
+    (_, first), (_, repeated) = home.visit(count=2)
+    assert home.writes() == []
+    assert home.daily_calls == {STOCK: 1}
+    # The existing realtime update may touch the row timestamp independently.
+    assert {k: v for k, v in home.row().items() if k != "updated_at"} == {
+        k: v for k, v in before.items() if k != "updated_at"}
+    assert first[STOCK] == repeated[STOCK] == cached
+
+    home.upstream[STOCK] = complete
+    clock[0] += 61
+    (_, recovered), (_, repeated) = home.visit(count=2)
+    after = home.row()
+    assert home.daily_calls == {STOCK: 2}
+    assert home.writes() == [STOCK]
+    assert recovered[STOCK] == repeated[STOCK] == json.loads(after["kline_data"]) == complete
+    assert after["ma3"] == round(sum(b["close"] for b in complete[-3:]) / 3, 2)
+    unrelated = before.keys() - DAILY_FIELDS - {"updated_at"}
+    assert {k: after[k] for k in unrelated} == {k: before[k] for k in unrelated}
+
+
+def test_missing_volume_never_replaces_snapshot_but_explicit_zero_can(home, monkeypatch):
+    daily = importlib.import_module("app.services.home_daily")
+    clock = [100.0]
+    monkeypatch.setattr(daily, "monotonic", lambda: clock[0])
+    home.seed(short=False)
+    before = home.row()
+    home.quotes[STOCK] = "20261203150000"
+    complete = bars_ending(LATEST, price=20)
+    complete[-2]["volume"] = 0
+    home.upstream[STOCK] = complete
+    original = home.transport
+    omit_volume = True
+
+    async def transport(request):
+        response = await original(request)
+        if not omit_volume or request.url.host != "web.ifzq.gtimg.cn":
+            return response
+        data = response.json()
+        data["data"]["sz" + STOCK]["qfqday"][-2].pop()
+        return httpx.Response(200, json=data)
+
+    monkeypatch.setattr(home, "transport", transport)
+    (_, stale), = home.visit()
+    assert home.writes() == []
+    assert home.daily_calls == {STOCK: 1}
+    assert stale[STOCK] == json.loads(before["kline_data"])
+    assert {k: home.row()[k] for k in DAILY_FIELDS} == {k: before[k] for k in DAILY_FIELDS}
+
+    omit_volume = False
+    home.visit()
+    assert home.daily_calls == {STOCK: 1}
+    clock[0] += 61
+    (_, fresh), (_, repeated) = home.visit(count=2)
+    assert home.writes() == [STOCK]
+    assert home.daily_calls == {STOCK: 2}
+    assert fresh[STOCK] == repeated[STOCK] == json.loads(home.row()["kline_data"]) == complete
+
+
+def test_tencent_default_parser_still_accepts_missing_volume(home, monkeypatch):
+    from app.services.market import fetch_kline_tencent
+
+    async def transport(request):
+        assert request.url.host == "web.ifzq.gtimg.cn"
+        return httpx.Response(200, json={"data": {"sz" + STOCK: {"qfqday": [
+            [LATEST.isoformat(), "10", "10", "11", "9"],
+        ]}}})
+
+    monkeypatch.setattr(home, "transport", transport)
+    assert asyncio.run(fetch_kline_tencent(STOCK)) == [
+        dict(date="12-03", open=10, close=10, high=11, low=9, volume=0),
+    ]
 
 
 def test_parallel_writer_cache_wins_over_pending_refresh(home):
