@@ -109,7 +109,8 @@
     <div class="wrap">
         <div class="back-row">
             <nav class="mobile-quicknav" aria-label="页面快捷导航" style="margin-bottom:0;flex:1">
-                <a href="/?pwd={{ pwd }}">持仓</a>
+                <a href="/?pwd={{ pwd|urlencode }}">持仓清单</a>
+                <a href="/charts?pwd={{ pwd|urlencode }}">日 K 图</a>
                 <a href="/quant?pwd={{ pwd }}">信号中心</a>
                 <a href="/backtest?pwd={{ pwd }}">回测</a>
                 <a href="/research?pwd={{ pwd }}" class="on">研究中心</a>

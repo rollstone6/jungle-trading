@@ -2028,19 +2028,19 @@ li {
 .k-strat-state.st-long { background: var(--tint-red-bg); color: var(--tint-red-fg); }
 .k-strat-state.st-short { background: var(--tint-green-bg); color: var(--tint-green-fg); }
 
-/* ⚙ 设置入口（仅展开时可见） */
+/* 日 K 图设置入口 */
 .k-gear {
-  margin-left: auto;
-  padding: 2px 8px;
+  min-height: 40px;
+  padding: 4px 12px;
   font-size: 14px;
-  line-height: 1;
-  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
   cursor: pointer;
   border-radius: 6px;
   transition: background 0.15s, color 0.15s;
 }
 .k-gear:hover { background: rgba(99, 102, 241, 0.12); color: var(--accent, #6366f1); }
-.kline-card.collapsed .k-gear { display: none; }
 
 /* ===== K线设置底部抽屉（仿同花顺） ===== */
 .k-sheet-backdrop {

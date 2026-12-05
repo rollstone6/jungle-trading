@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>持仓工作台</title>
+    <title>{{ "持仓日 K 图" if charts_page else "持仓工作台" }}</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261125g">
+    <link rel="stylesheet" href="/static/styles.css?v=20261205">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <!-- ===== 量化回测实验室 UI 风格覆盖层 ===== -->
     <style>
@@ -119,6 +119,7 @@
 
         /* 区块标题 */
         .positions-section h2,
+        .position-charts h2,
         .report-section h2 {
             font-size: 20px;
             color: var(--text);
@@ -220,38 +221,33 @@
         }
 
         /* K线卡 */
-        .kline-card {
+        .position-charts { margin-top: 24px; }
+        .position-chart-link {
+            display: inline-flex;
+            align-items: center;
+            min-height: 32px;
+            margin-top: 8px;
+            color: var(--accent);
+        }
+        .position-charts .kline-card {
             background: var(--tint-violet-bg);
             border: 1px solid var(--tint-violet-bg);
             border-radius: 12px;
-            padding: 0;
-            margin-top: 12px;
+            padding: 12px;
             overflow: hidden;
         }
-        .kline-card.collapsed .mini-kline { display: none; }
-        .kline-toggle {
+        .chart-toolbar {
             display: flex;
-            justify-content: space-between;
+            flex-wrap: wrap;
             align-items: center;
-            width: 100%;
-            background: none;
-            border: none;
-            cursor: pointer;
-            padding: 9px 12px;
-            font: inherit;
+            gap: 8px;
         }
-        .kline-toggle .kchev {
-            font-size: 11px;
-            color: var(--accent);
-            font-weight: 600;
+        .chart-toolbar select,
+        .chart-toolbar input {
+            max-width: 100%;
+            min-height: 40px;
         }
-        .kline-card:not(.collapsed) .kline-toggle { border-bottom: 1px solid var(--tint-violet-bg); }
-        .kline-card:not(.collapsed) .mini-kline { padding: 8px 12px 10px; min-height: 0; }
-        /* 读数/图例占位：tip 与 legend 绝对定位，需预留顶部空间避免压图 */
-        .kline-card:not(.collapsed) .mini-kline { padding-top: 60px; }
-        .kline-card:not(.collapsed) .mini-kline:has(.k-legend) { padding-top: 92px; }
-        .kline-card .kline-tip { left: 12px; right: 12px; }
-        .kline-card .k-legend { left: 12px; right: 12px; top: 56px; }
+        .chart-status { margin: 8px 0; color: var(--muted); font-size: 13px; }
 
         /* 消息链接 */
         .cost-fix-link { display: inline-block; padding: 6px 4px; min-height: 24px; }
@@ -731,12 +727,39 @@
 
         <!-- 快捷导航（桌面+移动端均显示） -->
         <nav class="mobile-quicknav" aria-label="页面快捷导航">
-            <a href="/?pwd={{ pwd }}" class="on">持仓</a>
+            <a href="/?pwd={{ pwd|urlencode }}"{% if not charts_page %} class="on" aria-current="page"{% endif %}>持仓清单</a>
+            <a href="/charts?pwd={{ pwd|urlencode }}"{% if charts_page %} class="on" aria-current="page"{% endif %}>日 K 图</a>
             <a href="/quant?pwd={{ pwd }}">信号中心</a>
             <a href="/backtest?pwd={{ pwd }}">回测</a>
             <a href="/research?pwd={{ pwd }}">研究中心</a>
         </nav>
 
+        {% if charts_page %}
+        <section class="position-charts" aria-labelledby="position-charts-title">
+            <h2 id="position-charts-title">持仓日 K 图</h2>
+            {% if selected_position %}
+            <div class="chart-toolbar">
+                <input type="search" id="chart-search" placeholder="搜索名称或代码" aria-label="搜索持仓股票">
+                <label for="chart-stock">股票</label>
+                <select id="chart-stock">
+                    {% for pos in positions %}
+                    <option value="{{ pos.code }}"{% if pos.code == selected_position.code %} selected{% endif %}>{{ pos.name }} · {{ pos.code }}</option>
+                    {% endfor %}
+                </select>
+                <button type="button" class="k-gear" id="chart-settings" aria-haspopup="dialog">图表设置</button>
+            </div>
+            <article class="kline-card" aria-label="日 K 图">
+                <p class="chart-status" id="chart-status" role="status">
+                    {% if chart_data.latest_date %}最新交易日 {{ chart_data.latest_date }}{% else %}暂无日 K 数据{% endif %}
+                </p>
+                <div class="mini-kline" id="position-kline"></div>
+            </article>
+            <script id="position-kline-data" type="application/json">{{ chart_data|tojson }}</script>
+            {% else %}
+            <p class="kline-empty">当前没有持仓。</p>
+            {% endif %}
+        </section>
+        {% else %}
         <!-- 账户概览 -->
         <section class="account-summary">
             <div class="account-item acct-blue">
@@ -782,9 +805,9 @@
         {% endif %}
 
         <!-- 当前持仓 -->
-        <section class="positions-section">
+        <section class="positions-section" aria-labelledby="positions-title">
             <div class="positions-head">
-                <h2>当前持仓</h2>
+                <h2 id="positions-title">当前持仓清单</h2>
                 <button type="button" class="pm-open-btn" data-open-position-modal>
                     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"/></svg>
                     编辑持仓
@@ -859,15 +882,7 @@
                         {% for item in pos.tech_pills %}{{ rpill(item) }}{% endfor %}
                     </div>
                     
-                    {% if pos.kline %}
-                    <div class="kline-card collapsed" id="kcard-{{ pos.code }}">
-                        <button class="kline-head kline-toggle" type="button" aria-expanded="false" aria-controls="kcard-{{ pos.code }}">
-                            <strong>日K{% if pos.kline_asof %} · 截至 {{ pos.kline_asof }}{% endif %}</strong>
-                            <span class="kchev">▸ 展开</span>
-                        </button>
-                        <div class="mini-kline" data-kline='{{ pos.kline|tojson }}'></div>
-                    </div>
-                    {% endif %}
+                    <a class="position-chart-link" href="/charts?pwd={{ pwd|urlencode }}&amp;code={{ pos.code|urlencode }}" aria-label="查看 {{ pos.name }} 日 K 图">查看日 K 图{% if pos.kline_asof %} · 截至 {{ pos.kline_asof }}{% endif %} →</a>
                     
                     {% if pos.news %}
                     <div class="news-card collapsed" id="newscard-{{ pos.code }}">
@@ -898,6 +913,7 @@
                 </article>
                 {% endfor %}
             </div>
+        </section>
 
             <!-- 走势 × 波动 合并面板（日线+30分钟双周期分类 × HV20/HV60 波动状态 · 股票池+持仓） -->
             <div class="regime-panel" id="position-regime">
@@ -913,8 +929,6 @@
                 <div class="regime-pool" id="regime-pool" hidden></div>
                 <div class="vol-note">解读规则：挤压待变 + 波动收敛或扩张（或分位≤25%）→ 变盘窗口（挤压形态无论波动收敛/放大均提示变盘）；趋势型 + 扩张 → 趋势加速；区间型 + 收敛 → 窄幅蓄势；其余组合不强行解读。口径：HV=对数收益标准差×√252 年化；分位=HV20 在近一年滚动值中的排名；扩张/收敛=HV20 相对 HV60 ≥1.25× / ≤0.75×；ATR14=Wilder 真实波幅/现价。高波动≠必跌，提示的是振幅与回撤风险。</div>
             </div>
-        </section>
-
         <!-- AI策略报告 -->
         {% if current_date %}
         <section class="report-section">
@@ -991,10 +1005,11 @@
         <div id="toast" role="status" aria-live="polite"></div>
 
         <script id="position-edit-data" type="application/json">{{ edit_json | safe }}</script>
+        {% endif %}
     </div>
 
     <script src="/static/theme.js?v=20261125g"></script>
-    <script src="/static/app.js?v=20261125g"></script>
+    <script src="/static/app.js?v=20261205b"></script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

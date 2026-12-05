@@ -726,7 +726,7 @@ function readKlinePoints(el) {
   }
   return points
     .map((item) => ({
-      date: item.date,
+      date: String(item.date ?? ""),
       open: Number(item.open),
       high: Number(item.high),
       low: Number(item.low),
@@ -735,7 +735,7 @@ function readKlinePoints(el) {
     }))
     .filter(
       (item) =>
-        item.date &&
+        /^(?:\d{4}-?)?\d{2}-?\d{2}$/.test(item.date) &&
         Number.isFinite(item.open) &&
         Number.isFinite(item.high) &&
         Number.isFinite(item.low) &&
@@ -784,17 +784,21 @@ function kSTDEV(points, period, maArr) {
   return out;
 }
 
-// 神奇九转（TD Setup 简化版）：连续9根收盘低于/高于4根前收盘 → 低九(看多)/高九(看空)
+// 神奇九转（TD Setup 简化版）：同方向计到 9，直到相等或换向后才能开始新一轮。
 function kNineTurn(points) {
   const low = new Array(points.length).fill(0);
   const high = new Array(points.length).fill(0);
-  let lc = 0, hc = 0;
-  for (let i = 0; i < points.length; i++) {
-    if (i < 4) { lc = 0; hc = 0; continue; }
-    if (points[i].close < points[i - 4].close) { lc++; hc = 0; }
-    else if (points[i].close > points[i - 4].close) { hc++; lc = 0; }
-    else { lc = 0; hc = 0; }
-    low[i] = lc; high[i] = hc;
+  let direction = 0;
+  let count = 0;
+  for (let i = 4; i < points.length; i++) {
+    const next = Math.sign(points[i].close - points[i - 4].close);
+    if (next !== direction) {
+      direction = next;
+      count = 0;
+    }
+    if (!direction || count === 9) continue;
+    const marks = direction < 0 ? low : high;
+    marks[i] = ++count;
   }
   return { low, high };
 }
@@ -885,10 +889,7 @@ let K_SETTINGS = (() => {
 })();
 function saveKSettings() { try { localStorage.setItem(K_SETTINGS_KEY, JSON.stringify(K_SETTINGS)); } catch (_) {} }
 function rerenderAllKlines() {
-  document.querySelectorAll(".mini-kline").forEach((c) => {
-    const card = c.closest(".kline-card");
-    if (!card || !card.classList.contains("collapsed")) renderKlineChart(c);
-  });
+  document.querySelectorAll(".mini-kline").forEach(renderKlineChart);
 }
 
 // 底部抽屉：K线主图快捷设置（仿同花顺交互，单例）
@@ -918,7 +919,7 @@ function openKlineSettings() {
           </div>
           <div class="k-sheet-note" data-k-form-note hidden>按 MA5×MA20 策略状态染色：红=多头持有、绿=空头观望；B买/S卖/T做T。与回测页均线策略同口径。</div>
           <div class="k-sheet-group">提示信号</div>
-          <div class="k-sheet-toggle-row"><span>神奇九转 <i class="k-info" title="连续9根收盘低于/高于4根前收盘：低九看多、高九看空">i</i></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转"></button></div>
+          <div class="k-sheet-toggle-row"><span>神奇九转 <i class="k-info" title="与4根前收盘比较：同方向计到9，相等或换向重新计数">i</i></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转"></button></div>
           <div class="k-sheet-toggle-row"><span>多空信号 <i class="k-info" title="MA5 上穿 MA20 提示「多」，下穿提示「空」">i</i></span><button type="button" class="k-switch" data-k-toggle="bs" role="switch" aria-label="多空信号"></button></div>
           <div class="k-sheet-toggle-row"><span>筹码分布 <i class="k-info" title="按成交量分布估算的持仓成本峰，铺在K线背后">i</i></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布"></button></div>
           <div class="k-sheet-foot">设置自动保存，对所有持仓K线生效</div>
@@ -946,16 +947,35 @@ function openKlineSettings() {
         saveKSettings(); syncKSettingsUI(); rerenderAllKlines();
       });
     });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeKlineSettings(); });
+    sheet.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeKlineSettings();
+      } else if (event.key === "Tab") {
+        const buttons = sheet.querySelectorAll("button");
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
   }
   syncKSettingsUI();
   sheet.classList.add("open");
   document.body.style.overflow = "hidden";
+  sheet.querySelector("[data-k-close]").focus();
 }
 function closeKlineSettings() {
   const sheet = document.getElementById("k-settings-sheet");
-  if (sheet) sheet.classList.remove("open");
+  if (!sheet?.classList.contains("open")) return;
+  sheet.classList.remove("open");
   document.body.style.overflow = "";
+  document.getElementById("chart-settings").focus();
 }
 function syncKSettingsUI() {
   const sheet = document.getElementById("k-settings-sheet");
@@ -990,7 +1010,7 @@ function ensureKlineState(el) {
 
 function klineGeometry(el, state) {
   const width = Math.max(300, Math.floor(el.clientWidth || 320));
-  const height = 176;
+  const height = clamp(Math.round(width * 0.48), 176, 380);
   const pad = { top: 8, right: 6, bottom: 20, left: 36 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
@@ -1047,8 +1067,7 @@ function renderKlineChart(el) {
   state.visible = geom.visible;
   state.start = geom.start;
 
-  const { width, pad, plotW, plotH } = geom;
-  const height = 176;
+  const { width, height, pad, plotW, plotH } = geom;
   const view = points.slice(state.start, state.start + state.visible);
   const lows = view.map((item) => item.low);
   const highs = view.map((item) => item.high);
@@ -1064,8 +1083,10 @@ function renderKlineChart(el) {
     }
   }
   const range = max - min || Math.max(max * 0.02, 1);
-  const minY = min - range * 0.08;
-  const maxY = max + range * 0.08;
+  // 在价格区间上下预留标记空间，避免极值附近的数字贴住影线。
+  const pricePadding = range * (K_SETTINGS.nine ? 34 / (plotH - 68) : 0.08);
+  const minY = min - pricePadding;
+  const maxY = max + pricePadding;
   const step = plotW / Math.max(view.length, 1);
   const candleW = Math.max(2, Math.min(8, step * 0.7));
   const last = view[view.length - 1];
@@ -1100,6 +1121,7 @@ function renderKlineChart(el) {
 
   // 策略K线形态：状态机染色 + B/S/T 标记（与基本K线互斥）
   const strat = K_SETTINGS.form === "strategy" ? kStrategyState(points) : null;
+  const crossMarks = K_SETTINGS.bs && !strat ? kCrossSignals(points) : [];
 
   const candles = view
     .map((item, index) => {
@@ -1138,23 +1160,23 @@ function renderKlineChart(el) {
   let signalLayer = "";
   const nine = K_SETTINGS.nine ? kNineTurn(points) : null;
   if (nine) {
+    const otherMarks = new Map((strat?.marks ?? crossMarks).map((mark) => [
+      mark.i, mark.type === "T" ? mark.side : mark.type === "B" ? "low" : "high",
+    ]));
     view.forEach((item, i) => {
       const gi = state.start + i;
+      const side = nine.low[gi] ? "low" : "high";
+      const count = nine[side][gi];
+      if (!count || (count < 9 && step < 9)) return;
+
       const x = pad.left + step * i + step / 2;
-      const lc = nine.low[gi], hc = nine.high[gi];
-      if (lc > 0) {
-        const y = priceY(item.low, minY, maxY, pad.top, plotH) + (lc === 9 ? 13 : 10);
-        const big = lc === 9;
-        signalLayer += `<text x="${x.toFixed(1)}" y="${Math.min(y, height - pad.bottom - 2).toFixed(1)}" text-anchor="middle" class="k-nine k-nine-low${big ? " nine-big" : ""}">${lc}</text>`;
-      } else if (hc > 0) {
-        const y = priceY(item.high, minY, maxY, pad.top, plotH) - (hc === 9 ? 8 : 5);
-        const big = hc === 9;
-        signalLayer += `<text x="${x.toFixed(1)}" y="${Math.max(y, pad.top + 8).toFixed(1)}" text-anchor="middle" class="k-nine k-nine-high${big ? " nine-big" : ""}">${hc}</text>`;
-      }
+      const distance = otherMarks.get(gi) === side ? 29 : 11;
+      const y = priceY(item[side], minY, maxY, pad.top, plotH) + (side === "low" ? distance : -distance);
+      signalLayer += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" class="k-nine k-nine-${side}${count === 9 ? " nine-big" : ""}">${count}</text>`;
     });
   }
-  if (K_SETTINGS.bs && !strat) {
-    for (const m of kCrossSignals(points)) {
+  if (crossMarks.length) {
+    for (const m of crossMarks) {
       if (m.i < state.start || m.i >= state.start + state.visible) continue;
       const i = m.i - state.start;
       const item = view[i];
@@ -1266,9 +1288,8 @@ function selectKlineAt(el, clientX) {
 function bindKlineInteraction(el) {
   if (el._klineBound) return;
   el._klineBound = true;
-  const state = ensureKlineState(el);
-
   el.addEventListener("pointerdown", (event) => {
+    const state = ensureKlineState(el);
     if (!state.points.length) return;
     el.setPointerCapture?.(event.pointerId);
     state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1285,6 +1306,7 @@ function bindKlineInteraction(el) {
   });
 
   el.addEventListener("pointermove", (event) => {
+    const state = ensureKlineState(el);
     if (!state.pointers.has(event.pointerId)) return;
     state.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -1315,6 +1337,7 @@ function bindKlineInteraction(el) {
   });
 
   const releasePointer = (event) => {
+    const state = ensureKlineState(el);
     const wasTap = state.drag && !state.drag.moved && !state.hadMultiTouch && state.pointers.size <= 1;
     if (wasTap) selectKlineAt(el, event.clientX);
     state.pointers.delete(event.pointerId);
@@ -1325,6 +1348,7 @@ function bindKlineInteraction(el) {
 
   el.addEventListener("pointerup", releasePointer);
   el.addEventListener("pointercancel", (event) => {
+    const state = ensureKlineState(el);
     state.pointers.delete(event.pointerId);
     state.drag = null;
     state.pinch = null;
@@ -1334,6 +1358,7 @@ function bindKlineInteraction(el) {
   el.addEventListener(
     "wheel",
     (event) => {
+      const state = ensureKlineState(el);
       if (!state.points.length) return;
       event.preventDefault();
       const geom = klineGeometry(el, state);
@@ -1346,74 +1371,91 @@ function bindKlineInteraction(el) {
   );
 }
 
-function bindKlineCharts() {
-  const charts = [...document.querySelectorAll(".mini-kline")];
-  if (!charts.length) return;
-  const KEY = "jungle-kline-expand-v1";
-  let expanded = {};
-  try { expanded = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { expanded = {}; }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(expanded)); } catch (e) {} };
+function bindPositionChart() {
+  const stock = document.getElementById("chart-stock");
+  if (!stock) return;
+  const chart = document.getElementById("position-kline");
+  const status = document.getElementById("chart-status");
+  const search = document.getElementById("chart-search");
+  const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
+  let request;
 
-  const bindOne = (chart) => {
-    chart._klineInteractBound = true;
-    bindKlineInteraction(chart);
-  };
-
-  // ⚙ 设置入口：展开时才显示，点击打开底部抽屉（不触发折叠）
-  charts.forEach((chart) => {
-    const card = chart.closest(".kline-card");
-    const head = card && card.querySelector(".kline-head");
-    if (head && !head.querySelector(".k-gear")) {
-      const gear = document.createElement("span");
-      gear.className = "k-gear";
-      gear.setAttribute("role", "button");
-      gear.setAttribute("aria-label", "K线主图快捷设置");
-      gear.title = "K线主图快捷设置";
-      gear.textContent = "⚙";
-      gear.addEventListener("click", (e) => { e.stopPropagation(); openKlineSettings(); });
-      head.appendChild(gear);
+  function display(data, message = "") {
+    const latest = data.latest_date ? `最新交易日 ${data.latest_date}` : "暂无日 K 数据";
+    status.textContent = message ? `${latest} · ${message}` : latest;
+    const serialized = JSON.stringify(data.kline);
+    if (chart.dataset.kline !== serialized) {
+      chart.dataset.kline = serialized;
+      delete chart._klineState;
+      renderKlineChart(chart);
     }
-  });
+  }
 
-  charts.forEach((chart) => {
-    const card = chart.closest(".kline-card");
-    const toggle = card && card.querySelector(".kline-toggle");
-    const code = card ? card.id.replace(/^kcard-/, "") : "";
-    const chev = toggle && toggle.querySelector(".kchev");
+  async function showStock(code, cached) {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    const endpoint = `/api/positions/${encodeURIComponent(code)}/kline`;
+    let data = cached ?? { kline: [], latest_date: "" };
 
-    // 默认收缩：只有用户展开过（localStorage 记忆）才渲染
-    const open = (isExpanded) => {
-      if (isExpanded) {
-        card.classList.remove("collapsed");
-        if (chev) chev.textContent = "▾ 收起";
-        if (toggle) toggle.setAttribute("aria-expanded", "true");
-        if (!chart._klineInteractBound) bindOne(chart);
-        renderKlineChart(chart);
-      } else {
-        card.classList.add("collapsed");
-        if (chev) chev.textContent = "▸ 展开";
-        if (toggle) toggle.setAttribute("aria-expanded", "false");
-      }
-    };
-
-    if (toggle) {
-      toggle.addEventListener("click", () => {
-        expanded[code] = !card.classList.contains("collapsed") ? false : true;
-        save();
-        open(expanded[code]);
-      });
+    if (cached) {
+      display(data);
+    } else {
+      display(data, "正在加载");
     }
-    open(!!expanded[code]);
+
+    async function load(path) {
+      const response = await fetch(apiUrl(path), { signal: controller.signal });
+      if (!response.ok) throw new Error("日 K 数据请求失败");
+      return response.json();
+    }
+
+    try {
+      if (!cached) data = await load(endpoint);
+      if (controller.signal.aborted) return;
+      display(data, data.needs_refresh ? "正在检查更新" : "");
+      if (!data.needs_refresh) return;
+
+      const updated = await load(`${endpoint}?refresh=1`);
+      if (controller.signal.aborted) return;
+      const message = updated.checked ? "" : "暂未获取到更新";
+      display(updated, message);
+    } catch (error) {
+      if (!controller.signal.aborted) display(data, "加载失败，请稍后重试");
+    }
+  }
+
+  function filterStocks() {
+    const query = search.value.trim().toLowerCase();
+    for (const option of stock.options) {
+      option.hidden = !option.selected && !option.textContent.toLowerCase().includes(query);
+    }
+  }
+
+  search.addEventListener("input", filterStocks);
+  stock.addEventListener("change", () => {
+    search.value = "";
+    filterStocks();
+    const url = new URL(window.location.href);
+    url.hash = "";
+    url.searchParams.set("code", stock.value);
+    window.history.replaceState(null, "", url);
+    showStock(stock.value);
   });
-  window.addEventListener("resize", () =>
-    charts.forEach((c) => {
-      const card = c.closest(".kline-card");
-      if (!card || !card.classList.contains("collapsed")) renderKlineChart(c);
-    })
-  );
+  document.getElementById("chart-settings").addEventListener("click", openKlineSettings);
+  bindKlineInteraction(chart);
+  window.addEventListener("resize", () => renderKlineChart(chart));
+
+  const linkedCode = window.location.hash.replace(/^#kcard-/, "");
+  if (linkedCode && linkedCode !== stock.value && [...stock.options].some((option) => option.value === linkedCode)) {
+    stock.value = linkedCode;
+    showStock(linkedCode);
+  } else {
+    showStock(stock.value, initial);
+  }
 }
 
-bindKlineCharts();
+bindPositionChart();
 
 // 消息面区块折叠（t_946d673a：复刻日K折叠交互，默认收缩，localStorage 按 code 记忆展开态）
 function bindNewsCards() {
@@ -1454,6 +1496,7 @@ let _etfTab = 'realtime';
 
 async function loadETFFlow() {
     const listEl = document.getElementById('etf-flow-list');
+    if (!listEl) return;
     try {
         const response = await fetch(apiUrl('/api/etf-moneyflow'));
         const data = await response.json();
@@ -1461,7 +1504,7 @@ async function loadETFFlow() {
         renderETFTab();
     } catch (err) {
         console.error('加载ETF资金流向失败:', err);
-        if (listEl) listEl.innerHTML = '<div class="etf-loading">加载失败，请刷新重试</div>';
+        listEl.innerHTML = '<div class="etf-loading">加载失败，请刷新重试</div>';
     }
 }
 
@@ -1596,7 +1639,7 @@ function applyRegimeFilter(filter, remember) {
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    const list = document.querySelector('.position-list');
+    const list = document.querySelector('.positions-section .position-list');
     if (!list) return;
     let shown = 0;
     list.querySelectorAll('.position-card[data-code]').forEach(card => {
@@ -1819,6 +1862,7 @@ function isCnTradingRefreshWindow() {
 }
 
 function bindAutoRefresh() {
+  if (!document.querySelector(".positions-section")) return;
   window.setInterval(() => {
     if (isCnTradingRefreshWindow()) {
       try { window.sessionStorage.setItem(SCROLL_STATE_KEY, String(window.scrollY || 0)); } catch (_) {}
@@ -1832,9 +1876,6 @@ bindAutoRefresh();
 // ===== 黑夜模式（t_712add03）：主题切换 → 重建色板 + 重绘已渲染图表 =====
 window.addEventListener("jt-theme-change", () => {
   refreshPalette();
-  document.querySelectorAll(".mini-kline").forEach((c) => {
-    const card = c.closest(".kline-card");
-    if (card && !card.classList.contains("collapsed")) renderKlineChart(c);
-  });
+  rerenderAllKlines();
   if (typeof loadPositionRegime === "function") { try { loadPositionRegime(); } catch (e) {} }
 });

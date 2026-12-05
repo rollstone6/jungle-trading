@@ -1,12 +1,23 @@
 """行情数据服务 - 腾讯财经 + 东方财富"""
 import logging
 from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import json
 import re
 
 logger = logging.getLogger(__name__)
+
+
+def latest_completed_weekday(now: datetime | None = None) -> date:
+    """收盘前使用上一工作日，节假日以行情源实际日期为准。"""
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    expected = now.date() - timedelta(days=now.hour < 15)
+    while expected.weekday() >= 5:
+        expected -= timedelta(days=1)
+    return expected
 
 # 性能：共享 TLS 上下文。每次 httpx.AsyncClient() 默认新建 SSLContext 并
 # load_verify_locations（实测 7 次 × 16ms ≈ 0.11s/首页请求）。CA 证书进程内

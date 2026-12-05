@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import asyncio
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -19,10 +20,10 @@ from pydantic import BaseModel
 
 from app.models.database import init_db, get_db
 from app.services.market import (
-    fetch_realtime_tencent, fetch_news_eastmoney,
+    fetch_realtime_tencent, fetch_news_eastmoney, latest_completed_weekday,
 )
 from app.services import etf_flow
-from app.services.home_daily import SHANGHAI, refresh_positions
+from app.services.home_daily import SHANGHAI, cached_day, refresh_positions
 from app.services.portfolio import (
     get_account, get_all_positions, calc_position_metrics, calc_boundary_proximity,
     build_tech_pills,
@@ -271,6 +272,57 @@ async def lab_run(request: Request, pwd: str = Depends(check_password)):
 
 
 # --- Pages ---
+def position_kline_payload(klines: list[dict]) -> dict:
+    now = datetime.now(SHANGHAI)
+    day = cached_day(klines, now)
+    raw = str(klines[-1].get("date") or "") if klines else ""
+    latest_date = day.isoformat() if day else raw if len(raw) == 5 else ""
+    return {
+        "kline": klines,
+        "latest_date": latest_date,
+        "needs_refresh": day is None or day < latest_completed_weekday(now),
+    }
+
+
+@app.get("/charts", response_class=HTMLResponse)
+async def position_charts(request: Request, code: str = "", pwd: str = Depends(check_password)):
+    with closing(get_db()) as conn:
+        positions = conn.execute("SELECT code, name FROM positions ORDER BY code").fetchall()
+        selected = next((p for p in positions if p["code"] == code), positions[0] if positions else None)
+        row = conn.execute(
+            "SELECT kline_data FROM positions WHERE code=?", (selected["code"],),
+        ).fetchone() if selected else None
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "positions": positions,
+            "selected_position": selected,
+            "chart_data": position_kline_payload(json.loads(row["kline_data"] or "[]")) if row else None,
+            "pwd": pwd,
+            "charts_page": True,
+        },
+    )
+
+
+@app.get("/api/positions/{code}/kline")
+async def position_kline(code: str, refresh: bool = False, pwd: str = Depends(check_password)):
+    with closing(get_db()) as conn:
+        row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="该股票不在持仓中。")
+
+    position = {"code": code, "kline": json.loads(row["kline_data"] or "[]")}
+    payload = position_kline_payload(position["kline"])
+    if not refresh or not payload["needs_refresh"]:
+        return payload
+
+    quotes = await fetch_realtime_tencent([code])
+    await refresh_positions([position], quotes, datetime.now(SHANGHAI))
+    updated = position_kline_payload(position["kline"])
+    return updated | {"checked": updated["kline"] != payload["kline"]}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request, pwd: str = Depends(check_password)):
     account = get_account()

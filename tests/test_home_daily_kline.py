@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -34,18 +35,17 @@ def bars_ending(end, count=251, price=10):
     return bars[::-1]
 
 
-class ChartParser(HTMLParser):
+class ChartLinkParser(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.charts = {}
-        self.code = None
+        self.codes = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if attrs.get("id", "").startswith("kcard-"):
-            self.code = attrs["id"].removeprefix("kcard-")
-        if "data-kline" in attrs:
-            self.charts[self.code] = json.loads(attrs["data-kline"])
+        if tag == "a" and attrs.get("class") == "position-chart-link":
+            url = urlsplit(attrs["href"])
+            assert url.path == "/charts"
+            self.codes.append(parse_qs(url.query)["code"][0])
 
 
 class Home:
@@ -124,11 +124,18 @@ class Home:
         return httpx.Response(200, json={"code": 0, "data": {symbol: {"day" if code == ETF else "qfqday": raw}}})
 
     async def request(self, client):
-        response = await client.get("/", params={"pw" + "d": getattr(self.main, "SITE_" + "PASSWORD")})
+        params = {"pwd": self.main.SITE_PASSWORD}
+        response = await client.get("/", params=params)
         assert response.status_code == 200
-        parser = ChartParser()
+        parser = ChartLinkParser()
         parser.feed(response.text)
-        return response.text, parser.charts
+        charts = {}
+        for code in parser.codes:
+            cached = await client.get(f"/api/positions/{code}/kline", params=params)
+            assert cached.status_code == 200
+            if bars := cached.json()["kline"]:
+                charts[code] = bars
+        return response.text, charts
 
     def visit(self, count=1):
         async def run():
@@ -623,3 +630,34 @@ def test_undated_legacy_cache_never_displays_future_year(home):
     assert "截至 01-07" in text and "截至 2027-01-07" not in text
     assert charts[STOCK][-1]["date"] == "01-07"
     assert home.daily_calls == {} and home.writes() == []
+
+
+def test_chart_page_loads_cache_then_refreshes_selected_holding(home):
+    home.seed()
+    home.seed(ETF)
+    home.quotes[STOCK] = "20261203150000"
+    home.upstream[STOCK] = bars_ending(LATEST)
+
+    async def run():
+        params = {"pwd": home.main.SITE_PASSWORD, "code": STOCK}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=home.main.app),
+            base_url="http://127.0.0.1",
+            trust_env=False,
+        ) as client:
+            page = await client.get("/charts", params=params)
+            assert page.status_code == 200
+            assert f'value="{STOCK}" selected' in page.text
+            assert "最新交易日 11-13" in page.text
+            assert home.daily_calls == {}
+            result = await client.get(
+                f"/api/positions/{STOCK}/kline",
+                params={"pwd": home.main.SITE_PASSWORD, "refresh": "1"},
+            )
+            assert result.status_code == 200
+            assert result.json()["latest_date"] == LATEST.isoformat()
+            assert result.json()["kline"] == home.upstream[STOCK]
+
+    asyncio.run(run())
+    assert home.daily_calls == {STOCK: 1}
+    assert home.writes() == [STOCK]
