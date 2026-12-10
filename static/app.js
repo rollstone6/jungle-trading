@@ -1613,70 +1613,8 @@ bindETFTabs();
 loadETFFlow();
 
 // === 持仓走势分类（日线+30分钟双周期共振） ===
-const REGIME_LABELS = { squeeze: '挤压待变', trending: '趋势型', ranging: '区间型', neutral: '中性' };
-
-/* ===== 持仓走势分类筛选 ===== */
-const RF_FILTER_KEY = 'jungle-rf-filter-v1';
-
-function initRegimeFilter() {
-    const bar = document.querySelector('.regime-filter');
-    if (!bar) return;
-    bar.querySelectorAll('.rf-btn').forEach(btn => {
-        btn.addEventListener('click', () => applyRegimeFilter(btn.dataset.filter, true));
-    });
-    let saved = 'all';
-    try { saved = localStorage.getItem(RF_FILTER_KEY) || 'all'; } catch (_) {}
-    const exists = bar.querySelector(`.rf-btn[data-filter="${CSS.escape(saved)}"]`);
-    applyRegimeFilter(exists ? saved : 'all', false);
-}
-
-function applyRegimeFilter(filter, remember) {
-    const bar = document.querySelector('.regime-filter');
-    if (!bar) return;
-    if (remember) { try { localStorage.setItem(RF_FILTER_KEY, filter); } catch (_) {} }
-    bar.querySelectorAll('.rf-btn').forEach(b => {
-        const on = b.dataset.filter === filter;
-        b.classList.toggle('on', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-    const list = document.querySelector('.positions-section .position-list');
-    if (!list) return;
-    let shown = 0;
-    list.querySelectorAll('.position-card[data-code]').forEach(card => {
-        const hide = filter !== 'all' && card.dataset.regime !== filter;
-        card.classList.toggle('hidden-by-filter', hide);
-        if (!hide) shown++;
-    });
-    const oldEmpty = list.querySelector('.regime-filter-empty');
-    if (oldEmpty) oldEmpty.remove();
-    if (!shown && filter !== 'all') {
-        const div = document.createElement('div');
-        div.className = 'regime-filter-empty';
-        div.textContent = `暂无「${filter}」持仓`;
-        list.appendChild(div);
-    }
-}
-
-function updateRegimeFilterCounts() {
-    const bar = document.querySelector('.regime-filter');
-    if (!bar) return;
-    const counts = { 'all': 0 };
-    document.querySelectorAll('.position-card[data-code]').forEach(card => {
-        counts['all']++;
-        counts[card.dataset.regime] = (counts[card.dataset.regime] || 0) + 1;
-    });
-    bar.querySelectorAll('.rf-btn').forEach(b => {
-        const el = b.querySelector('small');
-        if (el) el.textContent = counts[b.dataset.filter] || 0;
-    });
-    const active = bar.querySelector('.rf-btn.on');
-    if (active && active.dataset.filter !== 'all' && !(counts[active.dataset.filter] > 0)) {
-        applyRegimeFilter('all', true);   // 当前筛选已无票（如重扫后分类变化）→ 回落到全部
-    }
-}
-
 async function loadPositionRegime(refresh = false) {
-    const cards = Array.from(document.querySelectorAll('.position-card[data-code]'));
+    const cards = Array.from(document.querySelectorAll('.holdings-row[data-code]'));
     if (!cards.length) return;
     const posCodes = cards.map(c => c.dataset.code);
     const listEl = document.getElementById('regime-panel-list');
@@ -1811,12 +1749,12 @@ async function loadPositionRegime(refresh = false) {
             poolEl.innerHTML = others.map(s => chipHtml(s, alertByCode[s.code], false)).join('');
             poolEl.dataset.rendered = '1';
         }
-        // 2) 卡片徽章：升级为双周期结果 + 子标签显示分周期
+        // 2) 清单徽章与详情同步到双周期；筛选项和搜索词由清单保留。
         cards.forEach(card => {
             const s = byCode[card.dataset.code];
             if (!s) return;
             const badge = card.querySelector('.regime-badge');
-            const sub = card.querySelector('.regime-sub');
+            const sub = card.parentElement.querySelector('.regime-sub');
             if (badge) {
                 badge.textContent = s.label;
                 badge.dataset.fallback = s.label;
@@ -1824,12 +1762,10 @@ async function loadPositionRegime(refresh = false) {
                 badge.style.background = grad;
                 badge.style.color = PALETTE.white;
             }
-            if (sub) sub.textContent = `日K ${s.label_daily || '-'} / 30分 ${s.label_30m}`;
+            if (sub) sub.textContent = `${s.label} · 日 K ${s.label_daily || '-'} / 30 分 ${s.label_30m || '-'}`;
             card.dataset.regime = s.label;   // 双周期结果同步给筛选条
         });
-        updateRegimeFilterCounts();
-        const activeBtn = document.querySelector('.regime-filter .rf-btn.on');
-        if (activeBtn) applyRegimeFilter(activeBtn.dataset.filter, false);
+        document.dispatchEvent(new Event('jt-holdings-regime'));
     } catch (err) {
         console.error('加载走势分类失败:', err);
         listEl.innerHTML = '<div class="etf-loading">加载失败，稍后自动重试</div>';
@@ -1838,13 +1774,9 @@ async function loadPositionRegime(refresh = false) {
         document.querySelectorAll('.regime-badge[data-fallback]').forEach(b => {
             if (!b.textContent.trim()) b.textContent = b.dataset.fallback;
         });
-        updateRegimeFilterCounts();   // 降级：用 SSR 日线口径的计数与筛选
-        const rb = document.querySelector('.regime-filter .rf-btn.on');
-        if (rb) applyRegimeFilter(rb.dataset.filter, false);
     }
 }
 
-initRegimeFilter();
 loadPositionRegime();
 
 function isCnTradingRefreshWindow() {

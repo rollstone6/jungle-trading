@@ -384,10 +384,28 @@ async def index(request: Request, pwd: str = Depends(check_password)):
     positions = calc_volatility_watch(positions)
     positions = build_tech_pills(positions)
     positions = calc_risk(positions)
-    # 注意力入口：高风险置顶，其余按仓位从大到小
+    # 编辑弹窗与独立风险条保留原顺序；清单使用自己的一组展示字段。
     _lv = {"高": 0, "中": 1, "低": 2}
     positions.sort(key=lambda p: (_lv.get(p.get("risk_level", "低"), 3), -p.get("weight", 0)))
     summary = get_summary(positions, account)
+    holdings = []
+    for p in positions:
+        # 行情列默认 0，正数现价表示已取得报价（含缓存价）；日涨跌 0 则是有效值。
+        price = p["latest_price"] if p["latest_price"] > 0 else None
+        valued = price is not None or p["quantity"] == 0
+        comparable = price is not None and p["quantity"] > 0 and not p["cost_missing"]
+        # 总市值分母对列表所有股票相同。按未四舍五入的市值排序，避免展示精度造成假平局。
+        weighted = valued and summary["total_market_value"] > 0
+        holdings.append({**p,
+            "list_price": price,
+            "list_change": p["change_pct"] if price is not None else None,
+            "list_market_value": p["market_value"] if valued else None,
+            "list_weight": p["weight"] if weighted else None,
+            "list_weight_rank": p["quantity"] * (price or 0) if weighted else None,
+            "list_pnl": p["pnl"] if comparable else None,
+            "list_pnl_pct": p["pnl_pct"] if comparable else None,
+        })
+    holdings.sort(key=lambda p: (p["list_weight_rank"] is None, -(p["list_weight_rank"] or 0), p["code"]))
     alerts = [
         {"code": p["code"], "name": p["name"], "text": p["badge"],
          "detail": p["risk_notes"][0]["text"] if p.get("risk_notes") else ""}
@@ -418,7 +436,7 @@ async def index(request: Request, pwd: str = Depends(check_password)):
         {
             "request": request,
             "summary": summary,
-            "positions": positions,
+            "holdings": holdings,
             "risk_alerts": alerts,
             "quote_time": page_quote_time or "暂无",
             "available_dates": ",".join(available_dates),
