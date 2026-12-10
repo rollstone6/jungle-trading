@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ "持仓日 K 图" if charts_page else "持仓工作台" }}</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261205">
+    <link rel="stylesheet" href="/static/styles.css?v=20261210a">
     {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261210b">{% endif %}
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <!-- ===== 量化回测实验室 UI 风格覆盖层 ===== -->
@@ -632,6 +632,17 @@
         <section class="position-charts" aria-labelledby="position-charts-title">
             <h2 id="position-charts-title">持仓日 K 图</h2>
             {% if selected_position %}
+            {% if chart_strategy %}
+            <div class="signal-context" role="note">
+                <strong>来自信号：{{ {"breakout": "突破回踩", "mean_reversion": "均值回归", "ma_cross": "双均线交叉", "accumulation": "筹码吸筹"}[chart_strategy] }}</strong>
+                <span>信号日期 {{ chart_signal_date or "—" }} · 当前图表数据至 {{ chart_data.latest_date or "—" }}</span>
+                {% if chart_backtest_eligible %}
+                <a href="/backtest?pwd={{ pwd|urlencode }}&code={{ selected_position.code }}&name={{ selected_position.name|urlencode }}&strategy={{ chart_strategy }}&date={{ chart_signal_date|urlencode }}">同标的、同规则进入回测</a>
+                {% else %}
+                <span>吸筹信号使用 60 分钟规则，当前日线回测器不提供替代映射。</span>
+                {% endif %}
+            </div>
+            {% endif %}
             <div class="chart-toolbar">
                 <input type="search" id="chart-search" placeholder="搜索名称或代码" aria-label="搜索持仓股票">
                 <label for="chart-stock">股票</label>
@@ -684,8 +695,11 @@
             </div>
         </section>
 
-        {% if summary.cost_incomplete %}
-        <div class="cost-banner"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg> 部分持仓未录入成本价，盈亏数据不完整。<a href="/?pwd={{ pwd }}&amp;update=1" class="cost-fix-link">去补录成本 →</a></div>
+        {% if data_gaps|selectattr('cost_missing')|list %}
+        <div class="cost-banner"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg>
+          <span>以下仓位缺成本，相关盈亏显示为「—」而非 0：{% for item in data_gaps|selectattr('cost_missing')|list %}{{ item.name }}（{{ item.code }}）{% if not loop.last %}、{% endif %}{% endfor %}。</span>
+          <a href="/?pwd={{ pwd|urlencode }}&amp;update=1" class="cost-fix-link">去补录成本 →</a>
+        </div>
         {% endif %}
 
         {% if risk_alerts %}
@@ -697,6 +711,42 @@
           <span class="alert-go">查看 →</span>
         </a>
         {% endif %}
+
+        <section class="home-triage" aria-labelledby="today-triage-title">
+            <div class="home-triage-head">
+                <h2 id="today-triage-title">今天有什么变化？</h2>
+                <span>默认仅列值得复查的条目，每组最多 3 条；点条目看证据与技术指标</span>
+            </div>
+            <div class="home-triage-grid">
+                <section class="triage-group" aria-labelledby="triage-changes-title">
+                    <h3 id="triage-changes-title">新变化 <small>{{ today_changes|length }}</small></h3>
+                    {% for item in today_changes[:3] %}
+                    <a href="#pos-{{ item.code }}" class="triage-item">
+                        <strong>{{ item.name }} <span class="{{ 'gain' if item.change > 0 else 'loss' }}">{{ '%+.2f'|format(item.change) }}%</span></strong>
+                        <span>日涨跌达到 ±3% 复查线 · {{ item.quote_time }}</span>
+                    </a>
+                    {% else %}<p class="triage-empty">暂无日涨跌达到 ±3% 的持仓。</p>{% endfor %}
+                </section>
+                <section class="triage-group" aria-labelledby="triage-gaps-title">
+                    <h3 id="triage-gaps-title">数据待补 <small>{{ data_gaps|length }}</small></h3>
+                    {% for item in data_gaps[:3] %}
+                    <a href="#pos-{{ item.code }}" class="triage-item">
+                        <strong>{{ item.name }} <small>{{ item.code }}</small></strong>
+                        <span>{{ item.detail }}</span>
+                    </a>
+                    {% else %}<p class="triage-empty">成本、报价与日 K 数据完整。</p>{% endfor %}
+                </section>
+                <section class="triage-group" aria-labelledby="triage-risk-title">
+                    <h3 id="triage-risk-title">原有风险 <small>{{ risk_reviews|length }}</small></h3>
+                    {% for item in risk_reviews[:3] %}
+                    <a href="#pos-{{ item.code }}" class="triage-item">
+                        <strong>{{ item.name }} <small>{{ item.code }}</small></strong>
+                        <span>{{ item.detail }}</span>
+                    </a>
+                    {% else %}<p class="triage-empty">暂无高风险复查项。</p>{% endfor %}
+                </section>
+            </div>
+        </section>
 
         {% include "_holdings_list.html" %}
 

@@ -260,7 +260,7 @@ def calc_risk(positions: list[dict]) -> list[dict]:
 
         # Large loss
         if (p.get("pnl_pct") or 0) < -10:
-            add_note(f"当前估算浮亏约 {p['pnl_pct']:.1f}%，禁止无条件补仓摊平", "bear")
+            add_note(f"当前估算浮亏约 {p['pnl_pct']:.1f}%，已越过 10% 复查线；补仓前需另行核实趋势与仓位依据", "bear")
 
         # 波段压力/支撑位判断：60日前高/前低为强边界，20日高低点为近端边界（均不含今日K线）
         price = p.get("latest_price") or 0
@@ -275,7 +275,7 @@ def calc_risk(positions: list[dict]) -> list[dict]:
                 add_note(f"贴近 20 日压力位 {res20:.2f}，上方 60 日前高 {res:.2f}，冲高乏力注意分批止盈", "bear")
             if price <= sup:
                 tech_break = True
-                add_note(f"已跌破 60 日抄底支撑位 {sup:.2f} 创新低，趋势恶劣，禁止摊平、优先止损", "bear")
+                add_note(f"现价 {price:.2f} 跌破 60 日支撑位 {sup:.2f} 并创新低，触发破位复查", "bear")
             elif sup20 > 0 and price <= sup20 * 1.025:
                 tech_watch = True
                 ds = (price - sup) / price * 100
@@ -283,7 +283,7 @@ def calc_risk(positions: list[dict]) -> list[dict]:
                 if ds <= 15:
                     note += f"，距 60 日抄底支撑位 {sup:.2f} 约 {ds:.1f}%"
                 if p.get("weight", 0) > 40:
-                    note += "；当前仓位已重，不宜补仓，等企稳再定去留"
+                    note += "；当前仓位超过 40%，同时触发集中度复查"
                     add_note(note, "neutral")
                 else:
                     note += "，缩量企稳可轻仓试错，跌破支撑即离场"
@@ -304,7 +304,7 @@ def calc_risk(positions: list[dict]) -> list[dict]:
 
         # Badge
         if p["risk_level"] == "高":
-            p["badge"] = "减仓候选 · 风险高"
+            p["badge"] = "风险复查 · 高"
         elif p["risk_level"] == "中":
             p["badge"] = "观察 · 风险中"
         else:

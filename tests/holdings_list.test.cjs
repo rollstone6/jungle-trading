@@ -35,7 +35,7 @@ class Element {
   set innerHTML(value) { this.html = value; }
 }
 
-function fixture(saved = 'all', initialHash = '') {
+function fixture(saved = 'all', initialHash = '', savedControls = null) {
   const table = new Element();
   const root = new Element();
   const search = new Element();
@@ -117,6 +117,7 @@ function fixture(saved = 'all', initialHash = '') {
   doc.createElement = () => new Element();
   const fetches = [];
   const localStorage = new Map([['jungle-rf-filter-v1', saved]]);
+  if (savedControls) localStorage.set('jungle-holdings-controls-v1', JSON.stringify(savedControls));
   const location = { hash: initialHash };
   const history = { pushState: (_state, _unused, hash) => { location.hash = hash; } };
   let pending;
@@ -133,7 +134,7 @@ function fixture(saved = 'all', initialHash = '') {
   const app = fs.readFileSync('static/app.js', 'utf8');
   vm.runInContext(app.slice(app.indexOf('async function loadPositionRegime'), app.indexOf('\nloadPositionRegime();')), context);
   return {
-    rows, search, sort, buttons, clear, root, doc, win, empty, count, headers, fetches, location,
+    rows, search, sort, buttons, clear, root, doc, win, empty, count, headers, fetches, location, localStorage,
     refresh(regimeByCode) {
       const refresh = context.loadPositionRegime();
       assert.ok(pending, 'existing regime loader must request its API');
@@ -170,6 +171,20 @@ test('sorts by all three numeric fields; preserves zero, stable code ties, and l
   f.sort.value = 'weight'; f.sort.fire('change');
   assert.deepEqual(f.visible(), ['600006','600002','600003','600001','600005','600004']);
   assert.deepEqual(f.fetches, []);
+});
+
+test('restores search and sort, then saves both controls when they change', () => {
+  const f = fixture('all', '', { query: '同仓', sort: 'pnl' });
+  assert.equal(f.search.value, '同仓');
+  assert.deepEqual(f.visible(), ['600002', '600003']);
+  assert.deepEqual(f.root.querySelector('.holdings-table').groups.map(g => g.row.dataset.code),
+    ['600002', '600006', '600003', '600001', '600004', '600005']);
+  f.search.value = '60000'; f.search.fire('input');
+  f.sort.value = 'change'; f.sort.fire('change');
+  assert.deepEqual(JSON.parse(f.localStorage.get('jungle-holdings-controls-v1')),
+    { query: '60000', sort: 'change' });
+  f.clear.fire('click');
+  assert.deepEqual(f.visible(), ['600006', '600002', '600003', '600005', '600001', '600004']);
 });
 
 test('combines search with the persisted trend; shows and clears no-match immediately', () => {

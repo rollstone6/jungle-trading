@@ -3319,3 +3319,15 @@ button.theme-toggle:not(:disabled):active { transform: translateY(-50%); filter:
 :root[data-theme="dark"] .rv-pos-tag { background: var(--solid-accent); }
 /* quant .badge.no 亮色恢复 main 字面后，暗色维持本分支原态（#2a3547 底/#aab7c8 字，深字浅底无白字问题） */
 :root[data-theme="dark"] .badge.no { background: var(--line); color: var(--text-mid); }
+
+/* 信号进入日 K 的上下文证据条（日 K 页不加载 holdings.css）。 */
+.signal-context {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  margin: 0 0 12px; padding: 12px 16px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel); font-size: 13px;
+}
+.signal-context a { margin-left: auto; color: var(--accent); font-weight: 700; }
+@media (max-width: 640px) {
+  .signal-context { align-items: flex-start; flex-direction: column; }
+  .signal-context a { margin-left: 0; }
+}

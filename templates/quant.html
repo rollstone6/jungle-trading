@@ -397,6 +397,18 @@
         .lab-ctrl.adaptive-on .lab-field label { color: var(--muted); }
         .lab-ctrl.adaptive-on .lab-field { position: relative; }
         .lab-ctrl.adaptive-on .lab-field::after { content: "自适应接管"; position: absolute; right: -2px; top: -9px; font-size: 9px; color: var(--muted-2); background: var(--panel-2); padding: 0 4px; border-radius: 3px; line-height: 1.4; font-weight: 600; }
+        /* 信号证据：触发值、阈值、样本与同规则入口 */
+        .signal-evidence { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+        .signal-evidence[hidden] { display: none; }
+        .signal-evidence h3 { margin: 0 0 8px; font-size: 15px; }
+        .signal-evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+        .signal-evidence-item { padding: 8px; border-radius: 8px; background: var(--panel); }
+        .signal-evidence-item b, .signal-evidence-item span { display: block; }
+        .signal-evidence-item span { margin-top: 3px; color: var(--text-mid); font-size: 12px; line-height: 1.5; }
+        .signal-evidence-meta { margin: 10px 0; color: var(--text-mid); font-size: 12.5px; line-height: 1.6; }
+        .signal-evidence-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .signal-evidence-actions a { display: inline-block; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); text-decoration: none; }
+        .signal-sample-warn { color: var(--amber); }
         /* 信号细节里的风险提示突出 */
         .sig-warn { color: var(--red); font-weight: 600; }
     </style>
@@ -453,6 +465,7 @@
 </div>
             </div>
             <div class="scroll-hint">← 左右滑动查看更多列</div>
+            <section class="signal-evidence" id="signal-evidence" hidden aria-live="polite" aria-label="信号触发证据"></section>
             </div>
 
             <div class="scan-section" data-scan-sec="trend" hidden>
@@ -581,7 +594,7 @@
                 <div class="sub" id="chip-detail-sub"></div>
                 <div class="detail-grid" id="chip-detail-metrics"></div>
                 <canvas id="chip-canvas" role="img" aria-label="筹码分布图"></canvas>
-                <div class="sub" style="margin-top:10px">横轴=价格，纵轴=筹码占比；橙色虚线=现价，红色点线=最大峰值价。集中度越小=筹码越集中；主峰占比越高=单峰越明显。</div>
+                <div class="sub" style="margin-top:10px">横轴=价格，纵轴=筹码占比；相邻两日共用同一价格坐标，灰柱=前一交易日，彩柱=当前交易日。价格走近旧峰不等于形成新峰，应同时看峰值位置与主峰占比是否变化。</div>
             </div>
         </div>
 
@@ -665,7 +678,20 @@
     <script>
         const pwd = "{{ pwd }}";
 
-        // ---------- Tab 切换 ----------
+        // ---------- Tab 切换：保留进入日 K / 回测前的浏览位置 ----------
+        const QUANT_VIEW_KEY = 'jungle-quant-view-v1';
+        let signalStrategy = 'breakout';
+        let quantView = {};
+        try { quantView = JSON.parse(localStorage.getItem(QUANT_VIEW_KEY) || '{}'); } catch (e) {}
+        function saveQuantView() {
+            const tab = document.querySelector('#tab-row .tab-btn.active');
+            const scan = document.querySelector('#scan-subtabs .sub-tab-btn.on');
+            try { localStorage.setItem(QUANT_VIEW_KEY, JSON.stringify({
+                tab: tab ? tab.dataset.tab : 'signals',
+                scan: scan ? scan.dataset.scan : 'signals',
+                strategy: signalStrategy,
+            })); } catch (e) {}
+        }
         document.getElementById('tab-row').addEventListener('click', (e) => {
             const btn = e.target.closest('.tab-btn');
             if (!btn) return;
@@ -679,6 +705,7 @@
             document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
             if (btn.dataset.tab === 'lab') initLabIfNeeded();
             if (btn.dataset.tab === 'sentiment') initSentIfNeeded();
+            saveQuantView();
             requestAnimationFrame(updateScrollHints);
         });
 
@@ -691,8 +718,17 @@
                 b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
             });
             document.querySelectorAll('.scan-section').forEach(s => { s.hidden = s.dataset.scanSec !== btn.dataset.scan; });
+            saveQuantView();
             requestAnimationFrame(updateScrollHints);
         });
+        (function restoreQuantView() {
+            const tab = [...document.querySelectorAll('#tab-row .tab-btn')]
+                .find(b => b.dataset.tab === quantView.tab);
+            if (tab && !tab.classList.contains('active')) tab.click();
+            const scan = [...document.querySelectorAll('#scan-subtabs .sub-tab-btn')]
+                .find(b => b.dataset.scan === quantView.scan);
+            if (scan && !scan.classList.contains('on')) scan.click();
+        })();
 
         async function fetchJSON(url) {
             const resp = await fetch(url);
@@ -794,16 +830,17 @@
         });
 
         // ---------- 1. 策略信号 ----------
-        let signalStrategy = 'breakout';
         async function initSignals() {
             try {
                 const d = await fetchJSON(`/api/quant/strategies?pwd=${pwd}`);
                 const sel = document.getElementById('signal-strategy');
                 sel.innerHTML = d.strategies.map(s =>
                     `<option value="${s.key}">${esc(s.name)}（${s.timeframe}）</option>`).join('');
-                signalStrategy = d.strategies[0] ? d.strategies[0].key : 'breakout';
+                const available = d.strategies.map(s => s.key);
+                signalStrategy = available.includes(quantView.strategy)
+                    ? quantView.strategy : (available[0] || 'breakout');
                 sel.value = signalStrategy;
-                sel.onchange = () => { signalStrategy = sel.value; loadSignals(false); };
+                sel.onchange = () => { signalStrategy = sel.value; saveQuantView(); loadSignals(false); };
             } catch (e) {
                 document.getElementById('signal-meta').textContent = '策略列表加载失败：' + e.message;
             }
@@ -816,44 +853,66 @@
             return pollScan('signals', url, renderSignals, meta, btn,
                 mkOn('mk-signals') ? '300只粗筛，首次约5-15分钟' : '全池取数+信号计算，首次约1-2分钟');
         }
+        let signalRows = [];
         function renderSignals(d) {
             const meta = document.getElementById('signal-meta');
-            {
-                const rows = d.signals || [];
-                document.getElementById('signal-body').innerHTML = rows.length ? rows.map(s => {
-                    const md = s.metadata || {};
-                    const detailParts = md.score_detail ? [md.score_detail] : (md.side ?
-                        [md.signal_type, md.ma, md.bucket].filter(Boolean) : [
-                        md.box_width ? `箱体宽${md.box_width}` : '',
-                        md.pullback || '',
-                        md.vol_ratio ? `量比${md.vol_ratio}` : '',
-                    ].filter(Boolean));
-                    const warn = md.obv_alert ? `<span class="sig-warn">${esc(md.obv_alert)}</span>` : '';
-                    const detail = detailParts.map(esc).join(' · ') + (warn ? (detailParts.length ? ' · ' : '') + warn : '');
-                    const scoreCell = md.side
-                        ? `<span class="badge ${md.side === '买入' ? 'buy' : 'sell'}">${md.side}</span>`
-                        : (md.score == null ? '<span style="color:var(--muted-2)">—</span>'
-                           : `<span class="badge ${md.score >= 70 ? 'ok' : 'no'}">${md.score}</span>`);
-                    return `<tr>
-                        <td class="mono">${s.date}</td>
-                        <td style="font-weight:600">${esc(s.name)}</td>
-                        <td class="mono" style="color:var(--muted-2)">${s.symbol}</td>
-                        <td class="mono">${s.close}</td>
-                        <td>${scoreCell}</td>
-                        <td style="font-size:12px;color:var(--muted-2)">${detail}</td>
-                        <td class="mono" style="font-size:12px">${s.metadata?.stop_loss ?? '-'} / ${s.metadata?.take_profit ?? '-'}</td>
-                    </tr>`;
-                }).join('') : emptyRow(7, `近${d.lookbackDays || 30}天暂无信号`, '当前策略在该周期内未触发买卖点，可切换策略或开启全市场扫描');
-                meta.innerHTML = metaHTML([
-                    `数据日期 <b>${d.asOf}</b>`,
-                    `更新于 ${d.fetchedAt}`,
-                    mkScopeTag(d).replace(/ · $/, ''),
-                    `近${d.lookbackDays}天共 <b>${d.total}</b> 条信号`,
-                    d.failures && d.failures.length ? `<span class="sig-warn">${d.failures.length} 只取数失败</span>` : '',
-                ]);
-                updateScrollHints();
-            }
+            signalRows = d.signals || [];
+            document.getElementById('signal-evidence').hidden = true;
+            document.getElementById('signal-body').innerHTML = signalRows.length ? signalRows.map((s, i) => {
+                const md = s.metadata || {};
+                const detailParts = md.score_detail ? [md.score_detail] : (md.side ?
+                    [md.signal_type, md.ma, md.bucket].filter(Boolean) : [
+                    md.box_width ? `箱体宽${md.box_width}` : '',
+                    md.pullback || '',
+                    md.vol_ratio ? `量比${md.vol_ratio}` : '',
+                ].filter(Boolean));
+                const warn = md.obv_alert ? `<span class="sig-warn">${esc(md.obv_alert)}</span>` : '';
+                const detail = detailParts.map(esc).join(' · ') + (warn ? (detailParts.length ? ' · ' : '') + warn : '');
+                const scoreCell = md.side
+                    ? `<span class="badge ${md.side === '买入' ? 'buy' : 'sell'}">${md.side}</span>`
+                    : (md.score == null ? '<span style="color:var(--muted-2)">—</span>'
+                       : `<span class="badge ${md.score >= 70 ? 'ok' : 'no'}">${md.score}</span>`);
+                return `<tr>
+                    <td class="mono">${s.date}</td>
+                    <td style="font-weight:600"><button type="button" class="link-btn" data-signal-index="${i}" aria-label="查看 ${esc(s.name)} 触发证据">${esc(s.name)}</button></td>
+                    <td class="mono" style="color:var(--muted-2)">${s.symbol}</td>
+                    <td class="mono">${s.close}</td>
+                    <td>${scoreCell}</td>
+                    <td style="font-size:12px;color:var(--muted-2)">${detail}</td>
+                    <td class="mono" style="font-size:12px">${md.stop_loss ?? '-'} / ${md.take_profit ?? '-'}</td>
+                </tr>`;
+            }).join('') : emptyRow(7, `近${d.lookbackDays || 30}天暂无信号`, '当前策略在该周期内未触发买卖点，可切换策略或开启全市场扫描');
+            meta.innerHTML = metaHTML([
+                `数据日期 <b>${d.asOf}</b>`, `更新于 ${d.fetchedAt}`,
+                mkScopeTag(d).replace(/ · $/, ''),
+                `近${d.lookbackDays}天共 <b>${d.total}</b> 条信号`,
+                d.failures && d.failures.length ? `<span class="sig-warn">${d.failures.length} 只取数失败</span>` : '',
+            ]);
+            updateScrollHints();
         }
+        function showSignalEvidence(index) {
+            const s = signalRows[index];
+            if (!s) return;
+            const sample = s.historicalSamples || { count: 0, note: '暂无历史样本信息' };
+            const period = sample.start ? `，${sample.start} ~ ${sample.end}` : '';
+            const params = new URLSearchParams({ pwd, code: s.symbol, name: s.name, strategy: signalStrategy, date: s.date });
+            const evidence = (s.evidence || []).map(e => `<div class="signal-evidence-item"><b>${esc(e.label)}：${esc(e.value ?? '—')}</b><span>依据：${esc(e.rule)}</span></div>`).join('');
+            document.getElementById('signal-evidence').innerHTML = `
+                <h3>${esc(s.name)}（${s.symbol}）· ${esc(s.date)} 触发证据</h3>
+                <div class="signal-evidence-grid">${evidence || '<p>该旧缓存未包含逐项证据，请重新扫描。</p>'}</div>
+                <p class="signal-evidence-meta">历史样本：<b>${sample.count}</b> 次${esc(period)}。<span class="${sample.count < 10 ? 'signal-sample-warn' : ''}">${sample.count < 10 ? '样本不足，仅供方向参考。' : ''}</span>${esc(sample.note || '')}</p>
+                <div class="signal-evidence-actions">
+                    <a href="/charts?${params.toString()}">带同一标的和规则看日 K</a>
+                    ${s.backtestEligible ? `<a href="/backtest?${params.toString()}">带同一标的和同规则回测</a>` : '<span>60 分钟吸筹策略暂无同规则回测入口，不映射到其他策略。</span>'}
+                </div>`;
+            const panel = document.getElementById('signal-evidence');
+            panel.hidden = false;
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        document.getElementById('signal-body').addEventListener('click', event => {
+            const btn = event.target.closest('[data-signal-index]');
+            if (btn) showSignalEvidence(Number(btn.dataset.signalIndex));
+        });
         document.getElementById('signal-refresh').addEventListener('click', () => loadSignals(true));
 
         // ---------- 2. 趋势过滤 ----------
@@ -1041,7 +1100,7 @@
                 labEqSeries.applyOptions({ lineColor: JTTheme.colors().accent, topColor: JTTheme.toRgba(JTTheme.colors().accent, .25), bottomColor: JTTheme.toRgba(JTTheme.colors().accent, JTTheme.isDark() ? .05 : .02) });
                 if (typeof LAB_RESULT !== 'undefined' && LAB_RESULT && labCurrentCode) renderLabStock(labCurrentCode); }
             const chipCanvas = document.getElementById('chip-canvas');
-            if (chipCanvas && chipCanvas.offsetParent && typeof CHIP_LAST !== 'undefined' && CHIP_LAST) drawChipChart(CHIP_LAST.dist, CHIP_LAST.close, CHIP_LAST.peak);
+            if (chipCanvas && chipCanvas.offsetParent && typeof CHIP_LAST !== 'undefined' && CHIP_LAST) drawChipChart(CHIP_LAST.dist, CHIP_LAST.close, CHIP_LAST.peak, CHIP_LAST.previous);
         });
         document.getElementById('chip-more').addEventListener('click', () => {
             chipExpanded = !chipExpanded;
@@ -1301,7 +1360,8 @@
                 const d = await fetchJSON(`/api/quant/chip/detail?pwd=${pwd}&symbol=${symbol}`);
                 const m = d.metrics;
                 document.getElementById('chip-detail-sub').innerHTML =
-                    [`现价 ${d.close}`, `峰值价 ${m.peak_price}`, `90%集中 ${m.conc_90}%`, `综合评分 ${m.score}${m.pass ? '（达标）' : ''}`]
+                    [`数据日 ${d.asOf}`, `现价 ${d.close}`, `峰值价 ${m.peak_price}`, `90%集中 ${m.conc_90}%`, `综合评分 ${m.score}${m.pass ? '（达标）' : ''}`,
+                     d.previous ? `对比 ${d.previous.date}：收盘 ${d.previous.close} / 旧峰 ${d.previous.metrics.peak_price}` : '历史不足，暂无上一日对比']
                     .map(t => `<span class="sub-item">${t}</span>`).join('');
                 const items = [
                     ['90%集中度', m.conc_90 + '%'], ['70%集中度', m.conc_70 + '%'],
@@ -1310,14 +1370,14 @@
                 ];
                 document.getElementById('chip-detail-metrics').innerHTML = items.map(i =>
                     `<div class="detail-item"><div class="k">${i[0]}</div><div class="v">${i[1]}</div></div>`).join('');
-                CHIP_LAST = { dist: d.distribution, close: d.close, peak: m.peak_price };
-                drawChipChart(d.distribution, d.close, m.peak_price);
+                CHIP_LAST = { dist: d.distribution, close: d.close, peak: m.peak_price, previous: d.previous };
+                drawChipChart(d.distribution, d.close, m.peak_price, d.previous);
             } catch (e) {
                 document.getElementById('chip-detail-sub').textContent = '加载失败：' + e.message;
             }
         };
 
-        function drawChipChart(dist, currentPrice, peakPrice) {
+        function drawChipChart(dist, currentPrice, peakPrice, previous = null) {
             const canvas = document.getElementById('chip-canvas');
             const dpr = window.devicePixelRatio || 1;
             const w = canvas.clientWidth, h = 300;
@@ -1328,32 +1388,37 @@
 
             const narrow = w < 420;
             const padL = narrow ? 44 : 56, padR = 16, padT = 16, padB = 28;
-            const prices = dist.map(p => p.price);
+            const priorDist = previous?.distribution || [];
+            const prices = dist.concat(priorDist).map(p => p.price);
             const pMin = Math.min(...prices), pMax = Math.max(...prices);
-            const maxRatio = Math.max(...dist.map(p => p.ratio)) * 1.15 || 1;
-            const x = (price) => padL + (price - pMin) / (pMax - pMin || 1) * (w - padL - padR);
-            const y = (ratio) => h - padB - ratio / maxRatio * (h - padT - padB);
+            const maxRatio = Math.max(...dist.concat(priorDist).map(p => p.ratio)) * 1.15 || 1;
+            // 两日共用同一 x/y 比例尺，禁止各自归一化制造“新峰”错觉。
+            const x = price => padL + (price - pMin) / (pMax - pMin || 1) * (w - padL - padR);
+            const y = ratio => h - padB - ratio / maxRatio * (h - padT - padB);
 
-            // 分布柱状（canvas 不支持 CSS 变量，取主题色字面值）
             const T = JTTheme.colors();
             const accent = T.accent;
-            const barW = Math.max(2, (w - padL - padR) / dist.length - 1);
+            const barW = Math.max(1, (w - padL - padR) / Math.max(dist.length, priorDist.length, 1) / (priorDist.length ? 2 : 1) - 1);
+            priorDist.forEach(p => {
+                ctx.fillStyle = T.muted;
+                ctx.fillRect(x(p.price) - barW - 0.5, y(p.ratio), barW, h - padB - y(p.ratio));
+            });
             dist.forEach(p => {
                 ctx.fillStyle = Math.abs(p.price - peakPrice) < (pMax - pMin) * 0.03 ? T.warn : accent;
-                ctx.fillRect(x(p.price) - barW / 2, y(p.ratio), barW, h - padB - y(p.ratio));
+                ctx.fillRect(x(p.price) + (priorDist.length ? 0.5 : -barW / 2), y(p.ratio), barW, h - padB - y(p.ratio));
             });
-            // 峰值价竖线
+            if (previous?.metrics?.peak_price != null) {
+                ctx.strokeStyle = T.muted; ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
+                ctx.beginPath(); ctx.moveTo(x(previous.metrics.peak_price), padT); ctx.lineTo(x(previous.metrics.peak_price), h - padB); ctx.stroke();
+            }
             ctx.strokeStyle = T.warn; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
             ctx.beginPath(); ctx.moveTo(x(peakPrice), padT); ctx.lineTo(x(peakPrice), h - padB); ctx.stroke();
-            // 现价竖线
             const red = T.red;
             ctx.strokeStyle = red; ctx.setLineDash([]);
             ctx.beginPath(); ctx.moveTo(x(currentPrice), padT); ctx.lineTo(x(currentPrice), h - padB); ctx.stroke();
-            // 轴
             ctx.strokeStyle = T.line; ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(padL, h - padB); ctx.lineTo(w - padR, h - padB); ctx.stroke();
             ctx.fillStyle = T.axis; ctx.font = '11px sans-serif';
-            // 轴标签数量按宽度自适应，首尾对齐防裁切
             const ticks = narrow ? 3 : 4;
             for (let i = 0; i <= ticks; i++) {
                 const price = pMin + (pMax - pMin) * i / ticks;
@@ -1362,18 +1427,16 @@
                 ctx.fillText(price.toFixed(2), tx, h - 10);
             }
             ctx.textAlign = 'left';
-            // 图例：固定右上角堆叠，避免与竖线/彼此重叠（窄屏缩短文案）
             const legend = [
-                { c: T.warn, t: (narrow ? '峰 ' : '峰值价 ') + peakPrice },
+                { c: T.warn, t: (narrow ? '峰 ' : '当前峰 ') + peakPrice },
                 { c: red, t: (narrow ? '现 ' : '现价 ') + currentPrice },
             ];
+            if (previous) legend.push({ c: T.muted, t: narrow ? '灰=前日' : `灰柱=${previous.date}` });
             ctx.font = '11px sans-serif';
-            let lx = w - padR;
             legend.forEach((g, i) => {
                 const tw = ctx.measureText(g.t).width;
-                lx = w - padR - tw;
                 ctx.fillStyle = g.c;
-                ctx.fillText(g.t, lx, padT + 12 + i * 15);
+                ctx.fillText(g.t, w - padR - tw, padT + 12 + i * 15);
             });
         }
 

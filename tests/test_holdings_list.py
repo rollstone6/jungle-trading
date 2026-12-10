@@ -39,12 +39,24 @@ def holdings(home, monkeypatch):
     # MockTransport/ASGITransport don't need sockets; a bypass must fail the test.
     attempts = []
 
-    def no_network(*args, **kwargs):
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def no_network(sock, address, *args, **kwargs):
+        # Windows asyncio creates a loopback socketpair after fixture setup.
+        if address and address[0] in ('127.0.0.1', '::1', 'localhost'):
+            return original_connect(sock, address, *args, **kwargs)
+        attempts.append(True)
+        pytest.fail('Unexpected real network access')
+
+    def no_network_ex(sock, address, *args, **kwargs):
+        if address and address[0] in ('127.0.0.1', '::1', 'localhost'):
+            return original_connect_ex(sock, address, *args, **kwargs)
         attempts.append(True)
         pytest.fail('Unexpected real network access')
 
     monkeypatch.setattr(socket.socket, 'connect', no_network)
-    monkeypatch.setattr(socket.socket, 'connect_ex', no_network)
+    monkeypatch.setattr(socket.socket, 'connect_ex', no_network_ex)
     yield home
     assert not attempts
 
@@ -111,9 +123,47 @@ def test_ssr_delivers_collapsed_details_and_existing_edit_entry(holdings):
     html = render(holdings)
     assert 'aria-controls="holding-detail-600001"' in html
     assert re.search(r'id="holding-detail-600001"[^>]*\bhidden\b', html)
-    for text in ('测试行业', '25.000', '禁止无条件补仓摊平', '离线公告', 'https://example.invalid/news', 'MA20',
+    for text in ('测试行业', '25.000', '补仓前需另行核实趋势与仓位依据', '离线公告', 'https://example.invalid/news', 'MA20',
                  'data-open-position-modal', 'data-position-modal', 'position-edit-data'):
         assert text in html
+
+
+def test_triage_names_missing_cost_and_keeps_unknown_distinct_from_zero(holdings):
+    seed(holdings)
+    with closing(holdings.db.get_db()) as conn, conn:
+        conn.execute("UPDATE positions SET quantity=100, cost_price=0 WHERE code='600004'")
+    html = render(holdings)
+    for text in ('新变化', '数据待补', '原有风险', '零股无成本（600004）',
+                 '相关盈亏显示为「—」而非 0', '去补录成本'):
+        assert text in html
+    assert Holdings(html).rows['600004']['data-pnl'] == ''
+
+
+def test_nonholding_chart_uses_requested_symbol_and_same_rule_link(holdings, monkeypatch):
+    seed(holdings)
+    calls = []
+
+    async def offline_klines(code, period):
+        calls.append((code, period))
+        return [{'date': f'2026-01-{day:02d}', 'open': 10, 'high': 11,
+                 'low': 9, 'close': 10, 'volume': 1000} for day in range(1, 31)]
+
+    monkeypatch.setattr(holdings.main, '_fetch_backtest_klines', offline_klines)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holdings.main.app),
+                                     base_url='http://127.0.0.1', trust_env=False) as client:
+            response = await client.get('/charts', params={
+                'pwd': holdings.main.SITE_PASSWORD, 'code': '600099', 'name': '池外样本',
+                'strategy': 'breakout', 'date': '2026-01-30'})
+            assert response.status_code == 200
+            return response.text
+
+    html = asyncio.run(run())
+    assert calls == [('600099', '1d')]
+    assert '池外样本' in html
+    assert '来自信号：突破回踩' in html
+    assert 'code=600099' in html and 'strategy=breakout' in html
 
 
 def test_empty_portfolio_has_edit_entry_not_no_match_state(holdings):

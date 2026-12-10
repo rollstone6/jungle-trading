@@ -1,3 +1,21 @@
+/* Homepage triage: evidence first, with a compact three-group summary. */
+.home-triage { margin-top: var(--sp-4); padding: var(--sp-3); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.home-triage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.home-triage-head h2 { margin: 0; font-size: var(--fs-title); }
+.home-triage-head span { color: var(--muted-2); font-size: var(--fs-sub); }
+.home-triage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
+.triage-group { min-width: 0; }
+.triage-group h3 { margin: 0 0 var(--sp-2); font-size: var(--fs-body); }
+.triage-group h3 small { color: var(--muted-2); font-weight: 500; }
+.triage-item { display: block; padding: var(--sp-2) 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.triage-item:hover strong { color: var(--tint-blue-fg); }
+.triage-item strong, .triage-item > span { display: block; }
+.triage-item > span { margin-top: 2px; color: var(--text-mid); font-size: var(--fs-sub); line-height: 1.5; }
+.triage-item small { color: var(--muted-2); font-weight: 500; }
+.triage-empty { margin: 0; padding: var(--sp-2) 0; border-top: 1px solid var(--line); color: var(--muted-2); font-size: var(--fs-sub); }
+.cost-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+@media (max-width: 760px) { .home-triage-grid { grid-template-columns: 1fr; gap: var(--sp-3); } }
+
 /* One stock = one row group, so the detail row always travels with its summary. */
 .holdings {
   margin-top: var(--sp-5);

@@ -285,20 +285,43 @@ def position_kline_payload(klines: list[dict]) -> dict:
 
 
 @app.get("/charts", response_class=HTMLResponse)
-async def position_charts(request: Request, code: str = "", pwd: str = Depends(check_password)):
+async def position_charts(request: Request, code: str = "", name: str = "",
+                          strategy: str = "", date: str = "",
+                          pwd: str = Depends(check_password)):
+    import re as _re
+    if code and not _re.fullmatch(r"\d{6}", code):
+        raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
     with closing(get_db()) as conn:
-        positions = conn.execute("SELECT code, name FROM positions ORDER BY code").fetchall()
-        selected = next((p for p in positions if p["code"] == code), positions[0] if positions else None)
+        positions = [dict(p) for p in conn.execute(
+            "SELECT code, name FROM positions ORDER BY code").fetchall()]
+        selected = next((p for p in positions if p["code"] == code), None)
+        if selected is None and code:
+            pool_name = next((s["name"] for s in STOCK_LIST if s["symbol"] == code), code)
+            selected = {"code": code, "name": name.strip()[:40] or pool_name}
+            positions.append(selected)
+        elif selected is None:
+            selected = positions[0] if positions else None
         row = conn.execute(
             "SELECT kline_data FROM positions WHERE code=?", (selected["code"],),
         ).fetchone() if selected else None
+    if selected and row:
+        chart_data = position_kline_payload(json.loads(row["kline_data"] or "[]"))
+    elif selected:
+        # 信号中心可带池外标的进入日 K，绝不静默回退到第一只持仓。
+        chart_data = position_kline_payload(await _fetch_backtest_klines(selected["code"], "1d"))
+    else:
+        chart_data = None
+    eligible = strategy in {"breakout", "mean_reversion", "ma_cross"}
     return templates.TemplateResponse(
         request,
         "index.html",
         {
             "positions": positions,
             "selected_position": selected,
-            "chart_data": position_kline_payload(json.loads(row["kline_data"] or "[]")) if row else None,
+            "chart_data": chart_data,
+            "chart_strategy": strategy if eligible or strategy == "accumulation" else "",
+            "chart_signal_date": date if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
+            "chart_backtest_eligible": eligible,
             "pwd": pwd,
             "charts_page": True,
         },
@@ -412,6 +435,32 @@ async def index(request: Request, pwd: str = Depends(check_password)):
         for p in positions if p.get("risk_level") == "高"
     ]
 
+    # 首屏只回答「今天有什么变化」：三组证据入口，不把缺数当 0，不直接给交易指令。
+    changes = sorted(
+        ({"code": p["code"], "name": p["name"], "change": p["list_change"],
+          "quote_time": p.get("quote_time") or "行情时间未知"}
+         for p in holdings if p["list_change"] is not None and abs(p["list_change"]) >= 3),
+        key=lambda item: abs(item["change"]), reverse=True,
+    )
+    data_gaps = []
+    for p in holdings:
+        reasons = []
+        if p["cost_missing"] and p["quantity"] > 0:
+            reasons.append("缺成本，盈亏不可比")
+        if p["list_price"] is None and p["quantity"] > 0:
+            reasons.append("缺有效报价")
+        if p["quantity"] > 0 and not p.get("kline"):
+            reasons.append("缺日 K，技术指标待补")
+        if reasons:
+            data_gaps.append({"code": p["code"], "name": p["name"],
+                              "detail": "；".join(reasons),
+                              "cost_missing": p["cost_missing"] and p["quantity"] > 0})
+    risk_reviews = [
+        {"code": p["code"], "name": p["name"],
+         "detail": p["risk_notes"][0]["text"] if p.get("risk_notes") else p["badge"]}
+        for p in positions if p.get("risk_level") == "高"
+    ]
+
     # Get report info
     available_dates = get_available_dates()
     current_date = available_dates[0] if available_dates else ""
@@ -438,6 +487,9 @@ async def index(request: Request, pwd: str = Depends(check_password)):
             "summary": summary,
             "holdings": holdings,
             "risk_alerts": alerts,
+            "today_changes": changes,
+            "data_gaps": data_gaps,
+            "risk_reviews": risk_reviews,
             "quote_time": page_quote_time or "暂无",
             "available_dates": ",".join(available_dates),
             "current_date": current_date,
@@ -646,6 +698,15 @@ async def list_strategies(request: Request, pwd: str = Depends(check_password)):
     # vnpy_service 模块导入本身不依赖 vnpy 包（try/except 内置），
     # get_vnpy_strategies() 已按 VNPY_AVAILABLE 过滤，未安装时返回空列表。
     strategies += get_vnpy()
+    from app.services.signal_backtest import SUPPORTED_STRATEGIES, STRATEGY_LABELS
+    strategies += [{
+        "name": key,
+        "display_name": STRATEGY_LABELS[key],
+        "description": "复用信号中心同一策略、同一参数生成买入信号，次日开盘成交。",
+        "category": "信号同源",
+        "engine": "quant",
+        "params": {},
+    } for key in SUPPORTED_STRATEGIES]
     return strategies
 
 
@@ -1051,6 +1112,14 @@ async def run_backtest_api(request: Request, pwd: str = Depends(check_password))
     klines = await _fetch_backtest_klines(code, period)
 
     # 运行回测（引擎模块懒加载，缺装时返回 503；zipline 无策略参数）
+    if engine == "quant":
+        if period != "1d":
+            raise HTTPException(status_code=400, detail="信号同源回测目前只支持日线")
+        from app.services.signal_backtest import run_signal_backtest
+        try:
+            return run_signal_backtest(klines, code, strategy, initial_cash, commission)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     if engine in ("backtrader", "zipline", "vnpy"):
         run_fn, _ = _load_backtest_engine(engine)
         if engine == "zipline":
@@ -1065,6 +1134,15 @@ async def run_backtest_api(request: Request, pwd: str = Depends(check_password))
     else:
         raise HTTPException(status_code=400, detail="不支持的回测引擎")
 
+    if result.get("success"):
+        closes = [float(k["close"]) for k in klines if k.get("close") is not None]
+        result["benchmark_return"] = (
+            round((closes[-1] / closes[0] - 1) * 100, 2) if len(closes) > 1 and closes[0] else 0.0
+        )
+        result["commission_rate"] = commission
+        result["fee_model"] = f"回测请求单边手续费率 {float(commission):.4%}；其他成本按所选引擎实现"
+        result["out_of_sample"] = None
+        result["validation_note"] = "未执行样本外验证（当前为全样本回测）"
     return result
 
 

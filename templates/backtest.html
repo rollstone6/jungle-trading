@@ -554,6 +554,7 @@
         
         <!-- 回测表单 -->
         <div class="backtest-form">
+            <div id="signal-source" role="note" style="display:none;padding:12px 14px;margin-bottom:14px;border:1px solid var(--line);border-radius:8px;line-height:1.7;"></div>
             <div class="form-group">
                 <label>回测股票 <small style="color:var(--muted-2); font-weight:400;">（可多只，与策略交叉对比）
                     <button type="button" id="st-clear" class="mini-link-btn" style="color:var(--muted-2);">清空</button>
@@ -626,7 +627,7 @@
         <!-- 参数扫描：MA均线策略 fast×slow 网格回测 -->
         <div class="backtest-form sweep-card" id="sweep-card">
             <div class="sweep-head">
-                <h2>参数扫描 <small>MA均线策略 · 找最优快慢线组合</small></h2>
+                <h2>参数扫描 <small>MA均线策略 · 找样本内领先快慢线组合</small></h2>
                 <div class="sweep-scopes" role="tablist" aria-label="扫描范围">
                     <button type="button" class="sweep-scope on" data-scope="held">持仓</button>
                     <button type="button" class="sweep-scope" data-scope="pool">持仓+股票池</button>
@@ -640,12 +641,12 @@
             <div class="sweep-body" id="sweep-body" style="display:none;">
                 <div class="sweep-summary" id="sweep-summary"></div>
                 <div class="sweep-heat-wrap">
-                    <div class="sweep-heat-title">参数热力矩阵 <small>单元格=跨股票平均收益%（红赚绿亏），★=综合最优</small></div>
+                    <div class="sweep-heat-title">参数热力矩阵 <small>单元格=跨股票平均收益%（红赚绿亏），★=综合样本内领先</small></div>
                     <div class="sweep-heat-scroll"><table class="sweep-heat" id="sweep-heat"></table></div>
                 </div>
                 <div class="sweep-dist" id="sweep-dist"></div>
                 <details class="sweep-detail">
-                    <summary>个股最优参数明细 <span id="sweep-detail-count"></span></summary>
+                    <summary>个股样本内领先参数明细 <span id="sweep-detail-count"></span></summary>
                     <div class="sweep-detail-scroll"><table class="sweep-stocks" id="sweep-stocks"></table></div>
                 </details>
                 <p class="sweep-note" id="sweep-note"></p>
@@ -673,6 +674,7 @@
         <div class="results-section" id="results-section">
             <h2 style="margin-bottom: 12px;">回测结果</h2>
             <p id="period-info" style="color: var(--muted-2); font-size: 14px; margin: 0 0 20px;"></p>
+            <div id="validation-info" role="note" style="color:var(--muted-2);font-size:12px;line-height:1.8;margin:0 0 16px;"></div>
             <div class="hist-restored" id="hist-restored"></div>
             <div class="bt-chart-tabs" id="bt-chart-tabs"></div>
             <div class="bt-chart-wrap" id="bt-chart-wrap" style="display: none;">
@@ -687,6 +689,15 @@
     
     <script>
         const pwd = "{{ pwd }}";
+        const signalQuery = new URLSearchParams(window.location.search);
+        const signalEntry = {
+            code: signalQuery.get('code') || '',
+            name: signalQuery.get('name') || '',
+            strategy: signalQuery.get('strategy') || '',
+            date: signalQuery.get('date') || '',
+        };
+        const fromSignal = /^\d{6}$/.test(signalEntry.code)
+            && ['breakout', 'mean_reversion', 'ma_cross'].includes(signalEntry.strategy);
         // 多选：Map<cardName, {name, display, engine}>，保持勾选顺序
         const picked = new Map();
 
@@ -956,16 +967,17 @@
                 Object.keys(stratMeta).forEach(k => delete stratMeta[k]);
                 strategies.forEach(s => { stratMeta[s.name] = { params: s.params || {}, display: s.display_name }; });
                 container.innerHTML = strategies.map(s => {
-                    const vnpy = s.name.startsWith('vnpy');
+                    const engine = s.engine || (s.name.startsWith('vnpy') ? 'vnpy' : (s.name === 'zipline' ? 'zipline' : 'backtrader'));
+                    const vnpy = engine === 'vnpy';
                     const cat = s.category || '其他';
-                    const gear = (!vnpy && s.name !== 'zipline' && Object.keys(s.params || {}).length)
+                    const gear = (engine === 'backtrader' && s.name !== 'zipline' && Object.keys(s.params || {}).length)
                         ? `<button type="button" class="sc-gear" data-gear="${s.name}" title="修改参数并存为变体"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> 改参数</button>` : '';
                     return `
-                    <div class="strategy-card" tabindex="0" role="button" aria-pressed="false" data-name="${s.name}" data-engine="${vnpy ? 'vnpy' : 'backtrader'}" data-category="${cat}">
+                    <div class="strategy-card" tabindex="0" role="button" aria-pressed="false" data-name="${s.name}" data-engine="${engine}" data-category="${cat}">
                         <span class="sc-check">✓</span>
                         <div class="sc-head">
                             <h3>${s.display_name}</h3>
-                            <span class="engine-badge ${vnpy ? 'vnpy' : ''}">${vnpy ? 'vnpy' : 'Backtrader'}</span>
+                            <span class="engine-badge ${vnpy ? 'vnpy' : ''}">${engine === 'backtrader' ? 'Backtrader' : (engine === 'quant' ? '信号同源' : engine)}</span>
                         </div>
                         <div style="margin-bottom:4px;"><span class="sc-cat-tag">${cat}</span>${gear}</div>
                         <p>${s.description}</p>
@@ -1014,6 +1026,10 @@
                     document.querySelectorAll('.strategy-card').forEach(c => { c.classList.remove('selected'); c.setAttribute('aria-pressed', 'false'); });
                     updatePickedLabel();
                 });
+                if (fromSignal) {
+                    const target = container.querySelector(`.strategy-card[data-name="${signalEntry.strategy}"][data-engine="quant"]`);
+                    if (target) toggleCard(target, true);
+                }
             } catch (error) {
                 console.error('加载策略失败:', error);
             }
@@ -1280,7 +1296,7 @@
             return runJobs(stocks, items);
         }
 
-        // 指标行定义: 取数 + 最优方向(用于高亮) + 格式化
+        // 指标行定义: 取数 + 样本内领先方向(用于高亮) + 格式化
         const CMP_ROWS = [
             { key: 'total_return', label: '总收益率', max: true, fmt: v => `${v >= 0 ? '+' : ''}${v}%`, cls: v => v >= 0 ? 'pos' : 'neg' },
             { key: 'annual_return', label: '年化收益', max: true, fmt: v => `${v >= 0 ? '+' : ''}${v}%`, cls: v => v >= 0 ? 'pos' : 'neg' },
@@ -1311,7 +1327,7 @@
                 html += `</tr>`;
             }
             html += `</tbody></table></div>`;
-            if (periodLabel) html += `<p style="color:var(--muted-2);font-size:12px;margin:0 0 16px;">同周期、同资金与手续费口径；★ 为该指标最优策略（${periodLabel}）。</p>`;
+            if (periodLabel) html += `<p style="color:var(--muted-2);font-size:12px;margin:0 0 16px;">同周期、同资金与手续费口径；★ 为该指标样本内领先策略（${periodLabel}）。</p>`;
             return html;
         }
 
@@ -1342,7 +1358,7 @@
                 return `<div class="mtx-wrap" id="${id}"></div>`;
             };
             if (multip) {
-                // 周期对比摘要：每个周期的最优组合与平均收益
+                // 周期对比摘要：每个周期的样本内领先组合与平均收益
                 const rows = pKeys.map(k => {
                     const sub = ok.filter(r => (r.p || '1d') === k);
                     if (!sub.length) return '';
@@ -1355,12 +1371,12 @@
                     return sub.length ? Math.max(...sub.map(r => Number(r.result.total_return))) : -Infinity;
                 });
                 const champIdx = bestP.indexOf(Math.max(...bestP));
-                html += `<div class="cmp-stock-title">周期对比摘要（★ = 最优周期：${PERIOD_LABELS[pKeys[champIdx]] || ''}）</div>
-                    <div class="cmp-wrap"><table class="cmp-table"><thead><tr><th>周期</th><th>最优组合</th><th>最优收益</th><th>平均收益</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+                html += `<div class="cmp-stock-title">周期对比摘要（★ = 样本内领先周期：${PERIOD_LABELS[pKeys[champIdx]] || ''}）</div>
+                    <div class="cmp-wrap"><table class="cmp-table"><thead><tr><th>周期</th><th>样本内领先组合</th><th>样本内领先收益</th><th>平均收益</th></tr></thead><tbody>${rows}</tbody></table></div>`;
             }
             if (stockCodes.length > 1) {
                 if (!multip) {
-                    html += `<div class="cmp-stock-title">交叉对比 · 总收益率（股票 × 策略，★ = 全场最优，<span style="color:var(--muted-2);">点列头可按该策略排序</span>）</div>` + buildMtx(ok, 'mtx-wrap');
+                    html += `<div class="cmp-stock-title">交叉对比 · 总收益率（股票 × 策略，★ = 全场样本内领先，<span style="color:var(--muted-2);">点列头可按该策略排序</span>）</div>` + buildMtx(ok, 'mtx-wrap');
                     const heavy = ok.length > 24;
                     if (!heavy) {
                         stockCodes.forEach(c => {
@@ -1369,14 +1385,14 @@
                             if (sub.length > 1) html += `<div class="cmp-stock-title">${st.name} (${c})</div>` + cmpTableHtml(sub, pLabel);
                         });
                     } else {
-                        html += `<div class="cmp-stock-title" style="color:var(--muted-2);font-weight:400;">共 ${ok.length} 个组合，已省略每股明细对比表 — 可点击矩阵列头按该策略收益率排序，快速定位最优股票/策略</div>`;
+                        html += `<div class="cmp-stock-title" style="color:var(--muted-2);font-weight:400;">共 ${ok.length} 个组合，已省略每股明细对比表 — 可点击矩阵列头按该策略收益率排序，快速定位样本内领先股票/策略</div>`;
                     }
                 } else {
                     // 多周期：每个周期一张矩阵（同结构可横向对照），明细表省略
                     pKeys.forEach((k, pi) => {
                         const sub = ok.filter(r => (r.p || '1d') === k);
                         if (!sub.length) { html += `<div class="cmp-stock-title">${PERIOD_LABELS[k] || k}：无成功组合</div>`; return; }
-                        html += `<div class="cmp-stock-title">交叉对比 · 总收益率（${PERIOD_LABELS[k] || k}，★ = 该周期最优，<span style="color:var(--muted-2);">点列头可按该策略排序</span>）</div>` + buildMtx(sub, `mtx-${pi}`);
+                        html += `<div class="cmp-stock-title">交叉对比 · 总收益率（${PERIOD_LABELS[k] || k}，★ = 该周期样本内领先，<span style="color:var(--muted-2);">点列头可按该策略排序</span>）</div>` + buildMtx(sub, `mtx-${pi}`);
                     });
                     html += `<div class="cmp-stock-title" style="color:var(--muted-2);font-weight:400;">多周期模式已省略每股明细对比表 — 各周期矩阵列结构一致，上下对照即可看出同一股票/策略在不同周期下的差异</div>`;
                 }
@@ -1581,6 +1597,10 @@
                 periodEl.style.display = 'none';
             }
 
+            const validation = document.getElementById('validation-info');
+            validation.textContent = first.success
+                ? `样本：${first.total_days || '—'} 根 K 线，${first.total_trades || 0} 笔交易${first.sample_signals == null ? '' : `，${first.sample_signals} 个买入信号`} · 费用：${first.fee_model || `请求单边费率 ${first.commission_rate == null ? '—' : first.commission_rate}`} · 样本外：${first.validation_note || '未提供验证结果'}`
+                : '';
             renderCompare(results, periods);
 
             // 单策略时保留原 KPI 卡片；多组合时每个组合一张小卡组（标题带股票名/周期）
@@ -1600,6 +1620,9 @@
                     { label: '夏普比率', value: result.sharpe_ratio == null ? '—' : result.sharpe_ratio },
                     { label: '最大回撤', value: `${result.max_drawdown}%`, className: 'negative' },
                     { label: '交易次数', value: result.total_trades || 0 },
+                    { label: '买入持有基准', value: result.benchmark_return == null ? '—' : `${result.benchmark_return}%`, className: result.benchmark_return >= 0 ? 'positive' : 'negative' },
+                    { label: '单边手续费率', value: result.commission_rate == null ? '—' : `${(Number(result.commission_rate) * 100).toFixed(4)}%` },
+                    { label: '样本外结果', value: result.out_of_sample == null ? '未执行' : result.out_of_sample },
                     { label: '胜率', value: `${result.win_rate}%` },
                 ];
                 const head = results.length > 1
@@ -1771,11 +1794,11 @@
             const scopeName = { held: '持仓', pool: '持仓+股票池', market: '全市场Top300' }[j.scope] || j.scope;
             const fmtRet = v => `<span class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '+' : ''}${v}%</span>`;
             let summary = `<div class="sweep-chip"><b>${j.stock_count}</b> 只 · ${scopeName}</div>`;
-            if (bg) summary += `<div class="sweep-chip best">综合最优 <b>MA${bg.fast}×${bg.slow}</b><br>均收益 ${fmtRet(bg.avg_return)} · 回撤 ${bg.avg_dd}% · 胜率 ${bg.avg_win}%</div>`;
+            if (bg) summary += `<div class="sweep-chip best">综合样本内领先 <b>MA${bg.fast}×${bg.slow}</b><br>均收益 ${fmtRet(bg.avg_return)} · 回撤 ${bg.avg_dd}% · 胜率 ${bg.avg_win}%</div>`;
             if (cg) summary += `<div class="sweep-chip">当前 MA5×20<br>均收益 ${fmtRet(cg.avg_return)} · 回撤 ${cg.avg_dd}% · 胜率 ${cg.avg_win}%</div>`;
             if (bg && cg) {
                 const delta = (bg.avg_return - cg.avg_return).toFixed(1);
-                summary += `<div class="sweep-chip">最优 vs 当前<br>收益差 <span class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta}pp</span></div>`;
+                summary += `<div class="sweep-chip">样本内领先 vs 当前<br>收益差 <span class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta}pp</span></div>`;
             }
             if (j.skipped && j.skipped.length) summary += `<div class="sweep-chip">跳过 ${j.skipped.length} 只（数据不足）</div>`;
             document.getElementById('sweep-summary').innerHTML = summary;
@@ -1802,15 +1825,15 @@
             });
             document.getElementById('sweep-heat').innerHTML = html;
 
-            // 个股最优分布
+            // 个股样本内领先分布
             const dist = j.best_distribution || {};
-            document.getElementById('sweep-dist').innerHTML = '<span style="color:var(--muted-2);font-weight:600">个股最优分布：</span>' +
+            document.getElementById('sweep-dist').innerHTML = '<span style="color:var(--muted-2);font-weight:600">个股样本内领先分布：</span>' +
                 Object.entries(dist).map(([k, n]) => `<span class="sd-tag">MA${k.replace('/', '×')} <b>${n}只</b></span>`).join('');
 
             // 个股明细
             const stocks = j.stocks || [];
             document.getElementById('sweep-detail-count').textContent = `（${stocks.length} 只）`;
-            let st = '<tr><th>股票</th><th>最优参数</th><th>收益%</th><th>回撤%</th><th>胜率%</th><th>笔数</th><th>当前5/20收益%</th><th>提升</th></tr>';
+            let st = '<tr><th>股票</th><th>样本内领先参数</th><th>收益%</th><th>回撤%</th><th>胜率%</th><th>笔数</th><th>当前5/20收益%</th><th>提升</th></tr>';
             stocks.forEach(s => {
                 const b = s.best, cur = s.current;
                 const imp = cur ? (b.return - cur.return) : null;
@@ -1846,6 +1869,16 @@
         document.getElementById('run-backtest').addEventListener('click', runBacktest);
         document.getElementById('run-all').addEventListener('click', runAllBacktest);
         document.getElementById('period-select').addEventListener('change', classifyRegime);
+        if (fromSignal) {
+            if (!selStocks.some(s => s.code === signalEntry.code)) {
+                addStock(signalEntry.code, signalEntry.name || signalEntry.code, !POOL_MAP[signalEntry.code]);
+            }
+            document.getElementById('period-select').value = '1d';
+            document.getElementById('multi-period').checked = false;
+            const source = document.getElementById('signal-source');
+            source.textContent = `来自信号：${signalEntry.name || signalEntry.code}（${signalEntry.code}）· 信号日期 ${signalEntry.date || '—'}。已预选同标的、同规则与日线周期，请核对参数后手动开始回测；信号日期仅用于定位，不代表自动限定回测区间。`;
+            source.style.display = 'block';
+        }
         if (selStocks.length) classifyRegime();
         loadStrategies();
     </script>

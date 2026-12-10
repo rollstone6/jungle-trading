@@ -209,6 +209,65 @@ def _fetch_daily(symbol: str) -> pd.DataFrame:
 # 1. 策略信号扫描
 # ----------------------------------------------------------------------
 
+def _signal_evidence(strategy: str, row: dict, close: float,
+                     cfg: StrategyConfig) -> list[dict]:
+    """把本次触发值与实际规则阈值并排返回，不在前端另造一套口径。"""
+    if strategy == "breakout":
+        return [
+            {"label": "收盘价", "value": close, "rule": "突破后回踩箱顶附近"},
+            {"label": "箱顶 / 箱底", "value": f"{row.get('box_high', '—')} / {row.get('box_low', '—')}",
+             "rule": f"{cfg.box_bars} 根箱体；突破阈值 {cfg.breakout_pct:.1%}"},
+            {"label": "箱体宽度", "value": row.get("box_width"),
+             "rule": f"不超过 {cfg.max_box_width:.1f}%"},
+            {"label": "回踩允许区间", "value": "-5% ~ 突破波幅的 50%",
+             "rule": f"pullback_limit={cfg.pullback_limit:.2f}"},
+            {"label": "放量阈值", "value": f"突破日 ≥ {cfg.vol_ma_window} 日均量 × {cfg.vol_ratio}",
+             "rule": "OBV 创新高，且 OBV > MA10 / MA30"},
+        ]
+    if strategy == "mean_reversion":
+        return [
+            {"label": "RSI", "value": row.get("rsi"), "rule": f"< {cfg.rsi_oversold}"},
+            {"label": "均线支撑", "value": row.get("ma_support"),
+             "rule": f"价格距 MA120 或 MA250 不超过 {cfg.ma_deviation:.0%}"},
+            {"label": "MACD", "value": row.get("macd"),
+             "rule": f"{cfg.macd_divergence_days} 日窗口价格新低、MACD 未新低"},
+        ]
+    if strategy == "accumulation":
+        return [
+            {"label": "吸筹评分", "value": row.get("score"), "rule": f"≥ {cfg.acc_min_score}"},
+            {"label": "收盘 / MA20", "value": f"{close} / {row.get('ma20', '—')}",
+             "rule": "60 分钟收盘价 > MA20"},
+            {"label": "量比", "value": row.get("vol_ratio"),
+             "rule": f"60 分钟成交量 > MA20 量 × {cfg.acc_volume_ratio}"},
+            {"label": "筹码校验", "value": "数据异常，未通过筹码门控" if row.get("data_error") else "已执行",
+             "rule": "异常不作为正常通过"},
+        ]
+    if strategy == "ma_cross":
+        return [
+            {"label": "快线 / 慢线", "value": row.get("ma"),
+             "rule": f"vol60={row.get('vol60', '—')}，ER120={row.get('er120', '—')} 自适应分档"},
+            {"label": "本次均线值", "value": f"{row.get('fast_value', '—')} / {row.get('slow_value', '—')}",
+             "rule": "金叉：快线上穿慢线；死叉：快线下穿慢线"},
+            {"label": "前一根均线值", "value": f"{row.get('prev_fast', '—')} / {row.get('prev_slow', '—')}",
+             "rule": "同一标的使用固定分档参数，不逐日换线"},
+        ]
+    return []
+
+
+def _historical_samples(frame: pd.DataFrame, current_date, side) -> dict:
+    """同一标的、同一规则、同一方向的历史信号样本，不含本次。"""
+    history = frame[frame["date"] < current_date]
+    if side and "side" in history.columns:
+        history = history[history["side"] == side]
+    dates = pd.to_datetime(history["date"]) if not history.empty else []
+    return {
+        "count": int(len(history)),
+        "start": str(min(dates))[:10] if len(history) else None,
+        "end": str(max(dates))[:10] if len(history) else None,
+        "note": "同一标的、同一规则的历史触发次数，不代表收益统计；少于 10 次仅供方向参考",
+    }
+
+
 def scan_signals(strategy: str, refresh: bool = False, full: bool = False) -> dict:
     """扫描指定策略在池/全市场的近期信号。
 
@@ -268,12 +327,18 @@ def scan_signals(strategy: str, refresh: bool = False, full: bool = False) -> di
                         for k, v in row.to_dict().items()
                         if k not in ("date", "symbol", "close", "strategy")
                     }
+                    close = round(float(row["close"]), 2)
+                    evidence = _signal_evidence(strategy, meta, close, cfg)
+                    samples = _historical_samples(frame.df, row["date"], meta.get("side"))
                     rows.append({
                         "date": str(row["date"])[:10],
                         "symbol": symbol,
                         "name": stock["name"],
-                        "close": round(float(row["close"]), 2),
+                        "close": close,
                         "metadata": meta,
+                        "evidence": evidence,
+                        "historicalSamples": samples,
+                        "backtestEligible": strategy in {"breakout", "mean_reversion", "ma_cross"},
                     })
             if scope == "market":
                 _free_mem_cache(symbol, timeframe)
@@ -496,12 +561,29 @@ def chip_detail(symbol: str) -> dict:
     metrics["pass"] = analyzer._check_filter(metrics)
 
     # 分布曲线降采样到 ~120 个点，网页画图足够且 payload 小
-    step = max(1, len(prices) // 120)
-    sampled = [
-        {"price": round(float(prices[i]), 2),
-         "ratio": round(float(dist[i]) * 100, 4)}
-        for i in range(0, len(prices), step)
-    ]
+    def sample_distribution(price_values, dist_values):
+        step = max(1, len(price_values) // 120)
+        return [
+            {"price": round(float(price_values[i]), 2),
+             "ratio": round(float(dist_values[i]) * 100, 4)}
+            for i in range(0, len(price_values), step)
+        ]
+
+    sampled = sample_distribution(prices, dist)
+
+    # 同一价格坐标比较相邻两个交易日：价格走近旧峰不等于形成新峰。
+    previous = None
+    if len(df) > 30:
+        prior_df = df.iloc[:-1].copy()
+        prior_prices, prior_dist = analyzer.calc_chip_distribution(prior_df)
+        if prior_prices is not None:
+            prior_metrics = analyzer.calc_concentration(prior_prices, prior_dist) or {}
+            previous = {
+                "date": str(prior_df.iloc[-1]["date"])[:10],
+                "close": round(float(prior_df.iloc[-1]["close"]), 2),
+                "metrics": prior_metrics,
+                "distribution": sample_distribution(prior_prices, prior_dist),
+            }
 
     recent = df.tail(60)[["date", "close"]]
     kline = [
@@ -510,10 +592,11 @@ def chip_detail(symbol: str) -> dict:
     ]
 
     return _native({
-        "asOf": _today(),
+        "asOf": str(df.iloc[-1]["date"])[:10],
         "symbol": symbol,
         "close": round(float(df.iloc[-1]["close"]), 2),
         "metrics": metrics,
         "distribution": sampled,
+        "previous": previous,
         "recentClose": kline,
     })

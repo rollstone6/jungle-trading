@@ -13,12 +13,20 @@
   const headers = ['weight', 'change', 'pnl'].map(key => [key, root.querySelector('#holdings-h-' + key)]);
   const byAnchor = new Map(rows.map(row => ['#' + row.id, row]));
   const filterKey = 'jungle-rf-filter-v1';
+  const controlsKey = 'jungle-holdings-controls-v1';
   let regime = 'all';
   let locatedRow = null;
   try {
     const saved = localStorage.getItem(filterKey);
     if (filters.some(btn => btn.dataset.filter === saved)) regime = saved;
-  } catch (_) { /* Storage can be unavailable. */ }
+    const controls = JSON.parse(localStorage.getItem(controlsKey) || '{}');
+    if (typeof controls.query === 'string') search.value = controls.query;
+    if (['weight', 'change', 'pnl'].includes(controls.sort)) sort.value = controls.sort;
+  } catch (_) { /* Storage can be unavailable or contain an old value. */ }
+  function saveControls() {
+    try { localStorage.setItem(controlsKey, JSON.stringify({ query: search.value, sort: sort.value })); }
+    catch (_) { /* Optional persistence. */ }
+  }
 
   const term = () => search.value.trim().toLowerCase();
   const matches = (row, query) => row.dataset.name.toLowerCase().includes(query) || row.dataset.code.includes(query);
@@ -90,7 +98,7 @@
     }
     // Keep only the located row visible if a pending regime result changes its match.
     locatedRow = row;
-    if (!matches(row, term())) search.value = '';
+    if (!matches(row, term())) { search.value = ''; saveControls(); }
     if (!matchesRegime(row)) setRegime('all');
     renderFilters();
     row.focus({ preventScroll: true });
@@ -115,14 +123,16 @@
     locatedRow = null;
     search.value = '';
     setRegime('all');
+    saveControls();
     renderFilters();
     search.focus();
   });
   search.addEventListener('input', () => {
     locatedRow = null;
+    saveControls();
     renderFilters();
   });
-  sort.addEventListener('change', sortRows);
+  sort.addEventListener('change', () => { saveControls(); sortRows(); });
   document.addEventListener('jt-holdings-regime', renderFilters);
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

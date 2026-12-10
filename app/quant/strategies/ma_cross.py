@@ -69,6 +69,12 @@ class MaCrossEngine(StrategyBase):
                         "signal_type": label,
                         "ma": f"MA{fast}/MA{slow}",
                         "bucket": bucket,
+                        "fast_value": round(float(ma_f[i]), 4),
+                        "slow_value": round(float(ma_s[i]), 4),
+                        "prev_fast": round(float(ma_f[i - 1]), 4),
+                        "prev_slow": round(float(ma_s[i - 1]), 4),
+                        "vol60": round(float(vol * 100), 2),
+                        "er120": round(float(er), 4),
                         "score": None,
                     },
                 ))
