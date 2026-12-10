@@ -24,7 +24,9 @@
 - 🔬 **三套回测引擎** —— Backtrader（`app/services/backtest.py`）、Zipline（`zipline_backtest.py`）、vnpy（`vnpy_service.py`），经 `/backtest` 页面和 API 调用（懒加载，缺装返回 503）
 - 📊 **走势分类扫描**（`/regime`）—— 布林带带宽量化分类（挤压/趋势/区间/中性），日线+30分钟双周期共振
 - 📡 **量化信号中心**（`/quant`）—— app/quant 全能力 Web 化：策略信号扫描（突破回踩/均值回归/主力吸筹/双均线交叉）、趋势过滤（强趋势/超卖）、箱体检测、筹码分布（独立 tab，池/全市场集中度扫描+单股分布图）、大盘点金、量化实验室
-- 🔬 **研究中心**（`/research`）—— 基金经理跟踪 / 东财模拟组合排行 / 资金流向背离 / 央行流动性仪表板
+- 🔬 **研究中心**（`/research`）—— 基金经理跟踪 / 东财模拟组合排行 / 资金流向背离 / 央行流动性仪表板 / 估值分析
+
+央行流动性口径：逆回购与买断式逆回购共用同一事件账，招标预告与主交易公告按执行日、期限去重，未执行预告不计入投放、到期或余额。名义到期日遇非交易日顺延到下一交易日；日明细、净投放、存量、未来到期和最近 5 个交易日窗口均由同一事件账计算，未来到期不计入历史净额与累计。MLF 不计入本面板；旧口径缓存通过独立缓存版本失效并自动重抓。
 
 ### 量化研究模块（`app/quant/`）
 
@@ -109,10 +111,12 @@ jungle-trading/
 │       ├── strategies/             # 8 个策略引擎 + accumulation_scoring（吸筹评分 Mixin）
 │       ├── backtesting/            # engine（统一回测引擎）+ runner（CLI 入口）
 │       └── utils/                  # 箱体识别 / 筹码分布 / 趋势过滤 + reporting（共享报告输出）
-├── scripts/                        # 15 个脚本，完整清单见下方「scripts/ 脚本清单」
+├── scripts/                        # 17 个脚本，完整清单见下方「scripts/ 脚本清单」
 │   ├── run.py                      # 启动 uvicorn（端口 8090，--reload）
 │   └── refresh.py                  # 手动刷新全部持仓行情（crontab 用）
-├── tests/
+├── tests/                          # pytest 离线回归、Node 前端回归与网络冒烟测试
+│   ├── test_pboc_ledger.py         # 央行统一事件账离线回放
+│   ├── research_pboc_refresh.test.cjs # 央行前端窗口与刷新回归
 │   └── test_backtest.py            # 回测服务冒烟测试（走网络，见「测试与自检」）
 ├── archive/
 │   └── fi_quant_backtest_legacy.py # 旧版引擎留档（无引用，勿改）
@@ -125,7 +129,7 @@ jungle-trading/
 └── requirements.txt                # 统一依赖清单
 ```
 
-### scripts/ 脚本清单（15 个）
+### scripts/ 脚本清单（17 个）
 
 以当前代码为准盘点；除标注外均在仓库根目录执行，`python` 指 `/opt/hermes-agent/.venv/bin/python`。
 
@@ -146,6 +150,9 @@ jungle-trading/
 | `chip_scan_market.py` | 全A股筹码 5 条件流式扫描（低内存版，断点续跑；股票池文件经 CHIP_UNIV 指定，默认 /tmp） | 是（新浪） | `python scripts/chip_scan_market.py [workers]` |
 | `chip_download_klines.py` | 全量池日K下载器（旧版，已被 chip_scan_market 替代；全量留内存曾致 OOM，勿用于大池） | 是（新浪） | `python scripts/chip_download_klines.py` |
 | `quant_pipeline.py` | 量化管线 CLI：ingest 只更新行情库 / run 完整闭环（DuckDB+VectorBT） | 是（级联取数） | `python scripts/quant_pipeline.py [ingest\|run] [fast slow]` |
+| `build_breadth_seed.py` | 将研究所得 breadth_daily.csv 转成情绪广度种子缓存，避免重复拉取长历史 | 是（akshare 拉一次成分股列表） | `python scripts/build_breadth_seed.py <breadth_daily.csv路径>` |
+| `data_maintenance.py` | data/ 文件体检、过期缓存备份清理与白名单快照提交辅助；默认 dry-run | 否 | `python scripts/data_maintenance.py [--apply] [--commit-snapshots]` |
+| `pboc_bo_live_check.py` | 在线核查央行买断式逆回购公告列表、正文解析与已知锚点，失败非零退出 | 是（央行官网） | `python scripts/pboc_bo_live_check.py` |
 
 ### data/ 目录说明
 
@@ -204,12 +211,14 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 | POST | `/api/backtest/run` | 运行回测 |
 | GET | `/regime` | 走势分类扫描页 |
 | GET | `/api/regime/latest?refresh=1` | 全池走势分类（当日缓存落盘 `data/regime_scan.json`） |
-| GET | `/research` | 研究中心入口（基金/排行/资金流/央行 4 子页） |
-| GET | `/api/research/{funds\|rankings\|moneyflow\|pboc}?refresh=1` | 研究数据接口（当日缓存） |
+| GET | `/research` | 研究中心入口（基金/排行/资金流/央行/估值 5 子页） |
+| GET | `/api/research/{funds\|rankings\|moneyflow\|pboc\|valuation}?refresh=1` | 研究数据接口（当日缓存；央行旧版本缓存自动失效） |
+| GET | `/api/etf-moneyflow` | ETF 资金流向数据 |
 | GET | `/quant` | 量化信号中心页 |
 | GET | `/api/quant/strategies` | 可扫描策略列表 |
 | GET | `/api/quant/signals?strategy=breakout&refresh=1` | 策略信号扫描（近30天，当日缓存） |
 | GET | `/api/quant/trend?mode=strong&refresh=1` | 全池趋势过滤（strong/oversold；宽松模式已从扫描入口移除） |
+| GET | `/api/quant/sentiment?refresh=1` | 市场情绪指标（当日缓存） |
 | GET | `/api/quant/box?refresh=1` | 全池箱体检测 |
 | GET | `/api/quant/chip?refresh=1` | 全池筹码集中度扫描 |
 | GET | `/api/quant/chip/detail?symbol=600183` | 单股筹码分布明细（画图数据） |
@@ -253,17 +262,20 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 
 ## 测试与自检
 
-**无统一 pytest 入口**：仓库没有 pytest.ini / pyproject.toml / conftest.py，运行环境未安装 pytest，测试按脚本各自运行。
+仓库没有 pytest.ini / pyproject.toml，但 `tests/test_*.py` 可由 pytest 直接收集，前端回归使用 Node 内置测试运行器。日常改代码优先跑离线测试，再按需跑网络冒烟。
 
-- **离线自检（推荐回归用）**：`python scripts/test_ma_cross.py` —— ma_cross 策略单元自检，合成数据（300 根三段趋势+噪声）、无网络；stub 掉 vectorbt/duckdb 冷导入，仅需 numpy/pandas。断言买卖信号齐全、相邻信号交替、金叉数与 pandas rolling 状态机复核一致等，全部通过打印 `ALL OK` 且退出码 0。
+- **Python 离线回归**：`python -m pytest tests/ -q`。央行修复的专项回归可单独运行 `python -m pytest tests/test_pboc_parse.py tests/test_pboc_ledger.py -q`，覆盖公告解析、预告去重、有效到期日顺延、最近 5 个交易日窗口及已知日期对账。完整测试依赖以 `requirements.txt` 为准；精简环境若缺 duckdb/vectorbt 等重依赖，应先补齐依赖，不要把 import 失败当作测试通过。
+- **Node 前端离线回归**：`node --test tests/research_pboc_refresh.test.cjs tests/pboc_day_detail.test.cjs tests/holdings_list.test.cjs`，覆盖央行刷新、逐日来源明细与持仓清单交互。
+- **ma_cross 独立自检**：`python scripts/test_ma_cross.py` —— 合成数据、无网络；stub 掉 vectorbt/duckdb 冷导入，仅需 numpy/pandas。全部通过打印 `ALL OK` 且退出码 0。
 - **走网络冒烟**：`python tests/test_backtest.py` —— 拉 603629 日K（百度股市通，403 时自动降级腾讯）→ 跑 ma/macd 两个 Backtrader 回测并打印指标。⚠️ 它是打印式脚本、无断言，**失败时退出码仍为 0，不能以退出码判成败**，须看输出中的 ✓/❌。上游数据源失败 2 次即停，勿反复重试。
+- **央行官网在线核查**：`python scripts/pboc_bo_live_check.py`，真抓公告并断言解析锚点；上游失败会非零退出，不使用静默兜底。
 - **单策略回测冒烟（走网络）**：`python -m app.quant.backtesting.runner --strategy <名> --start-date 20240101`，走 quant/data 级联取数，结果写 `backtest_results/`。
 
 ## 维护说明
 
 - **更新持仓**：访问维护模式 → 点「更新持仓」→ 输入代码/数量/成本价
 - **添加 AI 报告**：在 `reports/` 下创建 `YYYYMMDD_ai_report.md`，页面自动识别
-- **初始化持仓**：首次启动若持仓表为空，会自动写入 4 只示例持仓（利通电子、工商银行、光迅科技、券商ETF）
+- **初始化持仓**：首次启动只自动建库建表，不再写入示例持仓；请通过维护模式手动录入真实持仓
 
 ## 已知事项
 
