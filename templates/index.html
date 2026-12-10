@@ -6,6 +6,7 @@
     <title>{{ "持仓日 K 图" if charts_page else "持仓工作台" }}</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
     <link rel="stylesheet" href="/static/styles.css?v=20261205">
+    {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261210b">{% endif %}
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <!-- ===== 量化回测实验室 UI 风格覆盖层 ===== -->
     <style>
@@ -118,7 +119,6 @@
         .loss { color: var(--green, var(--green)); }
 
         /* 区块标题 */
-        .positions-section h2,
         .position-charts h2,
         .report-section h2 {
             font-size: 20px;
@@ -128,40 +128,6 @@
             border-left: 4px solid var(--accent);
         }
 
-        /* 持仓卡片 */
-        .position-card {
-            background: var(--panel);
-            border: 2px solid var(--line);
-            border-radius: 12px;
-            padding: 14px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-            transition: all 0.2s;
-        }
-        .position-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 16px rgba(var(--accent-rgb), 0.2);
-        }
-        .position-card .subhead {
-            margin: 10px 0 6px;
-            font-size: 13px;
-        }
-        .position-card .tech-pills {
-            gap: 4px;
-        }
-        .position-list > * {
-            min-width: 0;
-        }
-        .position-card.danger,
-        .position-card.高 {
-            border-color: rgba(239, 68, 68, 0.4);
-            background: var(--panel);
-            box-shadow: inset 4px 0 0 var(--red), 0 2px 8px rgba(0, 0, 0, 0.1);
-        }
-        .position-card.中 {
-            border-color: rgba(var(--warn-rgb), 0.4);
-            background: var(--panel);
-            box-shadow: inset 4px 0 0 var(--warn), 0 2px 8px rgba(0, 0, 0, 0.1);
-        }
 
         /* 徽章 chip */
         .badge {
@@ -173,12 +139,6 @@
             font-weight: 700;
         }
 
-        /* 指标行 */
-        .metric-row span {
-            background: var(--tint-violet-bg);
-            color: var(--text-soft);
-            border-radius: 8px;
-        }
 
         /* 小节标题 */
         .subhead {
@@ -222,13 +182,7 @@
 
         /* K线卡 */
         .position-charts { margin-top: 24px; }
-        .position-chart-link {
-            display: inline-flex;
-            align-items: center;
-            min-height: 32px;
-            margin-top: 8px;
-            color: var(--accent);
-        }
+
         .position-charts .kline-card {
             background: var(--tint-violet-bg);
             border: 1px solid var(--tint-violet-bg);
@@ -259,62 +213,6 @@
             min-height: 24px;
         }
 
-        /* 当前持仓 - 多列布局 */
-        .position-list {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(450px, 1fr));
-            gap: 16px;
-        }
-
-        /* 持仓走势分类筛选条 */
-        .regime-filter {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-            margin: -6px 0 14px;
-        }
-        .regime-filter .rf-btn {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 5px 12px;
-            border-radius: 999px;
-            border: 1.5px solid var(--line);
-            background: var(--panel);
-            color: var(--text-mid);
-            font-size: 12.5px;
-            cursor: pointer;
-            transition: border-color .15s, background .15s, color .15s, box-shadow .15s;
-        }
-        .regime-filter .rf-btn:hover { border-color: var(--accent); color: var(--accent); }
-        .regime-filter .rf-btn:active { transform: scale(0.97); }
-        .regime-filter .rf-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-        .regime-filter .rf-btn small { font-size: 11px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
-        .regime-filter .rf-dot {
-            width: 8px; height: 8px; border-radius: 50%;
-            background: var(--line-strong); flex-shrink: 0;
-        }
-        .regime-filter .rf-btn.squeeze .rf-dot { background: linear-gradient(135deg, var(--warn), var(--red)); }
-        .regime-filter .rf-btn.trending .rf-dot { background: linear-gradient(135deg, var(--green), var(--cyan)); }
-        .regime-filter .rf-btn.ranging .rf-dot { background: linear-gradient(135deg, var(--info), var(--accent)); }
-        .regime-filter .rf-btn.neutral .rf-dot { background: linear-gradient(135deg, var(--muted-2), var(--muted)); }
-        .regime-filter .rf-btn.all .rf-dot { background: linear-gradient(135deg, var(--accent), var(--cyan)); }
-        .regime-filter .rf-btn.on {
-            border-color: var(--accent);
-            background: rgba(var(--accent-rgb, 102, 126, 234), 0.08);
-            color: var(--accent);
-            font-weight: 600;
-            box-shadow: 0 1px 4px rgba(var(--accent-rgb, 102, 126, 234), 0.18);
-        }
-        .regime-filter .rf-btn.on small { color: var(--accent); }
-        .position-card.hidden-by-filter { display: none !important; }
-        .regime-filter-empty {
-            grid-column: 1 / -1;
-            text-align: center;
-            color: var(--muted-2);
-            font-size: 13px;
-            padding: 28px 0;
-        }
 
         /* 持仓走势分类面板 */
         .regime-panel {
@@ -579,11 +477,7 @@
             .regime-panel-list { grid-template-columns: 1fr; }
         }
         
-        @media (max-width: 768px) {
-            .position-list {
-                grid-template-columns: 1fr;
-            }
-        }
+
 
         /* 区块卡片包裹 */
         .report-section,
@@ -804,116 +698,7 @@
         </a>
         {% endif %}
 
-        <!-- 当前持仓 -->
-        <section class="positions-section" aria-labelledby="positions-title">
-            <div class="positions-head">
-                <h2 id="positions-title">当前持仓清单</h2>
-                <button type="button" class="pm-open-btn" data-open-position-modal>
-                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"/></svg>
-                    编辑持仓
-                </button>
-            </div>
-            <div class="regime-filter" role="group" aria-label="按走势分类筛选持仓">
-                <button type="button" class="rf-btn all on" data-filter="all" aria-pressed="true"><span class="rf-dot"></span>全部<small>0</small></button>
-                <button type="button" class="rf-btn squeeze" data-filter="挤压待变" aria-pressed="false"><span class="rf-dot"></span>挤压待变<small>0</small></button>
-                <button type="button" class="rf-btn trending" data-filter="趋势型" aria-pressed="false"><span class="rf-dot"></span>趋势型<small>0</small></button>
-                <button type="button" class="rf-btn ranging" data-filter="区间型" aria-pressed="false"><span class="rf-dot"></span>区间型<small>0</small></button>
-                <button type="button" class="rf-btn neutral" data-filter="中性" aria-pressed="false"><span class="rf-dot"></span>中性<small>0</small></button>
-            </div>
-            <div class="position-list">
-                {% for pos in positions %}
-                <article class="position-card {% if pos.risk_level == '高' %}danger{% endif %}" id="pos-{{ pos.code }}" data-code="{{ pos.code }}" data-regime="{{ pos.regime_label or '中性' }}">
-                    <div class="position-main">
-                        <div>
-                            <strong>{{ pos.name }}</strong>
-                            <small>{{ pos.code }} · {{ pos.sector }}</small>
-                        </div>
-                        <p class="badge">{{ pos.badge }}</p>
-                    </div>
-                    
-                    <div class="position-main compact-price">
-                        <div class="position-price">
-                            <span>最新价</span>
-                            <strong>{{ "%.3f"|format(pos.latest_price) }}</strong>
-                        </div>
-                        <div class="position-price">
-                            <span>涨跌幅</span>
-                            <span class="{% if pos.change_pct < 0 %}loss{% elif pos.change_pct > 0 %}gain{% endif %}">
-                                {% if pos.change_pct >= 0 %}+{% endif %}{{ "%.2f"|format(pos.change_pct) }}%
-                            </span>
-                        </div>
-                    </div>
-                    
-                    <div class="metric-row">
-                        <span>数量 {{ "{:,}".format(pos.quantity) }}</span>
-                        {% if pos.cost_missing %}<span>成本 <em class="cost-missing">未录入</em></span>{% else %}<span>成本 {{ "%.3f"|format(pos.cost_price) }}</span>{% endif %}
-                        <span title="占总市值比例">仓位 {{ "%.1f"|format(pos.weight) }}%</span>
-                        {% if pos.pnl is not none %}
-                        <span class="{% if pos.pnl < 0 %}loss{% elif pos.pnl > 0 %}gain{% endif %}">
-                            盈亏 {% if pos.pnl >= 0 %}+{% endif %}{{ "{:,.2f}".format(pos.pnl) }} / {% if pos.pnl_pct >= 0 %}+{% endif %}{{ "%.2f"|format(pos.pnl_pct) }}%
-                        </span>
-                        {% else %}
-                        <span class="pnl-unknown">盈亏 — / —</span>
-                        {% endif %}
-                    </div>
-                    
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;">
-                        <h3 class="subhead tech-title" style="margin: 0;">技术面</h3>
-                        <span class="badge regime-badge" {% if pos.regime_label %}data-fallback="{{ pos.regime_label }}"{% endif %}
-                            style="background: {% if pos.regime_label == '挤压待变' %}var(--rg-squeeze-grad){% elif pos.regime_label == '趋势型' %}var(--rg-trending-grad){% elif pos.regime_label == '区间型' %}var(--rg-ranging-grad){% else %}var(--rg-neutral-alt-grad){% endif %}; color: #fff;">
-                            {% if pos.regime_label %}{{ pos.regime_label }}{% endif %}
-                        </span>
-                        <span class="regime-sub" style="font-size: 11px; color: var(--muted-2);"></span>
-                    </div>
-                    
-                    <!-- 技术面指标：单行显示，需关注(有颜色警示)的排在行首 -->
-                    {% macro rpill(item) %}
-                        {% if item.glow %}
-                            {% set col = '239,68,68' if item.glow.side == 'up' else '34,197,94' %}
-                            <span class="{{ item.cls }}"
-                                  title="{{ '压力' if item.glow.side == 'up' else '支撑' }} · 距现价 {{ item.glow.dist }}%"
-                                  style="background: rgba({{ col }}, {{ '%.2f'|format(0.06 + 0.20 * item.glow.prox) }}); border-color: rgba({{ col }}, {{ '%.2f'|format(0.30 + 0.65 * item.glow.prox) }}); box-shadow: 0 0 {{ (1 + 7 * item.glow.prox)|round|int }}px rgba({{ col }}, {{ '%.2f'|format(0.20 + 0.55 * item.glow.prox) }});">
-                                <b>{{ item.label }}</b>{{ item.val }}</span>
-                        {% else %}
-                            <span class="{{ item.cls }}"{% if item.title %} title="{{ item.title }}"{% endif %}><b>{{ item.label }}</b>{{ item.val }}</span>
-                        {% endif %}
-                    {% endmacro %}
-                    <div class="tech-pills">
-                        {% for item in pos.tech_pills %}{{ rpill(item) }}{% endfor %}
-                    </div>
-                    
-                    <a class="position-chart-link" href="/charts?pwd={{ pwd|urlencode }}&amp;code={{ pos.code|urlencode }}" aria-label="查看 {{ pos.name }} 日 K 图">查看日 K 图{% if pos.kline_asof %} · 截至 {{ pos.kline_asof }}{% endif %} →</a>
-                    
-                    {% if pos.news %}
-                    <div class="news-card collapsed" id="newscard-{{ pos.code }}">
-                        <button class="news-head news-toggle" type="button" aria-expanded="false" aria-controls="newscard-{{ pos.code }}">
-                            <strong class="news-title">消息面 · {{ pos.news|length }}条</strong>
-                            <span class="kchev">▸ 展开</span>
-                        </button>
-                        <ul class="news-list">
-                            {% for item in pos.news %}
-                            <li>
-                                {{ item.date }}：
-                                <a href="{{ item.url }}" target="_blank">{{ item.title }}</a>
-                            </li>
-                            {% endfor %}
-                        </ul>
-                    </div>
-                    {% endif %}
-                    
-                    {% if pos.risk_notes %}
-                    <h3 class="subhead">风控判断</h3>
-                    {% if pos.net_verdict %}<p class="net-verdict tone-{{ pos.net_verdict.tone }}">{{ pos.net_verdict.text }}</p>{% endif %}
-                    <ul class="risk-list">
-                        {% for note in pos.risk_notes %}
-                        <li class="tone-{{ note.tone if note.tone else 'neutral' }}">{% if note.tone %}<span class="tone-tag">{{ '看多' if note.tone == 'bull' else ('看空' if note.tone == 'bear' else '中立') }}</span>{% endif %}{{ note.text if note.text else note }}</li>
-                        {% endfor %}
-                    </ul>
-                    {% endif %}
-                </article>
-                {% endfor %}
-            </div>
-        </section>
+        {% include "_holdings_list.html" %}
 
             <!-- 走势 × 波动 合并面板（日线+30分钟双周期分类 × HV20/HV60 波动状态 · 股票池+持仓） -->
             <div class="regime-panel" id="position-regime">
@@ -1009,7 +794,8 @@
     </div>
 
     <script src="/static/theme.js?v=20261125g"></script>
-    <script src="/static/app.js?v=20261205b"></script>
+    {% if not charts_page %}<script src="/static/holdings.js?v=20261210b"></script>{% endif %}
+    <script src="/static/app.js?v=20261210h"></script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

@@ -1,0 +1,145 @@
+{% macro number(value, fmt, suffix='') -%}
+    {%- if value is not none -%}{{ fmt.format(value) }}{{ suffix }}{%- else -%}<span class="holdings-muted">—</span>{%- endif -%}
+{%- endmacro %}
+{% macro tone(value) -%}{% if value is not none %}{% if value > 0 %}gain{% elif value < 0 %}loss{% endif %}{% endif %}{%- endmacro %}
+{% macro sort_value(value) -%}{{ value if value is not none else '' }}{%- endmacro %}
+{% macro rpill(item) %}
+    {% if item.glow %}
+        {% set col = '239,68,68' if item.glow.side == 'up' else '34,197,94' %}
+        <span class="{{ item.cls }}"
+              title="{{ '压力' if item.glow.side == 'up' else '支撑' }} · 距现价 {{ item.glow.dist }}%"
+              style="background: rgba({{ col }}, {{ '%.2f'|format(0.06 + 0.20 * item.glow.prox) }}); border-color: rgba({{ col }}, {{ '%.2f'|format(0.30 + 0.65 * item.glow.prox) }}); box-shadow: 0 0 {{ (1 + 7 * item.glow.prox)|round|int }}px rgba({{ col }}, {{ '%.2f'|format(0.20 + 0.55 * item.glow.prox) }});">
+            <b>{{ item.label }}</b>{{ item.val }}</span>
+    {% else %}
+        <span class="{{ item.cls }}"{% if item.title %} title="{{ item.title }}"{% endif %}><b>{{ item.label }}</b>{{ item.val }}</span>
+    {% endif %}
+{% endmacro %}
+{% set regimes = [('all', 'all', '全部'), ('squeeze', '挤压待变', '挤压待变'), ('trending', '趋势型', '趋势型'), ('ranging', '区间型', '区间型'), ('neutral', '中性', '中性')] %}
+<section class="positions-section holdings" aria-labelledby="positions-title" data-holdings>
+    <div class="positions-head">
+        <h2 id="positions-title">当前持仓清单</h2>
+        <button type="button" class="pm-open-btn" data-open-position-modal>
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"/></svg>
+            编辑持仓
+        </button>
+    </div>
+    {% if holdings %}
+    <div class="holdings-controls" data-holdings-controls hidden>
+        <div class="holdings-fields">
+            <label for="holdings-search">搜索持仓</label>
+            <input id="holdings-search" type="search" placeholder="名称或代码" autocomplete="off" spellcheck="false">
+            <label for="holdings-sort">降序排列</label>
+            <select id="holdings-sort">
+                <option value="weight">仓位</option>
+                <option value="change">日涨跌</option>
+                <option value="pnl">持仓盈亏金额</option>
+            </select>
+        </div>
+        <div class="holdings-filters">
+            <div class="regime-filter" role="group" aria-label="按走势分类筛选持仓">
+                {% for cls, filter, label in regimes %}
+                <button type="button" class="rf-btn {{ cls }}{% if filter == 'all' %} on{% endif %}" data-filter="{{ filter }}" aria-pressed="{{ 'true' if filter == 'all' else 'false' }}">
+                    <span class="rf-dot" aria-hidden="true"></span>{{ label }}<small>{{ holdings|length if filter == 'all' else 0 }}</small>
+                </button>
+                {% endfor %}
+            </div>
+            <button type="button" class="holdings-action" data-holdings-clear hidden>清除筛选</button>
+        </div>
+        <p class="holdings-visually-hidden" role="status" data-holdings-count></p>
+    </div>
+    <p class="holdings-empty" data-holdings-no-match hidden>没有匹配的持仓，请清除筛选或更换搜索词。</p>
+    <table class="holdings-table" aria-labelledby="positions-title" role="table">
+        <thead role="rowgroup">
+            <tr role="row">
+                <th id="holdings-h-symbol" scope="col" role="columnheader">标的</th>
+                <th id="holdings-h-price" scope="col" role="columnheader" class="holdings-num">最新价</th>
+                <th id="holdings-h-change" scope="col" role="columnheader" class="holdings-num">日涨跌</th>
+                <th id="holdings-h-weight" scope="col" role="columnheader" class="holdings-num" aria-sort="descending">仓位 / 市值</th>
+                <th id="holdings-h-pnl" scope="col" role="columnheader" class="holdings-num">持仓盈亏（金额 / 比例）</th>
+                <th id="holdings-h-status" scope="col" role="columnheader">走势 / 风险</th>
+                <th id="holdings-h-actions" scope="col" role="columnheader">操作</th>
+            </tr>
+        </thead>
+        {% for pos in holdings %}
+        {% set regime = pos.regime_label or '中性' %}
+        {% set risk = 'high' if pos.risk_level == '高' else ('medium' if pos.risk_level == '中' else 'low') %}
+        {% set price_missing = pos.list_price is none %}
+        {% set pnl_missing = '未录入成本' if pos.cost_missing else '无盈亏对比' %}
+        <tbody role="rowgroup">
+            <tr class="holdings-row" role="row" tabindex="-1" id="pos-{{ pos.code }}"
+                data-code="{{ pos.code }}" data-name="{{ pos.name }}" data-regime="{{ regime }}"
+                data-weight="{{ sort_value(pos.list_weight_rank) }}" data-change="{{ sort_value(pos.list_change) }}" data-pnl="{{ sort_value(pos.list_pnl) }}">
+                <th id="holding-name-{{ pos.code }}" headers="holdings-h-symbol" scope="row" role="rowheader" class="holdings-symbol">
+                    <strong>{{ pos.name }}</strong>
+                    <small>{{ pos.code }}{% if pos.sector %}<span class="holdings-desktop"> · {{ pos.sector }}</span>{% endif %}</small>
+                    {% if risk == 'high' %}<span class="holdings-mobile holdings-risk high">风险高</span>{% endif %}
+                </th>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-price" class="holdings-num holdings-price">
+                    {% if price_missing %}<span class="holdings-muted" title="未收到报价">未收到报价</span>{% else %}{{ number(pos.list_price, '{:.3f}') }}{% endif %}
+                </td>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-change" class="holdings-num holdings-change {{ tone(pos.list_change) }}">{{ number(pos.list_change, '{:+.2f}' if pos.list_change else '{:.2f}', '%') }}</td>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-weight" class="holdings-num holdings-weight">
+                    <span class="holdings-mobile holdings-caption" aria-hidden="true">仓位</span>
+                    <strong title="占总市值比例">{{ number(pos.list_weight, '{:.1f}', '%') }}</strong>
+                    <small class="holdings-desktop holdings-secondary">{{ number(pos.list_market_value, '{:,.2f}') }}</small>
+                </td>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-pnl" class="holdings-num holdings-pnl {{ tone(pos.list_pnl) }}">
+                    <span class="holdings-mobile holdings-caption" aria-hidden="true">持仓盈亏</span>
+                    {% if pos.list_pnl is none %}<span class="holdings-muted" title="{{ pnl_missing }}">—<span class="holdings-visually-hidden">{{ pnl_missing }}</span></span>
+                    {% else %}<strong>{{ number(pos.list_pnl, '{:+,.2f}' if pos.list_pnl else '{:,.2f}') }}</strong>{% endif %}
+                    <small class="holdings-desktop holdings-secondary {{ tone(pos.list_pnl_pct) }}">{{ number(pos.list_pnl_pct, '{:+.2f}' if pos.list_pnl_pct else '{:.2f}', '%') }}</small>
+                </td>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-status" class="holdings-status">
+                    <span class="badge regime-badge" data-fallback="{{ regime }}"
+                          style="background: {% if regime == '挤压待变' %}var(--rg-squeeze-grad){% elif regime == '趋势型' %}var(--rg-trending-grad){% elif regime == '区间型' %}var(--rg-ranging-grad){% else %}var(--rg-neutral-alt-grad){% endif %}; color: #fff;">{{ regime }}</span>
+                    <small class="holdings-risk {{ risk }}" title="{{ pos.badge }}">风险{{ pos.risk_level }}</small>
+                </td>
+                <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-actions" class="holdings-actions">
+                    <div class="holdings-links">
+                        <a class="position-chart-link" href="/charts?pwd={{ pwd|urlencode }}&amp;code={{ pos.code|urlencode }}" aria-label="查看 {{ pos.name }} 日 K 图{% if pos.kline_asof %}，截至 {{ pos.kline_asof }}{% endif %}">日 K</a>
+                        <button type="button" class="holdings-action" aria-label="{{ pos.name }}详情" aria-controls="holding-detail-{{ pos.code }}" aria-expanded="false" data-holdings-detail-toggle hidden>详情</button>
+                    </div>
+                </td>
+            </tr>
+            <tr role="row" class="holdings-detail" id="holding-detail-{{ pos.code }}" hidden>
+                <td role="cell" colspan="7" headers="holding-name-{{ pos.code }}">
+                    <div class="holdings-detail-body">
+                        <h3>{{ pos.name }}详情</h3>
+                        <dl class="holdings-facts">
+                            <div><dt>行业</dt><dd>{{ pos.sector or '—' }}</dd></div>
+                            <div><dt>数量</dt><dd>{{ '{:,}'.format(pos.quantity) }}</dd></div>
+                            <div><dt>成本</dt><dd>{{ '未录入成本' if pos.cost_missing else '{:.3f}'.format(pos.cost_price) }}</dd></div>
+                            <div><dt>行情时间</dt><dd>{{ pos.quote_time if not price_missing and pos.quote_time else '—' }}</dd></div>
+                            <div class="holdings-mobile"><dt>市值</dt><dd>{{ number(pos.list_market_value, '{:,.2f}') }}</dd></div>
+                            <div class="holdings-mobile"><dt>持仓盈亏比例</dt><dd class="{{ tone(pos.list_pnl_pct) }}">{{ number(pos.list_pnl_pct, '{:+.2f}' if pos.list_pnl_pct else '{:.2f}', '%') }}</dd></div>
+                            {% if pos.list_pnl is none %}<div><dt>持仓盈亏</dt><dd>{{ '无盈亏对比（未录入成本）' if pos.cost_missing else ('无盈亏对比（未收到报价）' if price_missing else '无盈亏对比（未录入持有数量）') }}</dd></div>{% endif %}
+                        </dl>
+                        <h4 class="subhead">风控判断</h4>
+                        <p class="holdings-risk {{ risk }}">{{ pos.badge }}</p>
+                        {% if pos.net_verdict %}<p class="net-verdict tone-{{ pos.net_verdict.tone }}">{{ pos.net_verdict.text }}</p>{% endif %}
+                        {% if pos.risk_notes %}<ul class="risk-list">
+                            {% for note in pos.risk_notes %}
+                            <li class="tone-{{ note.tone if note.tone else 'neutral' }}">{% if note.tone %}<span class="tone-tag">{{ '看多' if note.tone == 'bull' else ('看空' if note.tone == 'bear' else '中立') }}</span>{% endif %}{{ note.text if note.text else note }}</li>
+                            {% endfor %}
+                        </ul>{% else %}<p class="holdings-muted">暂无风险提示</p>{% endif %}
+                        <h4 class="subhead">技术指标</h4>
+                        <p class="holdings-muted"><span class="regime-sub">{{ regime }}</span>{% if pos.kline_asof %} · 日 K 截至 {{ pos.kline_asof }}{% endif %}</p>
+                        {% if pos.tech_pills %}<div class="tech-pills" tabindex="0" role="region" aria-label="{{ pos.name }}技术指标（可横向滚动）">
+                            {% for item in pos.tech_pills %}{{ rpill(item) }}{% endfor %}
+                        </div>{% else %}<p class="holdings-muted">暂无技术指标</p>{% endif %}
+                        <h4 class="subhead">公告{% if pos.news %}（{{ pos.news|length }}）{% endif %}</h4>
+                        {% if pos.news %}<ul class="news-list holdings-news">
+                            {% for item in pos.news %}
+                            <li>{{ item.date }}：<a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a></li>
+                            {% endfor %}
+                        </ul>{% else %}<p class="holdings-muted">暂无公告</p>{% endif %}
+                    </div>
+                </td>
+            </tr>
+        </tbody>
+        {% endfor %}
+    </table>
+    {% else %}
+    <p class="holdings-empty">暂无持仓。可通过「编辑持仓」添加标的。</p>
+    {% endif %}
+</section>
