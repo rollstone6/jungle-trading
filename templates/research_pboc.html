@@ -91,6 +91,11 @@
         .back-row .mobile-quicknav { min-width: 0; }
         .back-row .refresh-btn { flex-shrink: 0; }
         .back-link { color: var(--muted-2); font-size: 13px; text-decoration: none; }
+        .day-link {
+            background: none; border: none; padding: 0; cursor: pointer;
+            color: var(--blue); font-size: 12px; text-decoration: underline;
+        }
+        #day-detail a { color: var(--blue); }
         .back-link:hover { color: #1a1f3c; }
         @media (max-width: 900px) {
             .kpi-row { grid-template-columns: repeat(2, 1fr); }
@@ -118,9 +123,14 @@
             <button class="refresh-btn" id="refresh" type="button">↻ 立即刷新</button>
         </div>
         <div id="refresh-status" class="refresh-status" role="status" aria-live="polite" aria-atomic="true"></div>
-        <div class="src-bar"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5 M9 3h6l1 7 2 2H6l2-2 1-7Z"/></svg> 数据来源：<a style="display:inline-block;padding:5px 2px;min-height:24px" href="https://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/125475/index.html" target="_blank">中国人民银行货币政策司</a>官网公告 | 2026-11-02 起<b>隔夜逆回购利率（1.25%）为主要政策利率</b>，7天期改为固定数量、利率招标、多重价位中标（无单一利率，仅税期/月末开展）；到期推算按各期限自然日+周末顺延 | <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg> 自2024年底起，MLF已被买断式逆回购替代，央行不再新增MLF操作</div>
+        <div class="src-bar"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5 M9 3h6l1 7 2 2H6l2-2 1-7Z"/></svg> 数据来源：<a style="display:inline-block;padding:5px 2px;min-height:24px" href="https://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/125475/index.html" target="_blank" rel="noopener noreferrer">中国人民银行货币政策司</a>官网公告 | 2026-11-02 起<b>隔夜逆回购利率（1.25%）为主要政策利率</b>，7天期改为固定数量、利率招标、多重价位中标（无单一利率，仅税期/月末开展）；到期按交易日历顺延：名义到期日遇周末/节假日顺延至次一交易日，本身为交易日不重复顺延 | <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg> 统计范围：仅普通逆回购与买断式逆回购，<b>MLF 不计入</b>本面板投放/到期/净额；MLF 等其他工具以<a href="https://www.pbc.gov.cn/zhengcehuobisi/125207/125213/125431/index.html" target="_blank" rel="noopener noreferrer">央行官网公告</a>为准</div>
 
         <div class="kpi-row" id="kpi"></div>
+
+        <div class="card" id="day-detail-card" style="display:none;margin-bottom:14px">
+            <div class="card-head"><h3 id="day-detail-title"></h3><button type="button" class="refresh-btn" id="day-detail-close">收起</button></div>
+            <div id="day-detail"></div>
+        </div>
 
         <div class="grid2">
             <div class="card">
@@ -176,12 +186,12 @@
             <div class="card-head" style="margin-top:18px"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M8 2v4 M16 2v4 M3 10h18 M8 14h2 M14 14h2 M8 17h2 M14 17h2"/></svg>️ 买断式逆回购未来到期</h3></div>
             <div class="table-scroll">
 <table class="data-table">
-                <thead><tr><th>操作日</th><th>金额(亿)</th><th>期限</th><th>到期日</th><th>剩余天数</th></tr></thead>
-                <tbody id="bo"><tr><td colspan="5" class="loading">加载中...</td></tr></tbody>
+                <thead><tr><th>操作日</th><th>金额(亿)</th><th>期限</th><th>名义日/有效到期日</th><th>剩余天数</th><th>来源</th></tr></thead>
+                <tbody id="bo"><tr><td colspan="6" class="loading">加载中...</td></tr></tbody>
             </table>
 </div>
         </div>
-        <div style="font-size:11px;color:var(--muted-2);margin-top:10px">数据均为央行公告原文推算 · 节假日顺延未完全剔除 · 买断式到期日取公告明示值</div>
+        <div style="font-size:11px;color:var(--muted-2);margin-top:10px">数据均来自央行公告（普通/买断式逆回购，MLF 不计入） · 名义到期日遇非交易日顺延至次一交易日 · 历史净额/累计不含未来推算，未来到期仅为预计序列 · 点击日期或图柱可核对逐笔来源</div>
     </div>
 
     <script>
@@ -191,6 +201,16 @@
         const RED = () => JTTheme.colors().red;
         const GREEN = () => JTTheme.colors().green;
         const fmt = n => n == null ? '-' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+        // 动态数据统一转义；外链仅允许央行官方 http(s) 主机，出站 noopener/noreferrer
+        const esc = s => String(s ?? '').replace(/[&<>"']/g,
+            c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const safeUrl = u => {
+            try {
+                const p = new URL(String(u || ''));
+                return (p.protocol === 'http:' || p.protocol === 'https:') && /(^|\.)pbc\.gov\.cn$/.test(p.hostname)
+                    ? p.href : '';
+            } catch { return ''; }
+        };
         const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
         let D = null;
         let inFlight = false;
@@ -217,13 +237,29 @@
             rows(d.daily, row => {
                 fields(row, ['inflow', 'maturity', 'net', 'cum', 'index', 'rr', 'bo']);
                 check(isString(row.date) && (row.future == null || typeof row.future === 'boolean'));
+                if (row.details != null) {
+                    check(isObject(row.details));
+                    for (const key of ['inflow', 'maturity']) {
+                        rows(row.details[key], e => fields(e, ['amount', 'term_days'],
+                            ['type', 'term', 'op_date', 'nominal_maturity', 'maturity', 'url', 'source']));
+                    }
+                }
             });
             rows(d.future_dist, row => {
                 fields(row, ['rr', 'bo']);
                 check(isString(row.month));
             });
-            rows(d.rr_ops, row => fields(row, ['amount', 'rate', 'term_days'], ['date']));
-            rows(d.upcoming_bo, row => fields(row, ['amount', 'days_to_maturity'], ['date', 'term', 'date_maturity']));
+            rows(d.rr_ops, row => fields(row, ['amount', 'rate', 'term_days'], ['date', 'url', 'source']));
+            rows(d.upcoming_bo, row => fields(row, ['amount', 'days_to_maturity'],
+                ['date', 'term', 'date_maturity', 'date_maturity_nominal', 'url']));
+            rows(d.announced, row => fields(row, ['amount', 'term_days'], ['date', 'term', 'url', 'source']));
+            if (d.recent5 != null) {
+                fields(d.recent5, ['net', 'avg_inflow', 'count'], ['start', 'end']);
+                if (d.recent5.dates != null) {
+                    check(Array.isArray(d.recent5.dates));
+                    d.recent5.dates.forEach(x => check(isString(x)));
+                }
+            }
             if (d.points != null) {
                 check(isObject(d.points));
                 for (const key of ['status', 'outlook', 'env', 'risk']) {
@@ -279,7 +315,7 @@
                     document.getElementById('state-tag').textContent = '暂无数据';
                     document.getElementById('p-status').innerHTML = '<div class="unavailable">数据未就绪</div>';
                     document.getElementById('rr').innerHTML = '<tr><td colspan="6" class="unavailable">数据未就绪</td></tr>';
-                    document.getElementById('bo').innerHTML = '<tr><td colspan="5" class="unavailable">数据未就绪</td></tr>';
+                    document.getElementById('bo').innerHTML = '<tr><td colspan="6" class="unavailable">数据未就绪</td></tr>';
                 }
             } finally {
                 inFlight = false;
@@ -291,7 +327,40 @@
         function noteCls(tone) { return { g: 'note g', b: 'note b', y: 'note y', r: 'note r' }[tone] || 'note'; }
         function renderPoints(el, pts) {
             el.innerHTML = (pts || []).map(p =>
-                `<div class="${noteCls(p.tone)}"><b>${p.title}：</b>${p.text}</div>`).join('');
+                `<div class="${noteCls(p.tone)}"><b>${esc(p.title)}：</b>${esc(p.text)}</div>`).join('');
+        }
+
+        // 逐日来源明细：点击摘要金额/图柱/明细表日期按钮，展示逐笔投放/到期，
+        // 品种/期限、操作日、名义日/有效日、央行链接；合计可汇总回当日读数。
+        function eventRows(list) {
+            return (list || []).map(e => {
+                const url = safeUrl(e.url);
+                const link = url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">央行公告</a>` : '-';
+                const mat = e.nominal_maturity && e.nominal_maturity !== e.maturity
+                    ? `${esc(e.nominal_maturity)} → ${esc(e.maturity)}` : esc(e.maturity || '-');
+                return `<tr><td>${esc(e.type)}</td><td>${esc(e.term || '-')}</td>
+                    <td>${fmt(e.amount)}</td><td>${esc(e.op_date || '-')}</td>
+                    <td>${mat}</td><td>${esc(e.source || '-')}</td><td>${link}</td></tr>`;
+            }).join('') || '<tr><td colspan="7" class="loading">无</td></tr>';
+        }
+        function eventTable(list, total, label) {
+            const sum = (list || []).reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
+            const consistent = list == null || Math.abs(sum - (total || 0)) < 0.05;
+            return `<h4 style="margin:10px 0 6px;font-size:13px">${label}（合计 ${fmt(total)} 亿${consistent ? '，与当日读数一致' : '，与当日读数不一致，请核对来源'}）</h4>
+                <div class="table-scroll"><table class="data-table">
+                <thead><tr><th>品种</th><th>期限</th><th>金额(亿)</th><th>操作日</th><th>名义日/有效日</th><th>来源</th><th>链接</th></tr></thead>
+                <tbody>${eventRows(list)}</tbody></table></div>`;
+        }
+        function showDay(date) {
+            const row = (D?.daily || []).find(x => x.date === date);
+            if (!row) return;
+            const det = row.details || {};
+            document.getElementById('day-detail-title').textContent =
+                `${date} 逐笔来源明细${row.future ? '（未来推算，未确认）' : ''}`;
+            document.getElementById('day-detail').innerHTML =
+                eventTable(det.inflow, row.inflow, '当日投放')
+                + eventTable(det.maturity, row.maturity, row.future ? '推算到期' : '当日到期');
+            document.getElementById('day-detail-card').style.display = '';
         }
 
         function render(d) {
@@ -303,12 +372,12 @@
             const cls = v => v > 0 ? 'red' : (v < 0 ? 'green' : 'dark');
             const sign = v => (v > 0 ? '+' : '') + fmt(v);
             document.getElementById('kpi').innerHTML = [
-                ['今日投放', fmt(t.inflow), '亿', cls(t.inflow) === 'red' ? 'red' : 'dark'],
-                ['今日到期(推算)', fmt(t.maturity), '亿', 'green'],
-                ['今日净投放', sign(net), '亿', cls(net)],
-                ['存量余额', fmt(bal.total), '亿', 'dark'],
-                ['明日到期', fmt(d.tomorrow_maturity), '亿', 'green'],
-            ].map(k => `<div class="kpi"><div class="l">${k[0]}</div><div class="v ${k[3]}">${k[1]}<span class="u">${k[2]}</span></div></div>`).join('');
+                ['今日投放', fmt(t.inflow), '亿', cls(t.inflow) === 'red' ? 'red' : 'dark', true],
+                ['今日到期(推算)', fmt(t.maturity), '亿', 'green', true],
+                ['今日净投放', sign(net), '亿', cls(net), true],
+                ['存量余额', fmt(bal.total), '亿', 'dark', false],
+                ['明日到期', fmt(d.tomorrow_maturity), '亿', 'green', false],
+            ].map(k => `<div class="kpi"${k[4] && t.date ? ` style="cursor:pointer" onclick="showDay('${t.date}')" title="点击查看逐笔来源明细"` : ''}><div class="l">${k[0]}</div><div class="v ${k[3]}">${k[1]}<span class="u">${k[2]}</span></div></div>`).join('');
 
             const p = d.points || {};
             renderPoints(document.getElementById('p-status'), p.status);
@@ -324,7 +393,7 @@
             const fmax = Math.max(1, ...fd.map(x => x.rr + x.bo));
             document.getElementById('hist-bars').innerHTML = fd.map(x => {
                 const tot = x.rr + x.bo;
-                return `<div class="bar-line"><span class="bl-label">${x.month.slice(2).replace('-','/')} ${fmt(tot)}亿</span>
+                return `<div class="bar-line"><span class="bl-label">${esc(x.month.slice(2).replace('-','/'))} ${fmt(tot)}亿</span>
                     <div class="bl-track"><div class="bl-fill" style="width:${Math.max(4, tot / fmax * 100)}%"></div></div></div>`;
             }).join('') || '<div style="font-size:12px;color:var(--muted-2)">未来95天内无可推算到期</div>';
 
@@ -346,6 +415,11 @@
             const fi = all.findIndex(x => x.future);          // 第一个未来日索引
             const past = fi >= 0 ? all.slice(0, fi) : all;
             const pastDays = past.map(x => x.date.slice(5));
+            // 点击图柱/数据点 → 同日期逐笔来源明细（桩环境无 on/off 时跳过）
+            if (typeof C.net.off === 'function' && typeof C.net.on === 'function') {
+                C.net.off('click');
+                C.net.on('click', p => { const row = all[p.dataIndex]; if (row) showDay(row.date); });
+            }
 
             // 合并图：上格 投放vs到期(未来段虚线延伸) + 上证指数；下格 净投放柱 + 累计线
             const maturityPast = all.map(x => x.future ? null : x.maturity);
@@ -470,7 +544,7 @@
                 }
             });
             document.getElementById('rr').innerHTML = (d.daily || []).filter(x => !x.future).slice().reverse().map(x =>
-                `<tr><td>${x.date}</td>
+                `<tr><td><button type="button" class="day-link" onclick="showDay('${esc(x.date)}')" title="查看逐笔来源明细">${esc(x.date)}</button></td>
                 <td class="${x.inflow > 0 ? 'pos-t' : ''}">${x.inflow > 0 ? fmt(x.inflow) : (x.rr === 0 && x.bo === 0 ? '零操作/休市' : '0')}</td>
                 <td>${rateMap[x.date] != null ? rateMap[x.date] : '-'}</td>
                 <td>${fmt(x.maturity)}</td>
@@ -478,13 +552,21 @@
                 <td>${x.index != null ? x.index.toFixed(0) : '-'}</td></tr>`).join('')
                 || '<tr><td colspan="6" class="loading">暂无数据</td></tr>';
 
-            document.getElementById('bo').innerHTML = (d.upcoming_bo || []).map(o =>
-                `<tr><td>${o.date || '-'}</td><td>${fmt(o.amount)}</td><td>${o.term || '-'}</td>
-                 <td>${o.date_maturity}</td><td>${o.days_to_maturity} 天后</td></tr>`).join('')
-                || '<tr><td colspan="5" class="loading">暂无未来到期（近3个月公告内）</td></tr>';
+            document.getElementById('bo').innerHTML = (d.upcoming_bo || []).map(o => {
+                const url = safeUrl(o.url);
+                const mat = o.date_maturity_nominal && o.date_maturity_nominal !== o.date_maturity
+                    ? `${esc(o.date_maturity_nominal)} → ${esc(o.date_maturity)}` : esc(o.date_maturity || '-');
+                return `<tr><td>${esc(o.date || '-')}</td><td>${fmt(o.amount)}</td><td>${esc(o.term || '-')}</td>
+                 <td>${mat}</td><td>${o.days_to_maturity} 天后</td>
+                 <td>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">央行公告</a>` : '-'}</td></tr>`;
+            }).join('')
+                || '<tr><td colspan="6" class="loading">暂无未来到期（近3个月公告内）</td></tr>';
         }
 
         document.getElementById('refresh').addEventListener('click', () => load(true));
+        document.getElementById('day-detail-close').addEventListener('click', () => {
+            document.getElementById('day-detail-card').style.display = 'none';
+        });
         load();
     </script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>

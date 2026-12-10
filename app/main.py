@@ -655,6 +655,7 @@ async def classify_api(request: Request, pwd: str = Depends(check_password)):
     data = await request.json()
     code = data.get("code")
     period = data.get("period", "1d")
+
     if not code:
         raise HTTPException(status_code=400, detail="缺少股票代码")
 
@@ -910,27 +911,39 @@ async def research_valuation_api(request: Request, pwd: str = Depends(check_pass
         raise HTTPException(status_code=502, detail=f"估值数据获取失败: {str(e)[:150]}")
 
 
+# 央行统一事件账口径版本：旧 schema 缓存为历史旧口径，不再当作新数据直接展示；
+# 刷新成功后才发布新版，失败时旧缓存标 legacy 降级展示（字节与 fetchedAt 保留）。
+PBOC_CACHE_VERSION = 2
+
+
 @app.get("/api/research/pboc")
 async def research_pboc_api(request: Request, pwd: str = Depends(check_password), refresh: int = 0):
     """央行公开市场操作：逆回购/买断式，投放到期净投放（缓存6小时）"""
     from app.services import research as rs
 
     async def produce():
-        return await rs.fetch_pboc_liquidity()
+        result = await rs.fetch_pboc_liquidity()
+        result["cache_version"] = PBOC_CACHE_VERSION
+        return result
 
-    return await _research_produce("pboc", 360, refresh, produce)
+    return await _research_produce("pboc", 360, refresh, produce, cache_version=PBOC_CACHE_VERSION)
 
 
-async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, suffix: str = ""):
+async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, suffix: str = "",
+                            cache_version: int | None = None):
     """async 版通用缓存：TTL 内返回缓存，否则 await producer 并落盘。
-    抓取失败时若有旧缓存则返回旧数据并标记 stale，否则抛 502"""
+    抓取失败时若有旧缓存则返回旧数据并标记 stale，否则抛 502。
+    cache_version 仅央行显式使用：版本不匹配的旧口径缓存即使 TTL 内也触发重抓，
+    重抓失败时旧缓存标 legacy（旧口径未核），不覆盖旧缓存文件。"""
     RESEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = RESEARCH_CACHE_DIR / f"research_{name}{suffix}.json"
     if not refresh and cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             fetched = datetime.strptime(cached.get("fetchedAt", ""), "%Y-%m-%d %H:%M:%S")
-            if (datetime.now() - fetched).total_seconds() < ttl_minutes * 60:
+            fresh = (datetime.now() - fetched).total_seconds() < ttl_minutes * 60
+            version_ok = cache_version is None or cached.get("cache_version") == cache_version
+            if fresh and version_ok:
                 return cached
         except Exception:
             pass
@@ -942,6 +955,9 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
                 cached["stale"] = True
                 cached["error"] = str(e)[:120]
+                if cache_version is not None and cached.get("cache_version") != cache_version:
+                    cached["legacy"] = True
+                    cached["error"] = "旧口径缓存（未经统一事件账核对，仅供参考）；" + str(e)[:90]
                 return cached
             except Exception:
                 pass
@@ -1158,6 +1174,7 @@ async def quant_chip_api(request: Request, pwd: str = Depends(check_password),
 async def quant_chip_detail_api(request: Request, pwd: str = Depends(check_password),
                                 symbol: str = ""):
     """单股筹码分布明细（画图用）"""
+    from app.services import quant_jobs
     from app.services.quant_scan import chip_detail
     if not symbol:
         raise HTTPException(status_code=400, detail="缺少股票代码")

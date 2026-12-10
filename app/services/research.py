@@ -472,6 +472,23 @@ def _make_mat_fn(trade_days: list[str]):
     return mat
 
 
+def _shift_to_trade_day(date_str: str, trade_days: list[str]) -> str:
+    """名义日期顺延到 >= 自身的首个交易日；本身即交易日则原样返回（不重复顺延）。
+
+    无交易日历时退化为周末顺延（与 _maturity 一致）。历史以可证实的交易/结算
+    日历为准；未来日历缺失时只能算估算，调用方不得伪装成已核实值。
+    """
+    from bisect import bisect_left
+    if trade_days:
+        i = bisect_left(trade_days, date_str)
+        if i < len(trade_days):
+            return trade_days[i]
+    d = datetime.strptime(date_str, "%Y-%m-%d")
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
 def _parse_rr_article(html: str) -> list[dict]:
     """解析逆回购公告：支持多期限（隔夜/7天/14天/28天），零操作与"同时开展隔夜"并存"""
     text = re.sub(r"<[^>]+>", "", html)
@@ -575,6 +592,39 @@ def _parse_bo_article(html: str) -> list[dict]:
     return out
 
 
+def _parse_rr_tender_article(html: str) -> list[dict]:
+    """解析 5492845 栏目的普通逆回购**招标公告**（预告，非 125475 交易公告）。
+
+    格式同买断式招标：「2026年11月25日，中国人民银行将以…开展5000亿元7天期
+    逆回购操作。」（〔2026〕第23号实证）。与交易公告的关系：
+    - 招标公告只是预告，执行日 <= 今日才可纳入推算；未执行的一律不计；
+    - 主交易公告同日同期限已有条目（含明确零、不同金额）时以交易公告为准，
+      本条由调用方丢弃，绝不双计。
+    操作日取「开展」前最近的中文日期（执行日），不是落款发布日。
+    """
+    text = re.sub(r"<[^>]+>", "", html)
+    text = re.sub(r"\s+", "", text)
+    if "买断式" in text:
+        return []
+    ops = []
+    for m in re.finditer(r"开展(\d+(?:\.\d+)?)亿元(?:(\d+)天期|隔夜期?)逆回购操作", text):
+        td = int(m.group(2)) if m.group(2) else 1
+        ops.append({"amount": float(m.group(1)), "term_days": td,
+                    "term": "隔夜" if td == 1 else f"{td}天", "rate": None})
+    if not ops:
+        return []
+    _CN = r"(20\d\d)年(\d{1,2})月(\d{1,2})日"
+    idx = text.find("开展")
+    cands = [m for m in re.finditer(_CN, text) if idx > 0 and m.start() < idx]
+    m = cands[-1] if cands else re.search(_CN, text)
+    if not m:
+        return []
+    date = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    for o in ops:
+        o["date"] = date
+    return ops
+
+
 async def _article_links(client: httpx.AsyncClient, list_url: str, marker: str, limit: int) -> list[str]:
     html = _decode(await client.get(list_url, headers=UA))
     # pbc.gov.cn 页面混用单双引号
@@ -638,46 +688,102 @@ async def fetch_pboc_liquidity() -> dict:
         )
 
     rr_ops, errors = [], 0
-    for resp in rr_htmls:
+    for url, resp in zip(rr_links, rr_htmls):
         try:
-            rr_ops.extend(_parse_rr_article(_decode(resp)))
+            for o in _parse_rr_article(_decode(resp)):
+                o["url"] = url
+                o["source"] = "交易公告"
+                rr_ops.append(o)
         except Exception:
             errors += 1
-    rr_ops.sort(key=lambda x: (x["date"], -x["term_days"]), reverse=True)  # 同日隔夜(1天)排前，latest_op 确定性
 
-    bo_ops = []
+    bo_ops, tender_ops = [], []
     for (url, list_date), resp in zip(bo_pairs, bo_htmls):
         try:
-            for o in _parse_bo_article(_decode(resp)):
-                o["date"] = o.get("date") or list_date  # 正文优先，列表页标题兜底
-                bo_ops.append(o)
+            html = _decode(resp)
+            bos = _parse_bo_article(html)
+            if bos:
+                for o in bos:
+                    o["date"] = o.get("date") or list_date  # 正文优先，列表页标题兜底
+                    o["url"] = url
+                    o["source"] = "招标公告"
+                    bo_ops.append(o)
+            else:
+                # 5492845 同页混有普通逆回购招标公告（预告），不能一律排除：
+                # 交易公告只写隔夜时，7 天期只有这里可溯源（11-25 7天 5,000 亿实证）
+                for o in _parse_rr_tender_article(html):
+                    o["url"] = url
+                    o["source"] = "招标公告"
+                    tender_ops.append(o)
         except Exception:
             errors += 1
     bo_ops = [o for o in bo_ops if o.get("date") and o.get("date_maturity")]
-    bo_ops.sort(key=lambda x: x["date"], reverse=True)
 
     today = datetime.now().date()
-    horizon_end = today + timedelta(days=95)
+    today_s = today.strftime("%Y-%m-%d")
+    tomorrow_s = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+    horizon_end_s = (today + timedelta(days=95)).strftime("%Y-%m-%d")
     trade_days = sorted(sse.keys())
-    mat_fn = _make_mat_fn(trade_days)
 
-    # ---- 每日到期矩阵：逆回购按交易日历顺延（隔夜=次一交易日）；买断式用公告到期日 ----
-    mat_by_date: dict[str, float] = {}
+    # ---- 一次性逐笔统一事件账：招标预告去重/确认口径，名义→有效到期日 ----
+    # 主交易公告确认同日同期限（含明确零、不同金额）时优先权威结果，招标条丢弃，绝不双计
+    trade_keys = {(o["date"], o.get("term_days", 7)) for o in rr_ops}
+    announced = []   # 执行日未到的招标预告：不纳入投放/到期/余额推算，仅单独列示
+    for o in tender_ops:
+        if (o["date"], o.get("term_days", 7)) in trade_keys:
+            continue
+        if o["date"] > today_s:
+            announced.append(o)
+        else:
+            rr_ops.append(o)
+    rr_ops.sort(key=lambda x: (x["date"], -x.get("term_days", 7)), reverse=True)  # 同日隔夜排前，latest_op 确定性
+
+    events: list[dict] = []
     for o in rr_ops:
-        mdate = mat_fn(o["date"], o.get("term_days", 7))
-        mat_by_date[mdate] = mat_by_date.get(mdate, 0.0) + o["amount"]
+        td = o.get("term_days", 7)
+        nominal = (datetime.strptime(o["date"], "%Y-%m-%d") + timedelta(days=td)).strftime("%Y-%m-%d")
+        events.append({
+            "kind": "rr", "type": "逆回购", "term": o.get("term") or f"{td}天",
+            "term_days": td, "amount": float(o["amount"]), "rate": o.get("rate"),
+            "op_date": o["date"], "nominal_maturity": nominal,
+            "maturity": _shift_to_trade_day(nominal, trade_days),
+            "url": o.get("url"), "source": o.get("source"),
+        })
     for o in bo_ops:
-        mat_by_date[o["date_maturity"]] = mat_by_date.get(o["date_maturity"], 0.0) + o["amount"]
+        nominal = o["date_maturity"]
+        events.append({
+            "kind": "bo", "type": "买断式逆回购", "term": o.get("term"),
+            "term_days": o.get("days"), "amount": float(o["amount"]), "rate": None,
+            "op_date": o["date"], "nominal_maturity": nominal,
+            # 公告名义到期日遇非交易日（周末/节假日）顺延到次一交易日；本身即交易日不再顺延
+            "maturity": _shift_to_trade_day(nominal, trade_days),
+            "url": o.get("url"), "source": o.get("source"),
+        })
+    if not events:
+        # 冷启动无可靠数据时报错（由缓存层降级/502），绝不把缺失当 0 展示
+        raise RuntimeError(
+            f"央行公告未获取到任何可确认操作（获取/解析失败 {errors} 条），拒绝以 0 填充展示")
 
-    # ---- 每日投放 ----
+    # ---- 日账：投放、到期同出一本事件账；每日明细可汇总回当日读数 ----
+    mat_by_date: dict[str, float] = {}
+    mat_events: dict[str, list[dict]] = {}
     infl_rr: dict[str, float] = {}
     infl_bo: dict[str, float] = {}
-    for o in rr_ops:
-        infl_rr[o["date"]] = infl_rr.get(o["date"], 0.0) + o["amount"]
-    for o in bo_ops:
-        infl_bo[o["date"]] = infl_bo.get(o["date"], 0.0) + o["amount"]
+    inf_events: dict[str, list[dict]] = {}
+    for e in events:
+        mat_by_date[e["maturity"]] = mat_by_date.get(e["maturity"], 0.0) + e["amount"]
+        mat_events.setdefault(e["maturity"], []).append(e)
+        inf_events.setdefault(e["op_date"], []).append(e)
+        target = infl_rr if e["kind"] == "rr" else infl_bo
+        target[e["op_date"]] = target.get(e["op_date"], 0.0) + e["amount"]
 
-    # ---- 近30个交易日 + 未来14天（工作日，推算到期）序列，用上证指数K线日历剔除节假日 ----
+    def _event_brief(e: dict) -> dict:
+        return {"type": e["type"], "term": e["term"], "term_days": e["term_days"],
+                "amount": round(e["amount"], 1),
+                "op_date": e["op_date"], "nominal_maturity": e["nominal_maturity"],
+                "maturity": e["maturity"], "url": e["url"], "source": e["source"]}
+
+    # ---- 近30个交易日 + 未来14天序列；历史净额/累计不含预测，未来仅预计序列 ----
     daily = []
     cum = 0.0
     future_end = today + timedelta(days=14)
@@ -691,60 +797,68 @@ async def fetch_pboc_liquidity() -> dict:
         else:
             is_td = (ds in trade_days) if trade_days else d.weekday() < 5
             inf = infl_rr.get(ds, 0.0) + infl_bo.get(ds, 0.0)
-        if is_td or (ds == today.strftime("%Y-%m-%d") and d.weekday() < 5):
+        if is_td or (ds == today_s and d.weekday() < 5):
             mat = mat_by_date.get(ds, 0.0)
-            net = round(inf - mat, 1)
-            cum = round(cum + net, 1)
-
+            if is_future:
+                net = None      # 未来到期为预计序列，不计入历史净额/累计
+                cum_out = None
+            else:
+                net = round(inf - mat, 1)
+                cum = round(cum + net, 1)
+                cum_out = cum
             daily.append({
                 "date": ds, "inflow": round(inf, 1), "maturity": round(mat, 1),
-                "net": net, "cum": cum, "index": sse.get(ds),
+                "net": net, "cum": cum_out, "index": sse.get(ds),
                 "rr": round(infl_rr.get(ds, 0.0), 1), "bo": round(infl_bo.get(ds, 0.0), 1),
                 "future": is_future,
+                "details": {
+                    "inflow": [] if is_future else [_event_brief(e) for e in inf_events.get(ds, [])],
+                    "maturity": [_event_brief(e) for e in mat_events.get(ds, [])],
+                },
             })
         d += timedelta(days=1)
 
-    # ---- 存量余额：仍存活的逆回购 + 买断式（到期日 >= 今日） ----
-    rr_balance = sum(o["amount"] for o in rr_ops
-                     if datetime.strptime(mat_fn(o["date"], o.get("term_days", 7)), "%Y-%m-%d").date() >= today)
-    bo_balance = sum(o["amount"] for o in bo_ops
-                     if datetime.strptime(o["date_maturity"], "%Y-%m-%d").date() >= today)
+    # ---- 存量余额：同一事件账，仍存活（有效到期日 >= 今日），未执行预告不计 ----
+    rr_balance = sum(e["amount"] for e in events if e["kind"] == "rr" and e["maturity"] >= today_s)
+    bo_balance = sum(e["amount"] for e in events if e["kind"] == "bo" and e["maturity"] >= today_s)
 
-    # ---- 未来到期分布（按月 + 按类型） ----
+    # ---- 未来到期分布（按月 + 按类型）：与每日到期同一有效日期口径 ----
     future_month: dict[str, dict[str, float]] = {}
-    for o in rr_ops:
-        mdate = _maturity(o["date"], o.get("term_days", 7))
-        md = datetime.strptime(mdate, "%Y-%m-%d").date()
-        if today < md <= horizon_end:
-            k = mdate[:7]
-            future_month.setdefault(k, {"逆回购": 0.0, "买断式逆回购": 0.0})["逆回购"] += o["amount"]
-    for o in bo_ops:
-        md = datetime.strptime(o["date_maturity"], "%Y-%m-%d").date()
-        if today < md <= horizon_end:
-            k = o["date_maturity"][:7]
-            future_month.setdefault(k, {"逆回购": 0.0, "买断式逆回购": 0.0})["买断式逆回购"] += o["amount"]
+    for e in events:
+        if today_s < e["maturity"] <= horizon_end_s:
+            k = e["maturity"][:7]
+            key = "逆回购" if e["kind"] == "rr" else "买断式逆回购"
+            future_month.setdefault(k, {"逆回购": 0.0, "买断式逆回购": 0.0})[key] += e["amount"]
     future_dist = [{"month": k, "rr": round(v["逆回购"], 1), "bo": round(v["买断式逆回购"], 1)}
                    for k, v in sorted(future_month.items())]
 
     # ---- 未来两周单日到期 TOP（用于"下一个大额到期日"） ----
     upcoming_days = []
     for ds, amt in mat_by_date.items():
-        dd = datetime.strptime(ds, "%Y-%m-%d").date()
-        if today < dd <= today + timedelta(days=14) and amt > 0:
+        if today_s < ds <= (today + timedelta(days=14)).strftime("%Y-%m-%d") and amt > 0:
             upcoming_days.append({"date": ds, "amount": round(amt, 1)})
     upcoming_days.sort(key=lambda x: (-x["amount"], x["date"]))
 
-    # ---- 今日/明日 ----
-    today_s = today.strftime("%Y-%m-%d")
-    tomorrow_s = (today + timedelta(days=1)).strftime("%Y-%m-%d")
     latest_op = rr_ops[0] if rr_ops else None
     past_daily = [x for x in daily if not x["future"]]
-    recent5 = [x for x in past_daily if x["inflow"] > 0 or x["maturity"] > 0][-5:]
 
-    # ---- 未来买断式到期明细表 ----
+    # ---- 已确认 5 日窗口：唯一定义，含确认过的 0 日，排除未来/未确认；
+    #      不足 5 日明示不完整，不用更早日期悄悄补足。顶栏/图/明细共用此窗口 ----
+    recent5 = past_daily[-5:]
+    r5_count = len(recent5)
+    r5_complete = r5_count >= 5
+    r5_net = round(sum(x["net"] for x in recent5), 1)
+    r5_avg = round(sum(x["inflow"] for x in recent5) / r5_count, 1) if r5_count else 0.0
+    r5_range = f"{recent5[0]['date']}~{recent5[-1]['date']}" if r5_count else ""
+    r5_note = "" if r5_complete else "（窗口不足 5 个已确认交易日，数据不完整，不以更早日期补足）"
+
+    # ---- 未来买断式到期明细表（名义日→有效日，附央行链接） ----
     upcoming_bo = [
-        {**o, "days_to_maturity": (datetime.strptime(o["date_maturity"], "%Y-%m-%d").date() - today).days}
-        for o in bo_ops if datetime.strptime(o["date_maturity"], "%Y-%m-%d").date() >= today
+        {"date": e["op_date"], "amount": round(e["amount"], 1), "term": e["term"],
+         "date_maturity": e["maturity"], "date_maturity_nominal": e["nominal_maturity"],
+         "url": e["url"],
+         "days_to_maturity": (datetime.strptime(e["maturity"], "%Y-%m-%d").date() - today).days}
+        for e in events if e["kind"] == "bo" and e["maturity"] >= today_s
     ]
     upcoming_bo.sort(key=lambda x: x["date_maturity"])
 
@@ -756,10 +870,9 @@ async def fetch_pboc_liquidity() -> dict:
             "title": "最新操作", "text": f"{latest_op['date']} 逆回购 {latest_op['amount']:g} 亿元"
             + (f"，利率 {latest_op['rate']}%" if latest_op.get("rate") else "") + "。"})
     if recent5:
-        avg5 = sum(x["inflow"] for x in recent5) / len(recent5)
         points["status"].append({"tone": "b", "title": "操作节奏", "text":
-                                 f"近5个交易日日均投放 {avg5:,.0f} 亿元，累计净投放 "
-                                 f"{'+' if past_daily and past_daily[-1]['cum']>=0 else ''}{past_daily[-1]['cum']:,.0f} 亿元。"})
+                                 f"近{r5_count}个交易日（{r5_range}）日均投放 {r5_avg:,.0f} 亿元，"
+                                 f"累计净投放 {'+' if r5_net >= 0 else ''}{r5_net:,.0f} 亿元{r5_note}。"})
     points["status"].append({"tone": "g", "title": "存量余额", "text":
                              f"逆回购余额约 {rr_balance:,.0f} 亿元，买断式逆回购余额约 {bo_balance:,.0f} 亿元。"})
     if upcoming_days:
@@ -773,19 +886,35 @@ async def fetch_pboc_liquidity() -> dict:
                                   f"（逆回购 {fm['rr']:,.0f} + 买断式 {fm['bo']:,.0f}）。"})
     points["outlook"].append({"tone": "b", "title": "关键观察点", "text":
                               "税期高峰、政府债缴款、跨季时点前后央行是否加大投放对冲。"})
+    for a in announced[:3]:
+        points["outlook"].append({"tone": "y", "title": "招标预告（未执行）", "text":
+                                  f"{a['date']} 拟开展 {a['amount']:g} 亿元{a.get('term') or ''}逆回购，"
+                                  "执行日未到，不纳入投放/到期/余额推算。"})
     # 政策利率锚：2026-11-02 起隔夜利率为主要政策利率，优先展示；无隔夜时回退 7 天（历史数据）
     env_pt = _policy_rate_point(rr_ops)
     if env_pt:
         points["env"].append(env_pt)
-    if past_daily and len(past_daily) >= 5:
-        net5 = sum(x["net"] for x in past_daily[-5:])
-        points["risk"].append({"tone": "r" if net5 < 0 else "g", "title": "近期资金面", "text":
-                               f"近5个交易日净{'投放' if net5>=0 else '回笼'} {abs(net5):,.0f} 亿元，"
-                               + ("流动性呵护明显。" if net5 >= 0 else "若央行不加量续作，资金面或现边际收紧。")})
+    if recent5:
+        points["risk"].append({"tone": "r" if r5_net < 0 else "g", "title": "近期资金面", "text":
+                               f"近{r5_count}个交易日（{r5_range}）净{'投放' if r5_net >= 0 else '回笼'} "
+                               f"{abs(r5_net):,.0f} 亿元{r5_note}，"
+                               + ("流动性呵护明显。" if r5_net >= 0 else "若央行不加量续作，资金面或现边际收紧。")})
     for o in upcoming_bo[:2]:
+        nominal_note = (f"（名义到期日 {o['date_maturity_nominal']}，遇非交易日顺延）"
+                        if o["date_maturity_nominal"] != o["date_maturity"] else "")
         points["risk"].append({"tone": "y", "title": "买断式临近到期", "text":
                                f"{o['date_maturity']} 有 {o['amount']:,.0f} 亿元"
-                               f"{o.get('term') or ''}买断式逆回购到期，需关注续作安排。"})
+                               f"{o.get('term') or ''}买断式逆回购到期{nominal_note}，需关注续作安排。"})
+    if errors:
+        points["risk"].append({"tone": "y", "title": "数据覆盖", "text":
+                               f"本次 {errors} 条公告获取或解析失败，相关日期读数可能不完整；"
+                               "缺失不以 0 代替，刷新失败时保留旧缓存。"})
+    earliest = min(e["op_date"] for e in events)
+    window_start_s = (today - timedelta(days=29)).strftime("%Y-%m-%d")
+    if earliest > window_start_s:
+        points["risk"].append({"tone": "y", "title": "数据覆盖", "text":
+                               f"公告覆盖自 {earliest} 起，显示窗口起点 {window_start_s} 之前的日期无来源，"
+                               "窗口内累计仅为已覆盖区间合计，非完整历史。"})
 
     return {
         "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -799,10 +928,18 @@ async def fetch_pboc_liquidity() -> dict:
         "balance": {"rr": round(rr_balance, 1), "bo": round(bo_balance, 1),
                     "total": round(rr_balance + bo_balance, 1)},
         "daily": daily,
+        "recent5": {"dates": [x["date"] for x in recent5],
+                    "start": recent5[0]["date"] if recent5 else None,
+                    "end": recent5[-1]["date"] if recent5 else None,
+                    "count": r5_count, "net": r5_net, "avg_inflow": r5_avg,
+                    "complete": r5_complete},
         "future_dist": future_dist,
         "upcoming_days": upcoming_days[:6],
         "upcoming_bo": upcoming_bo[:12],  # 8→12：栏目迁 5492845 后存活买断式达 9+ 条，
         # 截 8 会丢掉最远的 2027-05（最新一次操作的到期日，用户点名观察项）
+        "announced": [{"date": a["date"], "amount": a["amount"], "term": a.get("term"),
+                       "term_days": a.get("term_days"), "url": a.get("url"),
+                       "source": "招标预告"} for a in announced],
         "rr_ops": rr_ops[:40],
         "points": points,
         "parse_errors": errors,
