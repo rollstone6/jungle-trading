@@ -14,6 +14,7 @@
   const byAnchor = new Map(rows.map(row => ['#' + row.id, row]));
   const filterKey = 'jungle-rf-filter-v1';
   let regime = 'all';
+  let locatedRow = null;
   try {
     const saved = localStorage.getItem(filterKey);
     if (filters.some(btn => btn.dataset.filter === saved)) regime = saved;
@@ -27,9 +28,14 @@
     const counts = new Map();
     const query = term();
     let shown = 0;
+    let shownOutsideFilter = false;
     for (const row of rows) {
       counts.set(row.dataset.regime, (counts.get(row.dataset.regime) || 0) + 1);
-      const visible = matchesRegime(row) && matches(row, query);
+      const matched = matchesRegime(row) && matches(row, query);
+      const located = row === locatedRow;
+      if (located && !matched) shownOutsideFilter = true;
+      row.classList.toggle('holdings-located', located);
+      const visible = matched || located;
       row.parentElement.hidden = !visible;
       if (visible) shown++;
     }
@@ -43,7 +49,9 @@
     clear.hidden = !query && regime === 'all';
     empty.hidden = shown !== 0;
     table.hidden = shown === 0;
-    const message = shown ? `显示 ${shown} / ${rows.length} 只持仓` : '没有匹配的持仓';
+    const message = shown
+      ? `显示 ${shown} / ${rows.length} 只持仓${shownOutsideFilter ? '（含定位标的）' : ''}`
+      : '没有匹配的持仓';
     if (count.textContent !== message) count.textContent = message;
   }
 
@@ -73,7 +81,15 @@
 
   function revealAnchor(hash) {
     const row = byAnchor.get(hash);
-    if (!row) return;
+    if (!row) {
+      if (locatedRow) {
+        locatedRow = null;
+        renderFilters();
+      }
+      return;
+    }
+    // Keep only the located row visible if a pending regime result changes its match.
+    locatedRow = row;
     if (!matches(row, term())) search.value = '';
     if (!matchesRegime(row)) setRegime('all');
     renderFilters();
@@ -91,25 +107,36 @@
     toggle.hidden = false;
   }
   for (const btn of filters) btn.addEventListener('click', () => {
+    locatedRow = null;
     setRegime(btn.dataset.filter);
     renderFilters();
   });
   clear.addEventListener('click', () => {
+    locatedRow = null;
     search.value = '';
     setRegime('all');
     renderFilters();
     search.focus();
   });
-  search.addEventListener('input', renderFilters);
+  search.addEventListener('input', () => {
+    locatedRow = null;
+    renderFilters();
+  });
   sort.addEventListener('change', sortRows);
   document.addEventListener('jt-holdings-regime', renderFilters);
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest('a[href^="#pos-"]');
-    if (link) revealAnchor(link.getAttribute('href'));
+    const hash = link?.getAttribute('href');
+    if (!byAnchor.has(hash)) return;
+    // Reveal once; a queued native hashchange could undo a subsequent filter edit.
+    if (location.hash !== hash) history.pushState(null, '', hash);
+    event.preventDefault();
+    revealAnchor(hash);
   });
   window.addEventListener('hashchange', () => revealAnchor(location.hash));
 
+  table.classList.add('holdings-enhanced');
   root.querySelector('[data-holdings-controls]').hidden = false;
   renderFilters();
   if (sort.value !== 'weight') sortRows();

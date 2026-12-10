@@ -9,7 +9,12 @@ class Element {
     this.dataset = dataset;
     this.attributes = new Map();
     this.listeners = new Map();
-    this.classList = { toggle() {} };
+    const classes = new Set();
+    this.classList = {
+      add: name => classes.add(name),
+      contains: name => classes.has(name),
+      toggle: (name, force) => force ? classes.add(name) : classes.delete(name),
+    };
     this.children = new Map();
     this.style = {};
     this.hidden = false;
@@ -30,7 +35,7 @@ class Element {
   set innerHTML(value) { this.html = value; }
 }
 
-function fixture(saved = 'all') {
+function fixture(saved = 'all', initialHash = '') {
   const table = new Element();
   const root = new Element();
   const search = new Element();
@@ -41,6 +46,9 @@ function fixture(saved = 'all') {
   const count = new Element();
   const doc = new Element();
   const win = new Element();
+  const body = new Element();
+  doc.activeElement = body;
+  search.focus = () => { doc.activeElement = search; search.focused = true; };
   const regimeList = new Element();
   const ids = new Map([['regime-panel-list', regimeList]]);
   const presets = [
@@ -58,6 +66,15 @@ function fixture(saved = 'all') {
     const toggle = new Element();
     tr.id = 'pos-' + code;
     tr.parentElement = group;
+    tr.focus = () => { doc.activeElement = tr; tr.focused = true; };
+    Object.defineProperty(group, 'hidden', {
+      get() { return this.isHidden; },
+      set(value) {
+        this.isHidden = value;
+        if (value && doc.activeElement === tr) doc.activeElement = body;
+      },
+    });
+    group.hidden = false;
     group.row = tr;
     ids.set(tr.id, tr);
     ids.set('holding-detail-' + code, detail);
@@ -100,10 +117,11 @@ function fixture(saved = 'all') {
   doc.createElement = () => new Element();
   const fetches = [];
   const localStorage = new Map([['jungle-rf-filter-v1', saved]]);
-  const location = { hash: '' };
+  const location = { hash: initialHash };
+  const history = { pushState: (_state, _unused, hash) => { location.hash = hash; } };
   let pending;
   const context = vm.createContext({
-    document: doc, window: win, location,
+    document: doc, window: win, location, history,
     localStorage: { getItem: k => localStorage.get(k), setItem: (k, v) => localStorage.set(k, v) },
     Event: class { constructor(type) { this.type = type; } },
     PALETTE: { white: '#fff', regimeGrad: { ranging: 'ranging-gradient', neutral: 'neutral-gradient' } },
@@ -124,7 +142,18 @@ function fixture(saved = 'all') {
       })) }) });
       return refresh;
     },
-    linksTo(id) { doc.fire('click', { target: { closest: () => ({ getAttribute: () => '#' + id }) }, button: 0 }); },
+    linksTo(id) {
+      const hash = '#' + id;
+      let prevented = false;
+      doc.fire('click', {
+        target: { closest: () => ({ getAttribute: () => hash }) }, button: 0,
+        preventDefault: () => { prevented = true; },
+      });
+      if (!prevented && location.hash !== hash) {
+        location.hash = hash;
+        win.fire('hashchange');
+      }
+    },
     visible: () => table.groups.filter(g => !g.hidden).map(g => g.row.dataset.code),
   };
 }
@@ -205,4 +234,43 @@ test('risk anchor reveals and focuses the requested stock, clearing only conflic
   assert.deepEqual(f.visible(), ['600002', '600001']);
   assert.equal(f.rows[3].tr.scrolled, true);
   assert.deepEqual(f.fetches, []);
+});
+
+test('risk target survives a late classification change until the user changes search', async () => {
+  const f = fixture('趋势型');
+  f.search.value = '600001'; f.search.fire('input');
+  const refresh = f.refresh({ '600001': '区间型' });
+  f.linksTo('pos-600001');
+  const { tr, toggle, detail } = f.rows[3];
+  toggle.fire('click');
+  assert.equal(f.doc.activeElement, tr);
+  await refresh;
+  assert.equal(f.location.hash, '#pos-600001');
+  assert.deepEqual(f.visible(), ['600001']);
+  assert.equal(f.doc.activeElement, tr);
+  assert.equal(tr.classList.contains('holdings-located'), true);
+  assert.equal(detail.hidden, false);
+  assert.equal(f.search.value, '600001');
+  assert.equal(f.buttons[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(f.buttons[1].querySelector('small').textContent, '1');
+  f.search.focus();
+  await f.refresh({ '600001': '中性' });
+  assert.deepEqual(f.visible(), ['600001']);
+  assert.equal(f.doc.activeElement, f.search, 'refresh must not steal focus');
+  f.search.value = '60000'; f.search.fire('input');
+  assert.deepEqual(f.visible(), ['600002']);
+  assert.equal(tr.classList.contains('holdings-located'), false);
+  await f.refresh({ '600001': '区间型' });
+  assert.deepEqual(f.visible(), ['600002'], 'the old hash must not re-pin on refresh');
+  assert.deepEqual(f.fetches, Array(3).fill('/api/regime/latest'));
+});
+
+test('initial hash location survives classification change; clicking a trend filter releases it', async () => {
+  const f = fixture('趋势型', '#pos-600001');
+  await f.refresh({ '600001': '区间型' });
+  assert.deepEqual(f.visible(), ['600002', '600001']);
+  assert.equal(f.doc.activeElement, f.rows[3].tr);
+  f.buttons[1].fire('click');
+  assert.deepEqual(f.visible(), ['600002']);
+  assert.deepEqual(f.fetches, ['/api/regime/latest']);
 });
