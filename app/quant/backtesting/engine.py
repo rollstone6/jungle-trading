@@ -115,18 +115,20 @@ class UnifiedBacktester:
         }
         calendar_index = {d: i for i, d in enumerate(calendar)}
 
-        for date in calendar:
-            current_bars = self._bars_for_date(data_by_symbol, date)
-            # 集合竞价按开盘前可用资金和仓位撮合买单，不预支当天卖出所得。
-            # 停牌股沿用上次收盘价，其余按开盘价估值。
-            open_prices = last_prices.copy()
-            open_prices.update({sym: float(bar["open"])
-                                for sym, bar in current_bars.items()})
-            equity_now = cash + sum(
-                p.quantity * open_prices[p.symbol]
-                for p in positions.values() if p.symbol in open_prices
-            )
+        # 仅索引有信号的股票。交易日历仍来自全部股票，停牌顺延按全局日历计数。
+        date_indexes = {
+            symbol: pd.DatetimeIndex(data_by_symbol[symbol]["date"])
+            for symbol in signal_dates
+        }
+        for symbol, dates in signal_dates.items():
+            scores = signal_scores.get(symbol, {})
+            for day in dates:
+                pos = calendar_index.get(day)
+                if pos is not None and pos + 1 < len(calendar):
+                    # _normalise_signals 已合并同日重复信号并保留最高分。
+                    pending_buys.setdefault(calendar[pos + 1], {})[symbol] = scores.get(day)
 
+        for date in calendar:
             # 当日到期挂单 + 停牌顺延中的挂单，一起尝试成交。
             # 同日多信号按评分降序分配现金（无评分退化为代码字典序=旧行为），
             # 不再依赖 sorted(symbol) 这个无意义变量决定先到先得。
@@ -134,6 +136,18 @@ class UnifiedBacktester:
             for symbol, info in list(deferred_buys.items()):
                 if info["next_date"] == date:
                     due[symbol] = info.get("score")
+
+            current_bars = self._bars_for_date(
+                data_by_symbol, date_indexes, positions.keys() | due.keys(), date)
+            # 集合竞价按开盘前可用资金和仓位撮合买单，不预支当天卖出所得。
+            # 停牌股沿用上次收盘价，其余按开盘价估值。
+            open_prices = {sym: last_prices[sym] for sym in positions}
+            open_prices.update({sym: float(bar["open"])
+                                for sym, bar in current_bars.items()})
+            equity_now = cash + sum(
+                p.quantity * open_prices[p.symbol]
+                for p in positions.values() if p.symbol in open_prices
+            )
 
             def _due_key(item):
                 symbol, score = item
@@ -241,24 +255,6 @@ class UnifiedBacktester:
             for symbol, bar in current_bars.items():
                 last_prices[symbol] = float(bar["close"])
                 last_price_dates[symbol] = date
-
-            for symbol, frame in data_by_symbol.items():
-                if date not in signal_dates.get(symbol, set()):
-                    continue
-                # 挂单调度用全局日历的下一交易日：停牌（本票当日无bar）
-                # 时进入顺延/作废逻辑，而不是被静默丢弃
-                pos = calendar_index.get(date)
-                if pos is None or pos + 1 >= len(calendar):
-                    continue
-                next_date = calendar[pos + 1]
-                score = signal_scores.get(symbol, {}).get(date)
-                day_queue = pending_buys.setdefault(next_date, {})
-                # 同日同票重复信号取最高分（None 视为最低）
-                prev = day_queue.get(symbol, "missing")
-                if prev == "missing" or (
-                        score is not None
-                        and (prev is None or score > prev)):
-                    day_queue[symbol] = score
 
             market_value = sum(
                 position.quantity * last_prices[position.symbol]
@@ -410,12 +406,15 @@ class UnifiedBacktester:
         return list(dates.sort_values())
 
     @staticmethod
-    def _bars_for_date(price_data, date) -> dict[str, pd.Series]:
+    def _bars_for_date(price_data, date_indexes, symbols, date) -> dict[str, pd.Series]:
+        """按日期定位需要的行情，保留原行号供涨跌停与持仓天数计算。"""
         bars = {}
-        for symbol, frame in price_data.items():
-            matches = frame[frame["date"] == date]
-            if not matches.empty:
-                bars[symbol] = matches.iloc[0]
+        for symbol in symbols:
+            try:
+                row = date_indexes[symbol].get_loc(date)
+            except KeyError:  # 当日停牌或尚无行情
+                continue
+            bars[symbol] = price_data[symbol].iloc[row]
         return bars
 
     @staticmethod
