@@ -1,12 +1,27 @@
-// Offline frontend gate: node --test tests/valuation_signals.test.cjs (needs VALUATION_TEST_OUTPUT).
+// Runs without setup; VALUATION_TEST_OUTPUT optionally uses the ASGI-rendered evidence.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const root = process.env.VALUATION_TEST_OUTPUT;
-const html = fs.readFileSync(path.join(root, 'valuation.html'), 'utf8');
-const payloads = JSON.parse(fs.readFileSync(path.join(root, 'fixture.json')));
+const html = root ? fs.readFileSync(path.join(root, 'valuation.html'), 'utf8')
+  : fs.readFileSync(path.join(__dirname, '../templates/research_valuation.html'), 'utf8')
+      .replace('{{ pwd|tojson }}', JSON.stringify('fixture'));
+const payloads = root ? JSON.parse(fs.readFileSync(path.join(root, 'fixture.json'))) : (() => {
+  const performance = {total_return_pct: 0, cagr_pct: 0, max_drawdown_pct: 0, sharpe: 0};
+  const events = [
+    {date: '2024-01-05', effective_date: '2024-01-08', act: '减仓', before: 100, after: 0, pe: 20, reason: '滚动 PE 分位达到 85%'},
+    {date: '2024-02-02', effective_date: '2024-02-05', act: '再进入', before: 0, after: 100, pe: 15, reason: '滚动 PE 分位回到 55% 以内且收盘站上 MA60'},
+  ];
+  const comparison = Object.entries({premium: '原溢价规则', percentile: '滚动分位', trend: '溢价 + 趋势确认',
+    staged: '分档减仓与回补', rank_rebound: '分位减仓 + 趋势回补'}).map(([method, label]) => ({method, label,
+      strategy: performance, event_count: 2, signals: {'减仓': {samples: 1, hits: 1}, '再进入': {samples: 0, hits: 0}}}));
+  const response = (i) => ({snapshot: {premium_pct: 5, percentile: 50, pe: 15, pe_10y_mean: 14, date: '2024-02-05', reversion_drawdown_pct: -6},
+    chart: events.map(e => ({date: e.date, pe: e.pe, mean: 14})), comparison, backtest: {...comparison[i],
+      buy_hold: performance, avg_exposure_pct: 80, period: '2024-01-01 ~ 2024-02-05', events, event_marks: events}});
+  return {premium: response(0), rank_rebound: response(4)};
+})();
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m => m[1].includes('function renderCmp'))[1];
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
