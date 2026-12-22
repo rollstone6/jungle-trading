@@ -1,19 +1,4 @@
 """Offline regression for signal evidence and same-rule daily backtests."""
-import sys
-import types
-
-# 数据供应商只在真实扫描时使用；离线测试不导入可选网络 SDK。
-offline_data = types.ModuleType("app.quant.data")
-offline_data.load_real_data = lambda *args, **kwargs: None
-sys.modules["app.quant.data"] = offline_data
-offline_strategies = types.ModuleType("app.quant.strategies")
-offline_strategies.STRATEGY_REGISTRY = {}
-sys.modules["app.quant.strategies"] = offline_strategies
-offline_utils = types.ModuleType("app.quant.utils")
-offline_utils.BoxDetector = type("BoxDetector", (), {})
-offline_utils.ChipDistributionAnalyzer = type("ChipDistributionAnalyzer", (), {})
-offline_utils.TrendFilter = type("TrendFilter", (), {})
-sys.modules["app.quant.utils"] = offline_utils
 
 import pandas as pd
 import pytest

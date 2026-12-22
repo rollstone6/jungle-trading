@@ -46,7 +46,7 @@ from app.services.regime import REGIME_LABEL  # noqa: E402
 # DB_PATH / REGIME_CACHE_FILE（非 cwd 解析），这里在任何首次 DB/缓存操作前
 # patch 两个模块属性即全局生效；teardown 只删临时目录，生产库与生产缓存
 # 零触碰（主仓、worktree 一律安全）。
-_TMP_DIR = Path(tempfile.mkdtemp(prefix="jt_regime_vol_"))
+_TMP_DIR = Path(tempfile.mkdtemp(prefix="jt_regime_vol_")).resolve()
 db_mod.DB_PATH = _TMP_DIR / "jungle.db"
 m.REGIME_CACHE_FILE = _TMP_DIR / "regime_scan.json"
 
