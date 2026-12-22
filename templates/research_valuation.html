@@ -49,6 +49,9 @@
         }
         .data-table th { background: var(--solid-accent); color: #fff; padding: 9px 10px; text-align: left; font-size: 12px; }
         .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--panel-3); }
+        .valuation-table-wrap { overflow-x: auto; }
+        .valuation-table-wrap .data-table { min-width: 530px; }
+        .data-table tr[data-selected="true"] { background: var(--tint-blue-bg); }
         .gain { color: var(--red); font-weight: 600; } .loss { color: var(--green); font-weight: 600; }
         .cmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
         .cmp-card { background: var(--panel); border: 2px solid var(--line); border-radius: 12px; padding: 12px; }
@@ -81,6 +84,13 @@
                     <option>中证1000</option><option>创业板50</option><option>上证红利</option>
                 </select>
             </label>
+            <label for="sel-method">标记策略
+                <select id="sel-method">
+                    <option value="premium">原溢价规则</option><option value="percentile">滚动分位</option>
+                    <option value="trend">溢价 + 趋势确认</option><option value="staged">分档减仓与回补</option>
+                    <option value="rank_rebound">分位减仓 + 趋势回补</option>
+                </select>
+            </label>
             <label for="inp-exit">减仓溢价%
                 <input type="number" id="inp-exit" value="50" min="1" max="300" step="5">
             </label>
@@ -94,26 +104,35 @@
         </div>
         <div class="kpi-row" id="kpi-row"><div class="loading">加载中…（首次需拉取 20 年数据，约 30 秒）</div></div>
         <div class="chart-card">
-            <h3>PE-TTM vs 滚动 10 年均值（含减仓/再进入标记）</h3>
-            <div id="pe-chart" role="img" aria-label="指数市盈率与其十年滚动均值的时间序列图，标注估值纪律的减仓与再进入时点"></div>
+            <h3>PE-TTM 与滚动均值（按信号日标记）</h3>
+            <div id="pe-chart" role="img" aria-label="指数市盈率与其滚动均值的时间序列图，标注估值纪律的减仓与再进入信号日"></div>
         </div>
         <div class="cmp-grid">
-            <div class="cmp-card me"><h4>估值回归纪律（复刻）</h4><div id="cmp-strategy" class="loading">—</div></div>
+            <div class="cmp-card me"><h4 id="cmp-label">原溢价规则</h4><div id="cmp-strategy" class="loading">—</div></div>
             <div class="cmp-card"><h4>一直持有（基准）</h4><div id="cmp-hold" class="loading">—</div></div>
         </div>
         <div class="chart-card">
-            <h3>纪律事件（最近 30 条）</h3>
-            <table class="data-table">
-                <thead><tr><th>日期</th><th>动作</th><th>当时 PE</th><th>高于均值</th></tr></thead>
-                <tbody id="evt-tbody"><tr><td colspan="4" class="loading">加载中…</td></tr></tbody>
-            </table>
+            <h3>同区间策略对照</h3>
+            <p class="note">命中：执行收盘后的 20 个交易日，减仓看下跌，再进入看上涨；不足 20 日不计。</p>
+            <div class="valuation-table-wrap"><table class="data-table">
+                <thead><tr><th>策略</th><th>年化</th><th>最大回撤</th><th>事件数</th><th>减仓命中</th><th>再进入命中</th></tr></thead>
+                <tbody id="strategy-tbody"></tbody>
+            </table></div>
         </div>
-        <p class="note">规则：PE 高于滚动 10 年均值 X% → 减仓（默认清仓）；溢价回落到 Y% 以内 → 再进入。信号日收盘决策、次日生效，单边费用 0.1%。PE 为乐咕乐股口径（整体法 TTM），月频快照前向填充到日频；滚动均值需 10 年样本，各指数回测起点不同。理论回撤 = 十年均值 ÷ 当前 PE − 1，即估值完全均值回归情形下的指数跌幅上限。</p>
+        <div class="chart-card">
+            <h3>标记明细（最近 30 条）</h3>
+            <div class="valuation-table-wrap"><table class="data-table">
+                <thead><tr><th>信号日</th><th>执行日</th><th>动作</th><th>目标仓位</th><th>原因</th></tr></thead>
+                <tbody id="evt-tbody"><tr><td colspan="5" class="loading">加载中…</td></tr></tbody>
+            </table></div>
+        </div>
+        <p class="note">收盘出信号，下一交易日收盘模拟调仓，单边费用 0.1%；指数价格不含分红，未模拟 ETF 跟踪误差或滑点。PE 取乐咕乐股月频快照，按数据日期前向填充，实际可见时间可能滞后。滚动估值窗最长约 10 年、最少 600 个交易日；不足 10 年时使用可用样本。分位策略固定使用 85%／55%，不使用溢价输入。理论回归变化仅是假设 PE 回到均值且盈利不变，不是跌幅上限。</p>
     </div>
 <script>
-const PWD = "{{ pwd }}";
+const PWD = {{ pwd|tojson }};
 let chart = null;
 let VAL_LAST = null;
+let loadVersion = 0;
 function $(id){ return document.getElementById(id); }
 function showErr(m){ const b=$('err-banner'); b.textContent=m; b.style.display='block'; }
 function pctCls(v){ return v > 0 ? 'gain' : (v < 0 ? 'loss' : ''); }
@@ -124,20 +143,21 @@ function renderKpi(s){
     const cls = hot ? 'hot' : (cold ? 'cold' : '');
     $('kpi-row').innerHTML = `
         <div class="kpi"><div class="v ${cls}">${s.pe}</div><div class="l">当前 PE · ${s.date}</div></div>
-        <div class="kpi"><div class="v">${s.pe_10y_mean}</div><div class="l">滚动 10 年均值</div></div>
+        <div class="kpi"><div class="v">${s.pe_10y_mean}</div><div class="l">滚动均值（最长约 10 年）</div></div>
         <div class="kpi"><div class="v ${cls}">${s.premium_pct > 0 ? '+' : ''}${s.premium_pct}%</div><div class="l">溢价 / 折价</div></div>
         <div class="kpi"><div class="v">${s.percentile}%</div><div class="l">历史分位</div></div>
-        <div class="kpi"><div class="v ${pctCls(s.reversion_drawdown_pct)}">${s.reversion_drawdown_pct}%</div><div class="l">理论回归回撤</div></div>`;
+        <div class="kpi"><div class="v ${pctCls(s.reversion_drawdown_pct)}">${s.reversion_drawdown_pct}%</div><div class="l">回到均值的理论变动</div></div>`;
 }
 
-function renderCmp(bt){
+function renderCmp(bt, comparison){
     const s = bt.strategy, h = bt.buy_hold;
+    $('cmp-label').textContent = bt.label;
     $('cmp-strategy').innerHTML =
         row('总收益', `${s.total_return_pct}%`, pctCls(s.total_return_pct)) +
         row('年化', `${s.cagr_pct}%`, pctCls(s.cagr_pct)) +
         row('最大回撤', `${s.max_drawdown_pct}%`, 'loss') +
         row('Sharpe', s.sharpe) +
-        row('在场时间', `${bt.time_in_market_pct}%`) +
+        row('平均仓位', `${bt.avg_exposure_pct}%`) +
         row('区间', bt.period.split(' ~ ')[0] + ' 起');
     $('cmp-hold').innerHTML =
         row('总收益', `${h.total_return_pct}%`, pctCls(h.total_return_pct)) +
@@ -146,10 +166,11 @@ function renderCmp(bt){
         row('Sharpe', h.sharpe) +
         row('在场时间', '100%') +
         row('区间', bt.period.split(' ~ ')[0] + ' 起');
-    $('evt-tbody').innerHTML = (bt.event_marks.length ? bt.event_marks : []).map(e =>
-        `<tr><td>${e.date}</td><td class="${e.act==='减仓'?'loss':'gain'}">${e.act}</td><td>${e.pe}</td><td>${e.premium > 0 ? '+' : ''}${e.premium}%</td></tr>`
-    ).join('') || '<tr><td colspan="4" class="loading">区间内未触发任何事件</td></tr>';
-    // 表格里补 premium 列需要原 events（event_marks 无 premium 字段时回退）
+    const hit = m => m.samples ? `${m.hits}/${m.samples}` : '—';
+    $('strategy-tbody').innerHTML = comparison.map(t => `<tr data-selected="${t.method===bt.method}"><td>${t.label}</td><td>${t.strategy.cagr_pct}%</td><td>${t.strategy.max_drawdown_pct}%</td><td>${t.event_count}</td><td>${hit(t.signals['减仓'])}</td><td>${hit(t.signals['再进入'])}</td></tr>`).join('');
+    $('evt-tbody').innerHTML = [...bt.events].reverse().map(e =>
+        `<tr><td>${e.date}</td><td>${e.effective_date || '待执行'}</td><td class="${e.act==='减仓'?'loss':'gain'}">${e.act}</td><td>${e.before}% → ${e.after}%</td><td>${e.reason}</td></tr>`
+    ).join('') || '<tr><td colspan="5" class="loading">区间内未触发任何事件</td></tr>';
 }
 
 function renderChart(data){
@@ -157,31 +178,29 @@ function renderChart(data){
     const el = $('pe-chart');
     if (!chart) chart = echarts.init(el);
     const T = JTTheme.colors();
-    const RED = T.red;
-    const marks = (data.backtest.event_marks || []).map(e => ({
-        coord: [e.date, e.pe], value: e.act,
-        itemStyle: { color: e.act === '减仓' ? RED : T.green },
-        symbolSize: 9
-    }));
+    const marks = action => data.backtest.event_marks.filter(e => e.act === action).map(e => ({ value: [e.date, e.pe], event: e }));
     chart.setOption({
         tooltip: { trigger: 'axis', backgroundColor: T.dark ? T.panel2 : 'rgba(255,255,255,0.96)', borderColor: T.line, textStyle: { color: T.text } },
         textStyle: { color: T.text },
-        legend: { data: ['PE-TTM', '10年均值'], top: 0, textStyle: { color: T.axis } },
+        legend: { data: ['PE-TTM', '滚动均值', '减仓', '再进入'], top: 0, textStyle: { color: T.axis } },
         grid: { left: 44, right: 16, top: 30, bottom: 28 },
-        xAxis: { type: 'time', axisLine: { lineStyle: { color: T.lineStrong } }, axisLabel: { color: T.axis } },
+        xAxis: { type: 'time', splitNumber: el.clientWidth < 500 ? 4 : 8, axisLine: { lineStyle: { color: T.lineStrong } }, axisLabel: { color: T.axis, hideOverlap: true } },
         yAxis: { type: 'value', scale: true, axisLabel: { color: T.axis }, splitLine: { lineStyle: { color: T.grid } } },
         series: [
-            { name: 'PE-TTM', type: 'line', data: data.chart.map(p => [p.date, p.pe]), showSymbol: false, lineStyle: { width: 1.6, color: T.accent },
-              markPoint: { data: marks, label: { fontSize: 10 } } },
-            { name: '10年均值', type: 'line', data: data.chart.map(p => [p.date, p.mean]), showSymbol: false, lineStyle: { width: 1.2, type: 'dashed', color: T.muted } }
+            { name: 'PE-TTM', type: 'line', data: data.chart.map(p => [p.date, p.pe]), showSymbol: false, lineStyle: { width: 1.6, color: T.accent } },
+            { name: '滚动均值', type: 'line', data: data.chart.map(p => [p.date, p.mean]), showSymbol: false, lineStyle: { width: 1.2, type: 'dashed', color: T.muted } },
+            ...['减仓', '再进入'].map((action, i) => ({name: action, type: 'scatter', data: marks(action),
+                symbol: 'triangle', symbolRotate: i ? 0 : 180, symbolSize: 11, itemStyle: { color: i ? T.red : T.green },
+                tooltip: { trigger: 'item', formatter: ({data: {event: e}}) => `${e.act} ${e.date}<br>执行 ${e.effective_date || '待执行'}<br>仓位 ${e.before}% → ${e.after}%<br>${e.reason}` }}))
         ]
     });
     chart.resize();
 }
 
 async function load(){
+    const thisLoad = ++loadVersion;
     const idx = $('sel-index').value;
-    const q = new URLSearchParams({ pwd: PWD, index: idx,
+    const q = new URLSearchParams({ pwd: PWD, index: idx, method: $('sel-method').value,
         exit_p: $('inp-exit').value, reenter_p: $('inp-reenter').value, exit_ratio: $('inp-ratio').value });
     $('err-banner').style.display = 'none';
     $('btn-run').disabled = true;
@@ -189,14 +208,16 @@ async function load(){
         const r = await fetch('/api/research/valuation?' + q);
         if (!r.ok) { const e = await r.json().catch(()=>({detail:r.status})); throw new Error(e.detail || r.status); }
         const data = await r.json();
+        if (thisLoad !== loadVersion) return;
         renderKpi(data.snapshot);
-        renderCmp(data.backtest);
+        renderCmp(data.backtest, data.comparison);
         renderChart(data);
-    } catch (e) { showErr('加载失败：' + e.message); }
-    $('btn-run').disabled = false;
+    } catch (e) { if (thisLoad === loadVersion) showErr('加载失败：' + e.message); }
+    finally { if (thisLoad === loadVersion) $('btn-run').disabled = false; }
 }
 $('btn-run').addEventListener('click', load);
 $('sel-index').addEventListener('change', load);
+$('sel-method').addEventListener('change', load);
 load();
 window.addEventListener('resize', () => { if (chart) chart.resize(); });
 if (window.JTTheme) JTTheme.onTheme(() => { if (VAL_LAST) renderChart(VAL_LAST); });

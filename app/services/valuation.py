@@ -11,8 +11,9 @@ import asyncio
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
+
+from app.services.valuation_signals import METHODS, features, simulate, summarize
 
 # akshare 支持的指数（乐咕 PE 序列）
 PE_INDEXES = {
@@ -85,69 +86,21 @@ def snapshot(df: pd.DataFrame) -> dict:
     }
 
 
-def backtest_reversion(df: pd.DataFrame, exit_premium: float = 0.5,
-                       reenter_premium: float = 0.1, exit_ratio: float = 1.0,
-                       fee: float = 0.001) -> dict:
-    """复刻估值均值回归纪律：
-    PE 高于滚动均值 exit_premium(默认+50%) → 减仓 exit_ratio（默认清仓）；
-    溢价回落到 +reenter_premium(默认+10%) 以内 → 再进入。
-    信号日收盘决策，次一交易日生效（避免未来函数）。
-    """
-    d = df.dropna(subset=["roll_mean"]).reset_index(drop=True)
-    if d.empty:
-        return {"error": "无可用数据"}
-    close = d["close"].to_numpy(dtype=float)
-    prem = d["premium"].to_numpy(dtype=float)
-    n = len(d)
-
-    pos = np.ones(n)          # 目标仓位（当日收盘决策）
-    state = 1.0
-    events = []
-    for i in range(n):
-        if state >= 1.0 and prem[i] > exit_premium:
-            state = 1.0 - exit_ratio
-            events.append({"date": d["date"].iloc[i].strftime("%Y-%m-%d"),
-                           "act": "减仓", "pe": round(float(d["pe"].iloc[i]), 2),
-                           "premium": round(float(prem[i]) * 100, 1)})
-        elif state < 1.0 and prem[i] <= reenter_premium:
-            state = 1.0
-            events.append({"date": d["date"].iloc[i].strftime("%Y-%m-%d"),
-                           "act": "再进入", "pe": round(float(d["pe"].iloc[i]), 2),
-                           "premium": round(float(prem[i]) * 100, 1)})
-        pos[i] = state
-
-    # 次日生效：shift(1)
-    eff = np.concatenate([[pos[0]], pos[:-1]])
-    ret = np.concatenate([[0.0], np.diff(close) / close[:-1]])
-    strat_ret = eff[1:] * ret[1:]
-    # 调仓费用（仓位变动日按变动比例计费，diff 后长度 n-1 与收益序列天然对齐）
-    turnover = np.abs(np.diff(eff))
-    strat_ret = strat_ret - turnover * fee
-
-    def perf(r):
-        nav = np.cumprod(1 + r)
-        dd = float((nav / np.maximum.accumulate(nav) - 1).min())
-        yrs = len(r) / 244
-        cagr = float(nav[-1] ** (1 / yrs) - 1) if nav[-1] > 0 and yrs > 0 else 0.0
-        sharpe = float(np.mean(r) / np.std(r) * np.sqrt(244)) if np.std(r) > 0 else 0.0
-        return {"total_return_pct": round(float(nav[-1] - 1) * 100, 1),
-                "cagr_pct": round(cagr * 100, 2),
-                "max_drawdown_pct": round(dd * 100, 1),
-                "sharpe": round(sharpe, 2)}
-
-    hold_ret = ret[1:]
-    s = perf(strat_ret)
-    h = perf(hold_ret)
-    time_in_market = float((eff[1:] > 0.5).mean())
-    return {
-        "params": {"exit_premium_pct": round(exit_premium * 100),
-                   "reenter_premium_pct": round(reenter_premium * 100),
-                   "exit_ratio_pct": round(exit_ratio * 100)},
-        "period": f"{d['date'].iloc[0]:%Y-%m-%d} ~ {d['date'].iloc[-1]:%Y-%m-%d}",
-        "strategy": s, "buy_hold": h,
-        "time_in_market_pct": round(time_in_market * 100, 1),
-        "events": events[-30:], "event_count": len(events),
-    }
+def _backtests(df, selected, exit_premium, reenter_premium, exit_ratio):
+    frame = features(df)
+    trials = {}
+    for method, label in METHODS.items():
+        trial = simulate(frame, method, exit_premium, reenter_premium, exit_ratio)
+        trials[method] = {"method": method, "label": label, **summarize(frame, trial)}
+    chosen = trials[selected]
+    chosen["params"] = {"exit_premium_pct": round(exit_premium * 100, 1),
+                        "reenter_premium_pct": round(reenter_premium * 100, 1),
+                        "exit_ratio_pct": round(exit_ratio * 100, 1)}
+    events = [{k: v for k, v in e.items() if k != "index"} for e in chosen["events"]]
+    chosen["event_marks"] = events
+    chosen["events"] = events[-30:]
+    return frame, chosen, [{k: v for k, v in t.items() if k not in ("events", "event_marks", "params")}
+                           for t in trials.values()]
 
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "data"
@@ -171,22 +124,18 @@ def _load_df_cached(symbol: str) -> pd.DataFrame:
 
 
 async def get_valuation(symbol: str, exit_premium: float = 0.5,
-                        reenter_premium: float = 0.1, exit_ratio: float = 1.0) -> dict:
+                        reenter_premium: float = 0.1, exit_ratio: float = 1.0,
+                        method: str = "premium") -> dict:
     df = await asyncio.to_thread(_load_df_cached, symbol)
     snap = snapshot(df)
-    bt = await asyncio.to_thread(backtest_reversion, df,
-                                 exit_premium, reenter_premium, exit_ratio)
-    # 全历史 PE/滚动均值（画图用，降采样到周）
-    hist = df.dropna(subset=["roll_mean"]).copy()
-    hist = hist.set_index("date").resample("W").last().dropna(subset=["pe"])
-    chart = [{"date": t.strftime("%Y-%m-%d"), "pe": round(float(r["pe"]), 2),
-              "mean": round(float(r["roll_mean"]), 2)} for t, r in hist.iterrows()]
-    # 事件日期映射到 PE 序列（图上标记）
-    marks = []
-    for e in bt["events"]:
-        marks.append({"date": e["date"], "act": e["act"], "pe": e["pe"],
-                      "premium": e["premium"]})
-    bt["event_marks"] = marks
-    return {"symbol": symbol, "snapshot": snap, "backtest": bt,
-            "chart": chart, "indexes": list(PE_INDEXES.keys()),
+    frame, bt, comparison = await asyncio.to_thread(
+        _backtests, df, method, exit_premium, reenter_premium, exit_ratio)
+    # Keep actual trading dates in weekly samples and always include event dates.
+    weekly = frame.groupby(frame["date"].dt.to_period("W"), sort=False).tail(1)
+    event_days = {e["date"] for e in bt["event_marks"]}
+    points = frame[frame.index.isin(weekly.index) | frame["date"].dt.strftime("%Y-%m-%d").isin(event_days)]
+    chart = [{"date": f"{r.date:%Y-%m-%d}", "pe": round(r.pe, 2), "mean": round(r.roll_mean, 2)}
+             for r in points.itertuples(index=False)]
+    return {"symbol": symbol, "snapshot": snap, "backtest": bt, "comparison": comparison,
+            "chart": chart, "indexes": list(PE_INDEXES),
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}

@@ -955,17 +955,21 @@ async def research_valuation_page(request: Request, pwd: str = Depends(check_pas
 @app.get("/api/research/valuation")
 async def research_valuation_api(request: Request, pwd: str = Depends(check_password),
                                  index: str = "沪深300", exit_p: float = 50,
-                                 reenter_p: float = 10, exit_ratio: float = 100):
+                                 reenter_p: float = 10, exit_ratio: float = 100, method: str = "premium"):
     """估值体检 + 均值回归纪律复刻回测（参数可调，数据 6h 缓存）"""
     from app.services import valuation as val
     if index not in val.PE_INDEXES:
         raise HTTPException(status_code=400, detail=f"不支持的指数，可选: {list(val.PE_INDEXES)}")
+    if method not in val.METHODS:
+        raise HTTPException(status_code=400, detail="不支持的估值策略")
     if not (0 < exit_p <= 300) or not (0 <= reenter_p < exit_p):
-        raise HTTPException(status_code=400, detail="参数范围：exit_p 1~300，reenter_p 0~exit_p")
+        raise HTTPException(status_code=400, detail="再进入溢价需低于减仓溢价，减仓溢价须大于 0% 且不超过 300%")
+    if not 0 < exit_ratio <= 100:
+        raise HTTPException(status_code=400, detail="减仓比例须大于 0% 且不超过 100%")
     try:
         return await val.get_valuation(
             index, exit_premium=exit_p / 100, reenter_premium=reenter_p / 100,
-            exit_ratio=min(max(exit_ratio, 1), 100) / 100)
+            exit_ratio=exit_ratio / 100, method=method)
     except HTTPException:
         raise
     except Exception as e:
