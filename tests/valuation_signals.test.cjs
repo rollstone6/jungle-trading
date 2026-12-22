@@ -1,0 +1,68 @@
+// Runs without setup; VALUATION_TEST_OUTPUT optionally uses the ASGI-rendered evidence.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const root = process.env.VALUATION_TEST_OUTPUT;
+const html = root ? fs.readFileSync(path.join(root, 'valuation.html'), 'utf8')
+  : fs.readFileSync(path.join(__dirname, '../templates/research_valuation.html'), 'utf8')
+      .replace('{{ pwd|tojson }}', JSON.stringify('fixture'));
+const payloads = root ? JSON.parse(fs.readFileSync(path.join(root, 'fixture.json'))) : (() => {
+  const performance = {total_return_pct: 0, cagr_pct: 0, max_drawdown_pct: 0, sharpe: 0};
+  const events = [
+    {date: '2024-01-05', effective_date: '2024-01-08', act: '减仓', before: 100, after: 0, pe: 20, reason: '滚动 PE 分位达到 85%'},
+    {date: '2024-02-02', effective_date: '2024-02-05', act: '再进入', before: 0, after: 100, pe: 15, reason: '滚动 PE 分位回到 55% 以内且收盘站上 MA60'},
+  ];
+  const comparison = Object.entries({premium: '原溢价规则', percentile: '滚动分位', trend: '溢价 + 趋势确认',
+    staged: '分档减仓与回补', rank_rebound: '分位减仓 + 趋势回补'}).map(([method, label]) => ({method, label,
+      strategy: performance, event_count: 2, signals: {'减仓': {samples: 1, hits: 1}, '再进入': {samples: 0, hits: 0}}}));
+  const response = (i) => ({snapshot: {premium_pct: 5, percentile: 50, pe: 15, pe_10y_mean: 14, date: '2024-02-05', reversion_drawdown_pct: -6},
+    chart: events.map(e => ({date: e.date, pe: e.pe, mean: 14})), comparison, backtest: {...comparison[i],
+      buy_hold: performance, avg_exposure_pct: 80, period: '2024-01-01 ~ 2024-02-05', events, event_marks: events}});
+  return {premium: response(0), rank_rebound: response(4)};
+})();
+const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m => m[1].includes('function renderCmp'))[1];
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('real inline script switches method, rejects late responses, shows exact marks and retry error', async () => {
+  const fields = {'sel-index': '沪深300', 'sel-method': 'premium', 'inp-exit': '50', 'inp-reenter': '10', 'inp-ratio': '100'};
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, {value: fields[id], style: {}, listeners: {},
+      addEventListener(type, cb) { this.listeners[type] = cb; }});
+    return nodes.get(id);
+  }
+  const requests = [], rendered = [];
+  vm.runInNewContext(source, {URLSearchParams, document: {getElementById: node}, window: {addEventListener() {}},
+    echarts: {init: () => ({setOption: opt => rendered.push(opt), resize() {}})}, JTTheme: {colors: () => ({})},
+    fetch: request => new Promise(resolve => requests.push({q: new URL(request, 'http://test.local').searchParams,
+      reply: (data, ok = true) => resolve({ok, status: ok ? 200 : 502, json: async () => data})}))});
+  assert.equal(requests[0].q.get('method'), 'premium');
+  node('sel-method').value = 'rank_rebound';
+  void node('sel-method').listeners.change();
+  assert.equal(requests[1].q.get('method'), 'rank_rebound');
+  requests[1].reply(payloads.rank_rebound);
+  await settle();
+  const candidate = payloads.rank_rebound.backtest;
+  assert.equal(node('cmp-label').textContent, candidate.label);
+  assert.match(node('evt-tbody').innerHTML, /站上 MA60/);
+  assert.match(node('evt-tbody').innerHTML, /100% → 0%/);
+  assert.equal((node('strategy-tbody').innerHTML.match(/<tr/g) || []).length, 5);
+  const marks = rendered[0].series.filter(s => s.type === 'scatter').flatMap(s => s.data);
+  assert.equal(marks.length, candidate.event_marks.length);
+  for (const m of marks) {
+    assert.equal(m.value[0], m.event.date);
+    assert.equal(m.value[1], m.event.pe);
+    assert.ok(m.event.effective_date > m.event.date);
+  }
+  requests[0].reply(payloads.premium);
+  await settle();
+  assert.equal(rendered.length, 1);
+  const retry = node('btn-run').listeners.click();
+  requests[2].reply({detail: '测试超时'}, false);
+  await retry;
+  assert.match(node('err-banner').textContent, /测试超时/);
+  assert.equal(node('btn-run').disabled, false);
+  assert.equal(rendered.length, 1);
+});
