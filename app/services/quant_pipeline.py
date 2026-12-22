@@ -15,9 +15,11 @@ import math
 from datetime import datetime
 from pathlib import Path
 
-import duckdb
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import duckdb
 import pandas as pd
-import vectorbt as vbt
 
 from app.services.market import (
     fetch_kline_baidu, fetch_kline_tencent, fetch_kline_sina_minute,
@@ -71,6 +73,8 @@ def adaptive_params(vol: float | None, er: float | None) -> tuple[int, int, str]
 
 
 def _conn() -> duckdb.DuckDBPyConnection:
+    import duckdb
+
     DB_PATH.parent.mkdir(exist_ok=True)
     con = duckdb.connect(str(DB_PATH))
     con.execute("""
@@ -234,6 +238,8 @@ def run_vectorbt_backtest(code: str, name: str, df: pd.DataFrame | None,
     ma_slow = close.rolling(slow).mean()
     entries = (ma_fast > ma_slow) & ma_slow.notna()
     exits = (ma_fast < ma_slow) & ma_slow.notna()
+
+    import vectorbt as vbt
 
     pf = vbt.Portfolio.from_signals(
         close, entries=entries, exits=exits,

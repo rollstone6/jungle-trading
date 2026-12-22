@@ -50,6 +50,7 @@
 > **注册表差异（以代码为准）**：Web 信号下拉只列 `app/quant/strategies/__init__.py` 的 `STRATEGY_REGISTRY` 4 项（breakout/mean_reversion/accumulation/ma_cross）；`chip_single_peak` 不在信号下拉，它注册在回测入口 `app/quant/backtesting/runner.py`（`--strategy chip_single_peak`），筹码方向在 `/quant` 页有独立「筹码分布」tab（`ChipDistributionAnalyzer` 集中度评分扫描 + 单股分布图，与引擎的 5 条件信号口径不同）；`lead_lag`/`pair`/`smart` 为独立引擎类，经 CLI 菜单（`python -m app.cli` 选项 2/3/4）调用，未进上述两个注册表。
 
 - 统一回测：收盘出信号 → 次日开盘成交，含手续费、印花税、滑点、止损/移动止损/止盈/跳空止损/最长持仓期
+  - 自研日线引擎按开盘价估值，停牌时沿用最近收盘价。开盘买单只使用隔夜可用现金和空余仓位，当天卖出释放的资金和仓位从下一交易日起可用。
 - 数据源级联：磁盘缓存（`cache/`）→ Tushare → 东方财富 → 新浪财经 → 腾讯财经（自动降级重试）
 
 ---
@@ -267,7 +268,7 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 - **Python 离线回归**：`python -m pytest tests/ -q`。央行修复的专项回归可单独运行 `python -m pytest tests/test_pboc_parse.py tests/test_pboc_ledger.py -q`，覆盖公告解析、预告去重、有效到期日顺延、最近 5 个交易日窗口及已知日期对账。完整测试依赖以 `requirements.txt` 为准；精简环境若缺 duckdb/vectorbt 等重依赖，应先补齐依赖，不要把 import 失败当作测试通过。
 - **Node 前端离线回归**：`node --test tests/research_pboc_refresh.test.cjs tests/pboc_day_detail.test.cjs tests/holdings_list.test.cjs`，覆盖央行刷新、逐日来源明细与持仓清单交互。
 - **ma_cross 独立自检**：`python scripts/test_ma_cross.py` —— 合成数据、无网络；stub 掉 vectorbt/duckdb 冷导入，仅需 numpy/pandas。全部通过打印 `ALL OK` 且退出码 0。
-- **走网络冒烟**：`python tests/test_backtest.py` —— 拉 603629 日K（百度股市通，403 时自动降级腾讯）→ 跑 ma/macd 两个 Backtrader 回测并打印指标。⚠️ 它是打印式脚本、无断言，**失败时退出码仍为 0，不能以退出码判成败**，须看输出中的 ✓/❌。上游数据源失败 2 次即停，勿反复重试。
+- **走网络冒烟**：`python tests/test_backtest.py` —— 拉 603629 日K（百度股市通，403 时自动降级腾讯）→ 跑 ma/macd 两个 Backtrader 回测并打印指标。取数失败或任一策略失败时退出码为 1。pytest 默认使用合成日线验证两个策略，不访问网络。上游数据源失败 2 次即停，勿反复重试。
 - **央行官网在线核查**：`python scripts/pboc_bo_live_check.py`，真抓公告并断言解析锚点；上游失败会非零退出，不使用静默兜底。
 - **单策略回测冒烟（走网络）**：`python -m app.quant.backtesting.runner --strategy <名> --start-date 20240101`，走 quant/data 级联取数，结果写 `backtest_results/`。
 

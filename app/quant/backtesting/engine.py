@@ -117,47 +117,14 @@ class UnifiedBacktester:
 
         for date in calendar:
             current_bars = self._bars_for_date(data_by_symbol, date)
-            for symbol, bar in current_bars.items():
-                last_prices[symbol] = float(bar["close"])
-                last_price_dates[symbol] = date
-
-            for symbol, position in list(positions.items()):
-                bar = current_bars.get(symbol)
-                if bar is None:
-                    continue
-                if position.deferred_exit is not None:
-                    # 此前跌停封死，今天继续尝试卖出
-                    if self._sell_blocked(data_by_symbol, symbol, bar):
-                        stats["limit_down_defers"] += 1
-                        continue
-                    wait = self._bars_since(data_by_symbol, symbol,
-                                            position.deferred_since, date)
-                    stats["max_defer_wait"] = max(
-                        stats["max_defer_wait"], wait)
-                    exit_price = float(bar["open"]) * (
-                        1 - self.cfg.slippage_rate)
-                    cash += self._close_position(
-                        position, date, exit_price,
-                        position.deferred_exit + "(顺延)", trades)
-                    del positions[symbol]
-                    continue
-                exit_price, reason = self._exit_price(position, bar)
-                if exit_price is not None:
-                    if self._sell_blocked(data_by_symbol, symbol, bar):
-                        # 跌停封死卖不掉，顺延到下一交易日开盘
-                        position.deferred_exit = reason
-                        position.deferred_since = date
-                        stats["limit_down_defers"] += 1
-                        continue
-                    cash += self._close_position(
-                        position, date, exit_price, reason, trades
-                    )
-                    del positions[symbol]
-
-            # 当前权益（卖出后、买入前），用于复利模式与集中度上限
+            # 集合竞价按开盘前可用资金和仓位撮合买单，不预支当天卖出所得。
+            # 停牌股沿用上次收盘价，其余按开盘价估值。
+            open_prices = last_prices.copy()
+            open_prices.update({sym: float(bar["open"])
+                                for sym, bar in current_bars.items()})
             equity_now = cash + sum(
-                p.quantity * last_prices[p.symbol]
-                for p in positions.values() if p.symbol in last_prices
+                p.quantity * open_prices[p.symbol]
+                for p in positions.values() if p.symbol in open_prices
             )
 
             # 当日到期挂单 + 停牌顺延中的挂单，一起尝试成交。
@@ -211,7 +178,7 @@ class UnifiedBacktester:
                 cap_before = (stats["symbol_cap_skips"]
                               + stats["sector_cap_skips"])
                 budget = self._entry_budget(
-                    symbol, cash, equity_now, positions, last_prices, stats)
+                    symbol, cash, equity_now, positions, open_prices, stats)
                 if budget is None:
                     # _entry_budget 拒绝：集中度超限 or 现金买不起最小预算
                     if (stats["symbol_cap_skips"]
@@ -234,6 +201,46 @@ class UnifiedBacktester:
                     continue
                 cash -= position.entry_cost
                 positions[symbol] = position
+
+            # 买入当日不可卖出，仅检查隔夜持仓的退出条件。
+            for symbol, position in list(positions.items()):
+                if position.entry_date == date:
+                    continue
+                bar = current_bars.get(symbol)
+                if bar is None:
+                    continue
+                if position.deferred_exit is not None:
+                    # 此前跌停封死，今天继续尝试卖出
+                    if self._sell_blocked(data_by_symbol, symbol, bar):
+                        stats["limit_down_defers"] += 1
+                        continue
+                    wait = self._bars_since(data_by_symbol, symbol,
+                                            position.deferred_since, date)
+                    stats["max_defer_wait"] = max(
+                        stats["max_defer_wait"], wait)
+                    exit_price = float(bar["open"]) * (
+                        1 - self.cfg.slippage_rate)
+                    cash += self._close_position(
+                        position, date, exit_price,
+                        position.deferred_exit + "(顺延)", trades)
+                    del positions[symbol]
+                    continue
+                exit_price, reason = self._exit_price(position, bar)
+                if exit_price is not None:
+                    if self._sell_blocked(data_by_symbol, symbol, bar):
+                        # 跌停封死卖不掉，顺延到下一交易日开盘
+                        position.deferred_exit = reason
+                        position.deferred_since = date
+                        stats["limit_down_defers"] += 1
+                        continue
+                    cash += self._close_position(
+                        position, date, exit_price, reason, trades
+                    )
+                    del positions[symbol]
+
+            for symbol, bar in current_bars.items():
+                last_prices[symbol] = float(bar["close"])
+                last_price_dates[symbol] = date
 
             for symbol, frame in data_by_symbol.items():
                 if date not in signal_dates.get(symbol, set()):

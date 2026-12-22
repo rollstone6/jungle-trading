@@ -11,7 +11,27 @@ from app.services.market import fetch_kline_baidu
 from app.services.backtest import run_backtest, get_available_strategies
 
 
-async def test_backtest():
+def test_offline_backtest():
+    """使用固定的合成日线验证两个策略，不依赖实时行情。"""
+    import math
+    from datetime import date, timedelta
+
+    bars = []
+    for i in range(120):
+        price = 20 + 2 * math.sin(i / 6)
+        bars.append(dict(date=(date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+                         open=price, high=price + 1, low=price - 1,
+                         close=price, volume=100000))
+    for strategy in ("ma", "macd"):
+        result = run_backtest(klines=bars, strategy_name=strategy,
+                              initial_cash=100000, commission=0.001)
+        assert result["success"], result
+        assert result["strategy"] == strategy
+        assert math.isfinite(result["final_value"])
+        assert result["total_trades"] > 0
+
+
+async def network_smoke():
     """测试回测功能"""
     # 获取测试数据
     code = "603629"  # 利通电子
@@ -20,7 +40,7 @@ async def test_backtest():
     
     if not klines:
         print("❌ 获取K线数据失败")
-        return
+        return False
     
     print(f"✓ 获取到 {len(klines)} 条K线数据")
     
@@ -56,6 +76,7 @@ async def test_backtest():
     else:
         print(f"❌ 回测失败: {result.get('error', '未知错误')}")
     
+    ma_ok = result["success"]
     # 测试 MACD 策略
     print("\n" + "="*50)
     print("运行 MACD 策略回测...")
@@ -80,5 +101,8 @@ async def test_backtest():
         print(f"❌ 回测失败: {result.get('error', '未知错误')}")
 
 
+    return ma_ok and result["success"]
+
+
 if __name__ == "__main__":
-    asyncio.run(test_backtest())
+    sys.exit(0 if asyncio.run(network_smoke()) else 1)

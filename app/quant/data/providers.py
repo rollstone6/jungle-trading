@@ -11,16 +11,21 @@ import re
 import time
 from pathlib import Path
 
-import akshare as ak
 import pandas as pd
 import requests
-import tushare as ts
 
 #: py_mini_racer（akshare 的 JS 解码依赖）的 V8 引擎池不支持并发初始化：
 #: 多线程同时首次调用会直接 FATAL 崩溃整个进程。
 #: 所有 akshare 调用统一经此锁串行化（网络 IO 本身也是串行瓶颈，影响有限）。
 import threading
 _AK_LOCK = threading.Lock()
+
+
+def _akshare():
+    """只在持锁访问数据源时加载 SDK，离线分析不启动 V8。"""
+    import akshare
+    return akshare
+
 
 # 代理绕过配置
 os.environ["NO_PROXY"] = "*"
@@ -39,6 +44,8 @@ except ImportError:
 # Tushare 初始化
 TUSHARE_TOKEN = os.environ.get("TUSHARE_TOKEN", "")
 if TUSHARE_TOKEN:
+    import tushare as ts
+
     ts.set_token(TUSHARE_TOKEN)
     ts_pro = ts.pro_api()
 else:
@@ -185,7 +192,7 @@ def fetch_eastmoney(symbol: str, start_date: str, timeframe: str = "1d") -> pd.D
     tf_cfg = _get_tf_config(timeframe)
     if timeframe == "1d":
         with _AK_LOCK:
-            df = ak.stock_zh_a_hist(
+            df = _akshare().stock_zh_a_hist(
                 symbol=symbol,
                 period="daily",
                 start_date=start_date,
@@ -196,7 +203,7 @@ def fetch_eastmoney(symbol: str, start_date: str, timeframe: str = "1d") -> pd.D
             f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]} 09:30:00"
         )
         with _AK_LOCK:
-            df = ak.stock_zh_a_hist_min_em(
+            df = _akshare().stock_zh_a_hist_min_em(
                 symbol=symbol,
                 start_date=start_fmt,
                 period=tf_cfg["eastmoney"],
@@ -229,7 +236,7 @@ def fetch_sina(symbol: str, start_date: str, timeframe: str = "1d") -> pd.DataFr
         full_symbol = f"sz{symbol}"
 
     with _AK_LOCK:
-        df = ak.stock_zh_a_daily(symbol=full_symbol, adjust=ADJUST)
+        df = _akshare().stock_zh_a_daily(symbol=full_symbol, adjust=ADJUST)
     df = df.rename(
         columns={
             "date": "date",
@@ -349,7 +356,7 @@ def fetch_tencent(symbol: str, start_date: str, timeframe: str = "1d") -> pd.Dat
 def fetch_copper_futures(start_date: str = "20240101") -> pd.DataFrame:
     """获取沪铜期货日线数据。"""
     with _AK_LOCK:
-        df = ak.futures_main_sina(symbol="CU0", start_date=start_date)
+        df = _akshare().futures_main_sina(symbol="CU0", start_date=start_date)
     df = df.rename(
         columns={
             "日期": "date",
@@ -369,7 +376,7 @@ def fetch_fund_flow(symbol: str = "600183") -> pd.DataFrame:
     """获取个股主力资金流向数据。"""
     market = "sh" if symbol.startswith(("6", "5", "9")) else "sz"
     with _AK_LOCK:
-        df = ak.stock_individual_fund_flow(stock=symbol, market=market)
+        df = _akshare().stock_individual_fund_flow(stock=symbol, market=market)
     df = df.rename(
         columns={
             "日期": "date",
@@ -389,10 +396,10 @@ def fetch_margin_trading(symbol: str = "600183") -> pd.DataFrame:
 
     with _AK_LOCK:
         if symbol.startswith(("6", "5", "9")):
-            df = ak.stock_margin_detail_sse(date=end_date.strftime("%Y%m%d"))
+            df = _akshare().stock_margin_detail_sse(date=end_date.strftime("%Y%m%d"))
             code_col = "标的证券代码"
         else:
-            df = ak.stock_margin_detail_szse(date=end_date.strftime("%Y%m%d"))
+            df = _akshare().stock_margin_detail_szse(date=end_date.strftime("%Y%m%d"))
             code_col = "证券代码"
 
     df = df[df[code_col] == symbol]
@@ -410,7 +417,7 @@ def fetch_margin_trading(symbol: str = "600183") -> pd.DataFrame:
 def fetch_all_stocks() -> list[dict]:
     """获取全量A股股票列表。"""
     with _AK_LOCK:
-        df = ak.stock_info_a_code_name()
+        df = _akshare().stock_info_a_code_name()
     df = df.rename(
         columns={
             "code": "symbol",
