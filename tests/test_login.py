@@ -30,15 +30,17 @@ def test_login_flow(tmp_path, monkeypatch):
     page = c.get("/")
     assert page.status_code == 200 and "退出登录" in page.text
     assert main.SITE_PASSWORD not in page.text and token not in page.text
-    assert c.get("/quant?pwd=").status_code == 200
+    assert c.get("/quant").status_code == 200
+    assert "pwd=" not in page.text
     assert c.post("/logout").status_code == 303
     assert c.get("/quant", headers={"cookie": "jungle_session=" + token}).status_code == 303
-    assert c.get("/quant", params={"pwd": main.SITE_PASSWORD}).status_code == 200
+    assert c.get("/quant", params={"pwd": main.SITE_PASSWORD}).status_code == 303
     c.post("/login", data=data)
     with sqlite3.connect(database.DB_PATH) as db:
         db.execute("UPDATE web_sessions SET expires=0")
     assert c.get("/quant").status_code == 303
     old = c.get("/charts", params={"pwd": main.SITE_PASSWORD, "code": "600001"},
                 headers={"accept": "text/html"})
-    assert old.status_code == 303 and old.headers["location"] == "/charts?code=600001"
-    assert c.get("/quant").status_code == 200
+    assert old.status_code == 303 and old.headers["location"] == "/login"
+    assert c.get("/quant").status_code == 303
+    assert c.get("/api/lab/result", params={"pwd": main.SITE_PASSWORD}).status_code == 403

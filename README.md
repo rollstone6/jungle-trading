@@ -71,7 +71,7 @@ python scripts/run.py
 python -m app.cli        # 交互式菜单：1-8 扫描，9 回测，10 筹码分析
 ```
 
-> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。旧版 pwd 查询参数仍可使用，避免分享含密码的链接。
+> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。页面和 API 只接受登录会话，旧版带密码链接已失效。
 
 单独跑回测（两种方式都可以，均在仓库根目录执行）：
 
@@ -203,8 +203,8 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/?pwd=<你的站点口令>` | 主页面 |
-| GET | `/?pwd=<你的站点口令>&update=1` | 维护模式（更新持仓） |
+| GET | `/` | 主页面 |
+| GET | `/?update=1` | 维护模式（更新持仓） |
 | POST | `/api/positions/manual` | 手动更新持仓 |
 | GET | `/api/reports/strategies?date=YYYY-MM-DD` | 获取 AI 策略报告 |
 | GET | `/backtest` | 回测页面 |

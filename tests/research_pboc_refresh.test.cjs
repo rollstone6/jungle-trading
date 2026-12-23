@@ -83,7 +83,7 @@ test('initial load and rapid re-entry share one request; later clicks can refres
     void load(true);
     void load(true);
     assert.equal(requests.length, 2, 'clicks and direct calls must not issue duplicate fetches');
-    assert.match(requests[1].url, /&refresh=1$/);
+    assert.match(requests[1].url, /[?]refresh=1$/);
     assert.equal(button.disabled, true);
     assert.match(button.textContent, /刷新中…/);
     assert.match(el('refresh-status').textContent, /正在刷新/);

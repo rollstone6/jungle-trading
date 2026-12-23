@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 
+from session_helper import sign_in
 import httpx
 import numpy as np
 import pandas as pd
@@ -68,7 +69,7 @@ def test_features_and_signals_identical_on_same_prefix():
     assert features(raw, 1).pe.iloc[0] == raw.pe.iloc[599]
 
 
-def test_valuation_api_and_chart_same_signal_day(monkeypatch):
+def test_valuation_api_and_chart_same_signal_day(monkeypatch, tmp_path):
     n = 850
     pe = np.r_[[10.] * 620, [25.] * 35, [9.] * 195]
     raw = pd.DataFrame(dict(date=pd.bdate_range('2018-01-01', periods=n), close=np.arange(n) + 100., pe=pe))
@@ -77,20 +78,23 @@ def test_valuation_api_and_chart_same_signal_day(monkeypatch):
     raw['percentile'] = .5
     monkeypatch.setattr(val, '_load_df_cached', lambda _: raw)
     monkeypatch.setenv('SITE_PASSWORD', 'fixture')
+    from app.models import database
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "login.db")
     import app.main as main
     monkeypatch.setattr(main, 'SITE_PASSWORD', 'fixture')
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test.local') as c:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://test.local') as c:
             path = '/api/research/valuation'
             assert (await c.get(path)).status_code == 403
-            assert (await c.get(path, params={'pwd':'fixture', 'method':'not-a-method'})).status_code == 400
-            assert (await c.get(path, params={'pwd':'fixture', 'exit_ratio':'nan'})).status_code == 400
-            page = await c.get('/research/valuation', params={'pwd':'fixture'})
+            await sign_in(c, main)
+            assert (await c.get(path, params={'method':'not-a-method'})).status_code == 400
+            assert (await c.get(path, params={'exit_ratio':'nan'})).status_code == 400
+            page = await c.get('/research/valuation')
             assert page.status_code == 200 and 'id="sel-method"' in page.text
             capture = {}
             for method in ('premium', 'rank_rebound'):
-                r = await c.get(path, params={'pwd':'fixture', 'method':method})
+                r = await c.get(path, params={'method':method})
                 assert r.status_code == 200, r.text
                 data = r.json()
                 bt = data['backtest']

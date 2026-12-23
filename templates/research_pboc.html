@@ -114,11 +114,11 @@
     <div class="wrap">
         <div class="back-row">
             <nav class="mobile-quicknav" aria-label="页面快捷导航" style="margin-bottom:0;flex:1">
-                <a href="/?pwd={{ pwd|urlencode }}">持仓清单</a>
-                <a href="/charts?pwd={{ pwd|urlencode }}">日 K 图</a>
-                <a href="/quant?pwd={{ pwd }}">信号中心</a>
-                <a href="/backtest?pwd={{ pwd }}">回测</a>
-                <a href="/research?pwd={{ pwd }}" class="on">研究中心</a>
+                <a href="/">持仓清单</a>
+                <a href="/charts">日 K 图</a>
+                <a href="/quant">信号中心</a>
+                <a href="/backtest">回测</a>
+                <a href="/research" class="on">研究中心</a>
             </nav>
             <button class="refresh-btn" id="refresh" type="button">↻ 立即刷新</button>
         </div>
@@ -195,7 +195,6 @@
     </div>
 
     <script>
-        const pwd = "{{ pwd }}";
         // echarts/canvas 不认 CSS 变量：从 :root 取涨跌色字面值（单一真源仍是 styles.css token）
         // 涨跌色运行时读 token（黑夜模式 t_712add03）
         const RED = () => JTTheme.colors().red;
@@ -282,7 +281,7 @@
             announce('loading', refresh ? '正在刷新央行流动性数据…' : '正在加载央行流动性数据…');
             let failure = '网络连接失败，请检查网络';
             try {
-                const r = await fetch(`/api/research/pboc?pwd=${pwd}` + (refresh ? '&refresh=1' : ''));
+                const r = await fetch(`/api/research/pboc` + (refresh ? '?refresh=1' : ''));
                 if (!r.ok) {
                     failure = `服务器返回错误（HTTP ${r.status}）`;
                     throw new Error();

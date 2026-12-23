@@ -65,8 +65,6 @@ function showToast(message) {
 
 function apiUrl(path) {
   const url = new URL(path, window.location.origin);
-  const pwd = new URLSearchParams(window.location.search).get("pwd");
-  if (pwd) url.searchParams.set("pwd", pwd);
   return url.toString();
 }
 

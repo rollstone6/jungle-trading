@@ -137,11 +137,7 @@ def _load_backtest_engine(engine: str):
 # Config
 logger = logging.getLogger("app.main")
 
-# SITE_PASSWORD 缺失/空串时 fail-fast（审计 P2-3）：空口令会让
-# check_password 里 `pwd != ""` 对任意 pwd 值都成立、唯独空 pwd 放行，
-# 生产全站数据匿名可读且无任何告警 —— 宁可在启动阶段立即崩溃暴露
-# 漏配（uvicorn 起不来，进程级信号，比每请求 403+ERROR log 刷屏更
-# 早发现且零性能损耗），也不带着敞口跑。生产 .env 已配，不受影响。
+# 禁止空口令启动。
 SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
 if not SITE_PASSWORD:
     raise RuntimeError(
@@ -181,7 +177,7 @@ async def favicon():
 
 from app.login import install_login
 
-check_password = install_login(app, templates, lambda: SITE_PASSWORD)
+require_session = install_login(app, templates, lambda: SITE_PASSWORD)
 
 
 # --- Let's Encrypt 验证路由（无需密码） ---
@@ -226,19 +222,19 @@ async def startup():
 
 # --- 量化实验室（DuckDB + VectorBT + APScheduler 闭环，2026-11-08 并入信号中心 tab） ---
 @app.get("/lab", include_in_schema=False)
-async def lab_page(pwd: str = Depends(check_password)):
-    return RedirectResponse(url=f"/quant?pwd={pwd}")
+async def lab_page(_session: None = Depends(require_session)):
+    return RedirectResponse(url="/quant")
 
 
 @app.get("/api/lab/db")
-async def lab_db(pwd: str = Depends(check_password)):
+async def lab_db(_session: None = Depends(require_session)):
     info = qp.db_overview()
     info["scheduler"] = _scheduler_status()
     return info
 
 
 @app.get("/api/lab/result")
-async def lab_result(pwd: str = Depends(check_password)):
+async def lab_result(_session: None = Depends(require_session)):
     data = qp.load_result()
     if data is None:
         return {"ready": False}
@@ -246,7 +242,7 @@ async def lab_result(pwd: str = Depends(check_password)):
 
 
 @app.post("/api/lab/run")
-async def lab_run(request: Request, pwd: str = Depends(check_password)):
+async def lab_run(request: Request, _session: None = Depends(require_session)):
     body = {}
     try:
         body = await request.json()
@@ -284,7 +280,7 @@ def position_kline_payload(klines: list[dict]) -> dict:
 @app.get("/charts", response_class=HTMLResponse)
 async def position_charts(request: Request, code: str = "", name: str = "",
                           strategy: str = "", date: str = "",
-                          pwd: str = Depends(check_password)):
+                          _session: None = Depends(require_session)):
     import re as _re
     if code and not _re.fullmatch(r"\d{6}", code):
         raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
@@ -319,14 +315,13 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             "chart_strategy": strategy if eligible or strategy == "accumulation" else "",
             "chart_signal_date": date if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
             "chart_backtest_eligible": eligible,
-            "pwd": pwd,
             "charts_page": True,
         },
     )
 
 
 @app.get("/api/positions/{code}/kline")
-async def position_kline(code: str, refresh: bool = False, pwd: str = Depends(check_password)):
+async def position_kline(code: str, refresh: bool = False, _session: None = Depends(require_session)):
     with closing(get_db()) as conn:
         row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
     if row is None:
@@ -344,7 +339,7 @@ async def position_kline(code: str, refresh: bool = False, pwd: str = Depends(ch
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request, pwd: str = Depends(check_password)):
+async def index(request: Request, _session: None = Depends(require_session)):
     account = get_account()
     positions = get_all_positions()
 
@@ -491,7 +486,6 @@ async def index(request: Request, pwd: str = Depends(check_password)):
             "available_dates": ",".join(available_dates),
             "current_date": current_date,
             "report_time": report_time,
-            "pwd": pwd,
             "edit_json": edit_json,
             "is_update_mode": request.query_params.get("update") == "1",
         }
@@ -500,7 +494,7 @@ async def index(request: Request, pwd: str = Depends(check_password)):
 
 # --- API ---
 @app.get("/api/etf-moneyflow")
-async def api_etf_moneyflow(pwd: str = Depends(check_password)):
+async def api_etf_moneyflow(_session: None = Depends(require_session)):
     """ETF资金流：realtime=盘中主力净流入(新浪,3分钟缓存)，apply=当日申购净流入(交易所份额法,T+1)"""
     realtime = await etf_flow.fetch_realtime_main_flow()
     apply_data = etf_flow.get_cached()
@@ -511,7 +505,7 @@ async def api_etf_moneyflow(pwd: str = Depends(check_password)):
 
 
 @app.post("/api/positions/manual")
-async def update_manual(data: ManualUpdate, request: Request, pwd: str = Depends(check_password)):
+async def update_manual(data: ManualUpdate, request: Request, _session: None = Depends(require_session)):
     """手工更新持仓（增/改/删一体，返回变更摘要）"""
     import re as _re
     conn = get_db()
@@ -599,7 +593,7 @@ async def update_manual(data: ManualUpdate, request: Request, pwd: str = Depends
 
 
 @app.get("/api/reports/strategies")
-async def get_strategies(date: str, request: Request, pwd: str = Depends(check_password)):
+async def get_strategies(date: str, request: Request, _session: None = Depends(require_session)):
     """获取指定日期的AI策略报告"""
     report = get_report(date)
     if not report:
@@ -610,7 +604,7 @@ async def get_strategies(date: str, request: Request, pwd: str = Depends(check_p
 # === 回测页面 ===
 
 @app.get("/backtest", response_class=HTMLResponse)
-async def backtest_page(request: Request, pwd: str = Depends(check_password)):
+async def backtest_page(request: Request, _session: None = Depends(require_session)):
     """回测页面"""
     positions = get_all_positions()
     held_codes = {p["code"] for p in positions}
@@ -638,7 +632,6 @@ async def backtest_page(request: Request, pwd: str = Depends(check_password)):
             "positions": positions,
             "quant_pool": quant_pool,
             "pool_json": pool_json,
-            "pwd": pwd,
         }
     )
 
@@ -687,7 +680,7 @@ async def _fetch_backtest_klines(code: str, period: str) -> list:
 
 
 @app.get("/api/backtest/strategies")
-async def list_strategies(request: Request, pwd: str = Depends(check_password)):
+async def list_strategies(request: Request, _session: None = Depends(require_session)):
     """获取可用的回测策略"""
     _, get_strategies = _load_backtest_engine("backtrader")
     strategies = get_strategies()
@@ -708,7 +701,7 @@ async def list_strategies(request: Request, pwd: str = Depends(check_password)):
 
 
 @app.post("/api/backtest/classify")
-async def classify_api(request: Request, pwd: str = Depends(check_password)):
+async def classify_api(request: Request, _session: None = Depends(require_session)):
     """走势量化分类：判断选中股票是 区间型/趋势型/挤压待变/中性，并推荐策略"""
     data = await request.json()
     code = data.get("code")
@@ -731,13 +724,13 @@ REGIME_CACHE_FILE = BASE_DIR / "data" / "regime_scan.json"
 
 
 @app.get("/regime", response_class=HTMLResponse)
-async def regime_page(request: Request, pwd: str = Depends(check_password)):
+async def regime_page(request: Request, _session: None = Depends(require_session)):
     """走势分类已并入首页面板（302 兼容旧链接/收藏）"""
-    return RedirectResponse(url=f"/?pwd={pwd}#position-regime")
+    return RedirectResponse(url="/#position-regime")
 
 
 @app.get("/api/regime/latest")
-async def regime_latest(request: Request, pwd: str = Depends(check_password), refresh: int = 0):
+async def regime_latest(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """最新全池分类扫描结果：当天已有缓存直接返回，否则现场扫描并落盘到 data/regime_scan.json"""
     from app.services.regime import classify_regime, combine_timeframes, REGIME_LABEL
 
@@ -852,23 +845,23 @@ RESEARCH_CACHE_DIR = BASE_DIR / "data"
 
 
 @app.get("/research", response_class=HTMLResponse)
-async def research_hub(request: Request, pwd: str = Depends(check_password)):
+async def research_hub(request: Request, _session: None = Depends(require_session)):
     """研究中心入口页"""
     return templates.TemplateResponse(
-        request, "research_hub.html", {"request": request, "pwd": pwd}
+        request, "research_hub.html", {"request": request}
     )
 
 
 @app.get("/research/funds", response_class=HTMLResponse)
-async def research_funds_page(request: Request, pwd: str = Depends(check_password)):
+async def research_funds_page(request: Request, _session: None = Depends(require_session)):
     """基金经理跟踪页"""
     return templates.TemplateResponse(
-        request, "research_funds.html", {"request": request, "pwd": pwd}
+        request, "research_funds.html", {"request": request}
     )
 
 
 @app.get("/api/research/funds")
-async def research_funds_api(request: Request, pwd: str = Depends(check_password), refresh: int = 0):
+async def research_funds_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """长跑型基金经理核心基金净值（缓存30分钟）"""
     from app.services import research as rs
 
@@ -879,7 +872,7 @@ async def research_funds_api(request: Request, pwd: str = Depends(check_password
 
 
 @app.get("/api/research/funds/holdings")
-async def research_fund_holdings_api(request: Request, pwd: str = Depends(check_password), 
+async def research_fund_holdings_api(request: Request, _session: None = Depends(require_session), 
                                       fund_code: str | None = None, refresh: int = 0):
     """基金经理持仓和季度变化（缓存6小时）"""
     from app.services import research as rs
@@ -894,15 +887,15 @@ async def research_fund_holdings_api(request: Request, pwd: str = Depends(check_
 
 
 @app.get("/research/rankings", response_class=HTMLResponse)
-async def research_rankings_page(request: Request, pwd: str = Depends(check_password)):
+async def research_rankings_page(request: Request, _session: None = Depends(require_session)):
     """东财模拟组合排行榜页"""
     return templates.TemplateResponse(
-        request, "research_rankings.html", {"request": request, "pwd": pwd}
+        request, "research_rankings.html", {"request": request}
     )
 
 
 @app.get("/api/research/rankings")
-async def research_rankings_api(request: Request, pwd: str = Depends(check_password),
+async def research_rankings_api(request: Request, _session: None = Depends(require_session),
                                 refresh: int = 0, top: int = 30):
     """东财模拟组合排行榜五维度 + 热门股票统计（缓存30分钟）"""
     from app.services import research as rs
@@ -915,15 +908,15 @@ async def research_rankings_api(request: Request, pwd: str = Depends(check_passw
 
 
 @app.get("/research/moneyflow", response_class=HTMLResponse)
-async def research_moneyflow_page(request: Request, pwd: str = Depends(check_password)):
+async def research_moneyflow_page(request: Request, _session: None = Depends(require_session)):
     """资金流向背离监测页"""
     return templates.TemplateResponse(
-        request, "research_moneyflow.html", {"request": request, "pwd": pwd}
+        request, "research_moneyflow.html", {"request": request}
     )
 
 
 @app.get("/api/research/moneyflow")
-async def research_moneyflow_api(request: Request, pwd: str = Depends(check_password), refresh: int = 0):
+async def research_moneyflow_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """价资背离信号 + 主力净流入榜（实时数据，缓存5分钟）"""
     from app.services import research as rs
 
@@ -934,23 +927,23 @@ async def research_moneyflow_api(request: Request, pwd: str = Depends(check_pass
 
 
 @app.get("/research/pboc", response_class=HTMLResponse)
-async def research_pboc_page(request: Request, pwd: str = Depends(check_password)):
+async def research_pboc_page(request: Request, _session: None = Depends(require_session)):
     """央行流动性仪表板页"""
     return templates.TemplateResponse(
-        request, "research_pboc.html", {"request": request, "pwd": pwd}
+        request, "research_pboc.html", {"request": request}
     )
 
 
 @app.get("/research/valuation", response_class=HTMLResponse)
-async def research_valuation_page(request: Request, pwd: str = Depends(check_password)):
+async def research_valuation_page(request: Request, _session: None = Depends(require_session)):
     """指数估值均值回归页"""
     return templates.TemplateResponse(
-        request, "research_valuation.html", {"request": request, "pwd": pwd}
+        request, "research_valuation.html", {"request": request}
     )
 
 
 @app.get("/api/research/valuation")
-async def research_valuation_api(request: Request, pwd: str = Depends(check_password),
+async def research_valuation_api(request: Request, _session: None = Depends(require_session),
                                  index: str = "沪深300", exit_p: float = 50,
                                  reenter_p: float = 10, exit_ratio: float = 100, method: str = "premium"):
     """估值体检 + 均值回归纪律复刻回测（参数可调，数据 6h 缓存）"""
@@ -979,7 +972,7 @@ PBOC_CACHE_VERSION = 2
 
 
 @app.get("/api/research/pboc")
-async def research_pboc_api(request: Request, pwd: str = Depends(check_password), refresh: int = 0):
+async def research_pboc_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """央行公开市场操作：逆回购/买断式，投放到期净投放（缓存6小时）"""
     from app.services import research as rs
 
@@ -1032,7 +1025,7 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
 
 
 @app.get("/api/backtest/search")
-async def search_stock(q: str, request: Request, pwd: str = Depends(check_password)):
+async def search_stock(q: str, request: Request, _session: None = Depends(require_session)):
     """按 名称/代码/拼音首字母 模糊搜索全市场 A 股（新浪 suggest 接口，GBK 解码）"""
     import httpx as _httpx
     import re as _re
@@ -1078,7 +1071,7 @@ async def search_stock(q: str, request: Request, pwd: str = Depends(check_passwo
 
 
 @app.get("/api/backtest/lookup")
-async def lookup_stock(code: str, request: Request, pwd: str = Depends(check_password)):
+async def lookup_stock(code: str, request: Request, _session: None = Depends(require_session)):
     """按 6 位代码查询股票名称（腾讯行情），支持持仓池以外的任意 A 股"""
     import re as _re
     code = code.strip().lower()
@@ -1095,7 +1088,7 @@ async def lookup_stock(code: str, request: Request, pwd: str = Depends(check_pas
 
 
 @app.post("/api/backtest/run")
-async def run_backtest_api(request: Request, pwd: str = Depends(check_password)):
+async def run_backtest_api(request: Request, _session: None = Depends(require_session)):
     """运行回测"""
     data = await request.json()
 
@@ -1148,7 +1141,7 @@ async def run_backtest_api(request: Request, pwd: str = Depends(check_password))
 
 
 @app.get("/api/backtest/sweep")
-async def backtest_sweep_api(request: Request, pwd: str = Depends(check_password),
+async def backtest_sweep_api(request: Request, _session: None = Depends(require_session),
                              scope: str = "pool", refresh: int = 0):
     """均线策略参数扫描（scope=held/pool/market，当日缓存，后台任务+轮询）
 
@@ -1167,22 +1160,22 @@ async def backtest_sweep_api(request: Request, pwd: str = Depends(check_password
 # === 量化信号中心（app/quant 四大能力 Web 化：策略信号/趋势过滤/箱体/筹码） ===
 
 @app.get("/quant", response_class=HTMLResponse)
-async def quant_hub(request: Request, pwd: str = Depends(check_password)):
+async def quant_hub(request: Request, _session: None = Depends(require_session)):
     """量化信号中心入口页"""
     return templates.TemplateResponse(
-        request, "quant.html", {"request": request, "pwd": pwd}
+        request, "quant.html", {"request": request}
     )
 
 
 @app.get("/api/quant/strategies")
-async def quant_strategies(request: Request, pwd: str = Depends(check_password)):
+async def quant_strategies(request: Request, _session: None = Depends(require_session)):
     """可扫描策略列表"""
     from app.services.quant_scan import list_strategies
     return {"strategies": list_strategies()}
 
 
 @app.get("/api/quant/signals")
-async def quant_signals_api(request: Request, pwd: str = Depends(check_password),
+async def quant_signals_api(request: Request, _session: None = Depends(require_session),
                              strategy: str = "breakout", refresh: int = 0,
                              full: int = 0):
     """策略信号扫描（当日缓存，refresh=1 强制重扫，full=1 全市场粗筛池）
@@ -1202,7 +1195,7 @@ async def quant_signals_api(request: Request, pwd: str = Depends(check_password)
 
 
 @app.get("/api/quant/sentiment")
-async def quant_sentiment_api(request: Request, pwd: str = Depends(check_password),
+async def quant_sentiment_api(request: Request, _session: None = Depends(require_session),
                               refresh: int = 0):
     """大盘情绪·智能点金（阳谱/阴谱+机构力道+金手指/银手指+信号日志+近3年回测）
 
@@ -1215,7 +1208,7 @@ async def quant_sentiment_api(request: Request, pwd: str = Depends(check_passwor
 
 
 @app.get("/api/quant/trend")
-async def quant_trend_api(request: Request, pwd: str = Depends(check_password),
+async def quant_trend_api(request: Request, _session: None = Depends(require_session),
                           mode: str = "strong", refresh: int = 0, full: int = 0):
     """趋势过滤（strong/oversold，full=1 全市场粗筛池）"""
     from app.services import quant_jobs
@@ -1228,7 +1221,7 @@ async def quant_trend_api(request: Request, pwd: str = Depends(check_password),
 
 
 @app.get("/api/quant/box")
-async def quant_box_api(request: Request, pwd: str = Depends(check_password),
+async def quant_box_api(request: Request, _session: None = Depends(require_session),
                         refresh: int = 0, full: int = 0):
     """箱体检测（full=1 全市场粗筛池）"""
     from app.services import quant_jobs
@@ -1239,7 +1232,7 @@ async def quant_box_api(request: Request, pwd: str = Depends(check_password),
 
 
 @app.get("/api/quant/chip")
-async def quant_chip_api(request: Request, pwd: str = Depends(check_password),
+async def quant_chip_api(request: Request, _session: None = Depends(require_session),
                          refresh: int = 0, full: int = 0):
     """筹码集中度扫描（full=1 全市场粗筛池）"""
     from app.services import quant_jobs
@@ -1250,7 +1243,7 @@ async def quant_chip_api(request: Request, pwd: str = Depends(check_password),
 
 
 @app.get("/api/quant/chip/detail")
-async def quant_chip_detail_api(request: Request, pwd: str = Depends(check_password),
+async def quant_chip_detail_api(request: Request, _session: None = Depends(require_session),
                                 symbol: str = ""):
     """单股筹码分布明细（画图用）"""
     from app.services import quant_jobs
