@@ -65,13 +65,13 @@ pip install -r requirements.txt
 
 # 1) 启动 Web 工作台
 python scripts/run.py
-# 访问 http://localhost:8090/?pwd=<你的站点口令>
+# 访问 http://localhost:8090/login
 
 # 2) 量化信号扫描 / 回测（另一个终端，仓库根目录执行）
 python -m app.cli        # 交互式菜单：1-8 扫描，9 回测，10 筹码分析
 ```
 
-> 站点口令统一配置在服务器仓库根目录 `.env` 的 `SITE_PASSWORD`（不入库、不写入文档），访问时把 `<你的站点口令>` 替换为该值。
+> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。旧版 pwd 查询参数仍可使用，避免分享含密码的链接。
 
 单独跑回测（两种方式都可以，均在仓库根目录执行）：
 

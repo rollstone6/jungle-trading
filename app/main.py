@@ -179,12 +179,9 @@ async def favicon():
     return Response(content=data, media_type="image/svg+xml")
 
 
-# --- Auth middleware ---
-def check_password(request: Request):
-    pwd = request.query_params.get("pwd", "")
-    if pwd != SITE_PASSWORD:
-        raise HTTPException(status_code=403, detail="访问链接缺少有效 pwd 参数。")
-    return pwd
+from app.login import install_login
+
+check_password = install_login(app, templates, lambda: SITE_PASSWORD)
 
 
 # --- Let's Encrypt 验证路由（无需密码） ---
