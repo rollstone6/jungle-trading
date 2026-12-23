@@ -115,7 +115,7 @@ async def main():
         print(("✓ " if cond else "✗ ") + name + (f"  [{detail}]" if detail and not cond else ""))
 
     # 1) 冷缓存 → 现场扫描，返回含 vol/combined，不抛错
-    data = await m.regime_latest(request=None, pwd="x", refresh=0)
+    data = await m.regime_latest(request=None, refresh=0)
     stocks = data["stocks"]
     check("扫描返回全部标的", len(stocks) > 0, str(len(stocks)))
     check("每只 stock 含 vol 字段", all("vol" in s for s in stocks))
@@ -147,7 +147,7 @@ async def main():
         return await _fake_tencent(code, days)
 
     market_mod.fetch_kline_tencent = counting_tencent
-    data2 = await m.regime_latest(request=None, pwd="x", refresh=0)
+    data2 = await m.regime_latest(request=None, refresh=0)
     check("当日新缓存命中不重扫", calls["n"] == 0 and data2["stocks"] == stocks,
           f"calls={calls['n']}")
 
@@ -157,7 +157,7 @@ async def main():
                      for s in cached["stocks"]]
     m.REGIME_CACHE_FILE.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     calls["n"] = 0
-    data3 = await m.regime_latest(request=None, pwd="x", refresh=0)
+    data3 = await m.regime_latest(request=None, refresh=0)
     check("旧缓存(无vol)自动重扫", calls["n"] > 0 and all("vol" in s for s in data3["stocks"]),
           f"calls={calls['n']}")
 

@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+from session_helper import sign_in
 import httpx
 import pytest
 
@@ -124,14 +125,13 @@ class Home:
         return httpx.Response(200, json={"code": 0, "data": {symbol: {"day" if code == ETF else "qfqday": raw}}})
 
     async def request(self, client):
-        params = {"pwd": self.main.SITE_PASSWORD}
-        response = await client.get("/", params=params)
+        response = await client.get("/")
         assert response.status_code == 200
         parser = ChartLinkParser()
         parser.feed(response.text)
         charts = {}
         for code in parser.codes:
-            cached = await client.get(f"/api/positions/{code}/kline", params=params)
+            cached = await client.get(f"/api/positions/{code}/kline")
             assert cached.status_code == 200
             if bars := cached.json()["kline"]:
                 charts[code] = bars
@@ -141,6 +141,7 @@ class Home:
         async def run():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.main.app),
                                          base_url="http://127.0.0.1", trust_env=False) as client:
+                await sign_in(client, self.main)
                 return [await self.request(client) for _ in range(count)]
         return asyncio.run(run())
 
@@ -428,6 +429,7 @@ def test_parallel_requests_share_fetches_with_four_slot_limit(home):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=home.main.app),
                                      base_url="http://127.0.0.1", trust_env=False) as client:
+            await sign_in(client, home.main)
             await asyncio.gather(*(home.request(client) for _ in range(6)))
 
     asyncio.run(run())
@@ -639,12 +641,13 @@ def test_chart_page_loads_cache_then_refreshes_selected_holding(home):
     home.upstream[STOCK] = bars_ending(LATEST)
 
     async def run():
-        params = {"pwd": home.main.SITE_PASSWORD, "code": STOCK}
+        params = {"code": STOCK}
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=home.main.app),
             base_url="http://127.0.0.1",
             trust_env=False,
         ) as client:
+            await sign_in(client, home.main)
             page = await client.get("/charts", params=params)
             assert page.status_code == 200
             assert f'value="{STOCK}" selected' in page.text
@@ -652,7 +655,7 @@ def test_chart_page_loads_cache_then_refreshes_selected_holding(home):
             assert home.daily_calls == {}
             result = await client.get(
                 f"/api/positions/{STOCK}/kline",
-                params={"pwd": home.main.SITE_PASSWORD, "refresh": "1"},
+                params={"refresh": "1"},
             )
             assert result.status_code == 200
             assert result.json()["latest_date"] == LATEST.isoformat()

@@ -25,7 +25,7 @@ def check(browser, html, data, output, width, theme):
                 route.fulfill(body=html, content_type='text/html; charset=utf-8')
             elif url.path == '/api/research/valuation':
                 params = parse_qs(url.query)
-                assert params.get('pwd') == ['fixture']
+                assert 'pwd' not in params
                 route.fulfill(json=data[params['method'][0]])
             elif url.path.startswith('/static/') and url.path.rsplit('/', 1)[-1] in ASSETS:
                 path = ROOT / url.path.lstrip('/')
@@ -36,7 +36,7 @@ def check(browser, html, data, output, width, theme):
         ctx.route('**/*', route_request)
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(str(e)))
-        page.goto(ORIGIN + '/research/valuation?pwd=fixture', wait_until='domcontentloaded')
+        page.goto(ORIGIN + '/research/valuation', wait_until='domcontentloaded')
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         expect(page.locator('#strategy-tbody tr')).to_have_count(5)
         expect(page.locator('#strategy-tbody [data-selected=true]')).to_contain_text('原溢价规则')

@@ -7,6 +7,7 @@ from contextlib import closing
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+from session_helper import sign_in
 import httpx
 import pytest
 
@@ -31,7 +32,7 @@ class Holdings(HTMLParser):
             url = urlsplit(attrs['href'])
             params = parse_qs(url.query)
             assert url.path == '/charts'
-            self.charts[params['code'][0]] = params['pwd'][0]
+            self.charts[params['code'][0]] = params.get('pwd')
 
 
 @pytest.fixture
@@ -65,7 +66,8 @@ def render(home):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=home.main.app),
                                      base_url='http://127.0.0.1', trust_env=False) as client:
-            r = await client.get('/', params={'pwd': home.main.SITE_PASSWORD})
+            await sign_in(client, home.main)
+            r = await client.get('/')
             assert r.status_code == 200
             return r.text
     return asyncio.run(run())
@@ -100,7 +102,7 @@ def test_ssr_orders_by_numeric_weight_without_prioritizing_risk(holdings):
     assert list(result.rows) == ['600007', '600006', '600002', '600003', '600001', '600004', '600005']
     assert re.search(r'class="alert-band" href="#pos-600001"', html)
     assert set(result.charts) == set(result.rows)
-    assert set(result.charts.values()) == {holdings.main.SITE_PASSWORD}
+    assert set(result.charts.values()) == {None}
     assert len(result.headers) == 7
 
 
@@ -153,8 +155,9 @@ def test_nonholding_chart_uses_requested_symbol_and_same_rule_link(holdings, mon
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holdings.main.app),
                                      base_url='http://127.0.0.1', trust_env=False) as client:
+            await sign_in(client, holdings.main)
             response = await client.get('/charts', params={
-                'pwd': holdings.main.SITE_PASSWORD, 'code': '600099', 'name': '池外样本',
+                'code': '600099', 'name': '池外样本',
                 'strategy': 'breakout', 'date': '2026-01-30'})
             assert response.status_code == 200
             return response.text
@@ -178,7 +181,8 @@ def test_home_serves_versioned_holdings_assets(holdings):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holdings.main.app),
                                      base_url='http://127.0.0.1', trust_env=False) as client:
-            home = await client.get('/', params={'pwd': holdings.main.SITE_PASSWORD})
+            await sign_in(client, holdings.main)
+            home = await client.get('/')
             assert home.status_code == 200
             scripts = re.findall(r'src="(/static/(?:holdings|app)\.js\?v=[^"<]+)"', home.text)
             assert [urlsplit(url).path for url in scripts] == ['/static/holdings.js', '/static/app.js']

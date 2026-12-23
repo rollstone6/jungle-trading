@@ -6,8 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const root = process.env.VALUATION_TEST_OUTPUT;
 const html = root ? fs.readFileSync(path.join(root, 'valuation.html'), 'utf8')
-  : fs.readFileSync(path.join(__dirname, '../templates/research_valuation.html'), 'utf8')
-      .replace('{{ pwd|tojson }}', JSON.stringify('fixture'));
+  : fs.readFileSync(path.join(__dirname, '../templates/research_valuation.html'), 'utf8');
 const payloads = root ? JSON.parse(fs.readFileSync(path.join(root, 'fixture.json'))) : (() => {
   const performance = {total_return_pct: 0, cagr_pct: 0, max_drawdown_pct: 0, sharpe: 0};
   const events = [

@@ -96,7 +96,7 @@
                 </td>
                 <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-actions" class="holdings-actions">
                     <div class="holdings-links">
-                        <a class="position-chart-link" href="/charts?pwd={{ pwd|urlencode }}&amp;code={{ pos.code|urlencode }}" aria-label="查看 {{ pos.name }} 日 K 图{% if pos.kline_asof %}，截至 {{ pos.kline_asof }}{% endif %}">日 K</a>
+                        <a class="position-chart-link" href="/charts?code={{ pos.code|urlencode }}" aria-label="查看 {{ pos.name }} 日 K 图{% if pos.kline_asof %}，截至 {{ pos.kline_asof }}{% endif %}">日 K</a>
                         <button type="button" class="holdings-action" aria-label="{{ pos.name }}详情" aria-controls="holding-detail-{{ pos.code }}" aria-expanded="false" data-holdings-detail-toggle hidden>详情</button>
                     </div>
                 </td>

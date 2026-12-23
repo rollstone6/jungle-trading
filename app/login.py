@@ -82,16 +82,6 @@ def install_login(app, templates, get_password):
             return page(request, "用户名或密码错误，请重试。", 401)
         return await start_session(request, "/")
 
-    class LegacyLink(Exception):
-        pass
-
-    @app.exception_handler(LegacyLink)
-    async def legacy_page(request, exc):
-        from urllib.parse import urlencode
-        query = urlencode([(k, v) for k, v in request.query_params.multi_items() if k != "pwd"])
-        path = request.scope["route"].path
-        return await start_session(request, path + ("?" + query if query else ""))
-
     async def start_session(request, target):
         token = secrets.token_urlsafe(32)
         await run_in_threadpool(session, "create", token)
@@ -118,24 +108,15 @@ def install_login(app, templates, get_password):
     async def unauthorized(request, exc):
         if request.method == "GET" and not request.url.path.startswith("/api/"):
             return RedirectResponse("/login", 303, headers={"Referrer-Policy": "no-referrer"})
-        return JSONResponse({"detail": "请先登录，或提供有效的 pwd 参数。"}, status_code=403,
+        return JSONResponse({"detail": "请先登录。"}, status_code=403,
                             media_type="application/json; charset=utf-8")
 
-    def check_password(request: Request):
+    def require_session(request: Request):
         token = request.cookies.get(COOKIE)
         if token and session("check", token):
             if request.method not in ("GET", "HEAD"):
                 same_site(request)
-            return ""
-        pwd = request.query_params.get("pwd", "")
-        if (request.method == "GET" and "text/html" in request.headers.get("accept", "")
-                and not request.url.path.startswith("/api/")):
-            # 浏览器使用会话，避免将旧链接中的密码继续渲染到页面。
-            if matches(pwd, get_password().encode()):
-                raise LegacyLink()
-            raise LoginRequired()
-        if matches(pwd, get_password().encode()):
-            return pwd
+            return
         raise LoginRequired()
 
-    return check_password
+    return require_session
