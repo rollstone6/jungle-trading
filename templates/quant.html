@@ -529,9 +529,15 @@
         <div class="panel" id="panel-sentiment" role="tabpanel" aria-label="大盘点金">
             <div class="scan-bar">
                 <div class="sb-left"><span style="font-size:13px;color:var(--text-soft);font-weight:600">上证指数 · 智能点金</span></div>
-                <div class="sb-right"><button class="scan-btn" id="sent-refresh" type="button">重新计算</button></div>
+                <div class="sb-right"><label for="sent-rule">金银手指</label>
+                <select id="sent-rule" style="font:inherit;color:inherit;background:var(--panel);padding:6px;border-radius:6px;border:1px solid var(--line)">
+                    <option value="original">原规则</option>
+                    <option value="experimental">趋势确认（实验）</option>
+                </select>
+                <button class="scan-btn" id="sent-refresh" type="button">重新计算</button></div>
                 <span class="scan-meta" id="sent-meta" aria-live="polite">加载中...</span>
             </div>
+            <div class="sent-breadth-warn" id="sent-preview" role="status" hidden></div>
             <div class="sent-err" id="sent-err" hidden role="alert"><span id="sent-err-text"></span><button class="scan-btn" id="sent-retry" type="button">重试</button></div>
             <div class="sent-breadth-warn" id="sent-breadth-warn" hidden role="status" aria-live="polite"></div>
             <div class="sent-kpi" id="sent-kpi"></div>
@@ -556,7 +562,7 @@
                     <div class="sent-card">
                         <h3>近三年大数据回测 <span class="sub" id="sent-bt-sub"></span></h3>
                         <div class="sent-bt" id="sent-bt"><div class="loading">加载中...</div></div>
-                        <div class="sent-note">口径：信号描述与下表统计均为每次金/银手指信号后 20 个交易日的指数真实涨跌，历史统计非预测，不构成投资建议。回测按确认口径分段：双重确认段（力道覆盖前/源不可达时=趋势翻转+阳谱穿50）与三重确认段（力道覆盖期=趋势翻转+力道同向+阳谱同侧），两段混算会互相稀释故分行呈现，分段 n&lt;10 仅供方向参考。机构力道为东财加工口径，存在拆单失真。</div>
+                        <div class="sent-note">按信号收盘至第 20 个交易日收盘的涨跌统计，平盘不算命中。原规则在 MA20 翻转时判断阳谱，力道覆盖前或整段不可用时金 ≥50、银 ≤50，覆盖期缺报时暂停确认，有力道时金 ≥45 且力道为正、银 ≤55 且力道为负。趋势确认是独立实验。样本可能重叠，区间仅供参考，历史表现不代表未来。</div>
                     </div>
                 </div>
             </div>
@@ -688,7 +694,7 @@
             try { localStorage.setItem(QUANT_VIEW_KEY, JSON.stringify({
                 tab: tab ? tab.dataset.tab : 'signals',
                 scan: scan ? scan.dataset.scan : 'signals',
-                strategy: signalStrategy,
+                strategy: document.getElementById('signal-strategy').value || quantView.strategy || signalStrategy,
             })); } catch (e) {}
         }
         document.getElementById('tab-row').addEventListener('click', (e) => {
@@ -702,9 +708,8 @@
             btn.classList.add('active');
             btn.setAttribute('aria-selected', 'true');
             document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
-            if (btn.dataset.tab === 'lab') initLabIfNeeded();
-            if (btn.dataset.tab === 'sentiment') initSentIfNeeded();
-            saveQuantView();
+            if (!restoringView) loadActivePanel();
+            if (!restoringView) saveQuantView();
             requestAnimationFrame(updateScrollHints);
         });
 
@@ -717,17 +722,18 @@
                 b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
             });
             document.querySelectorAll('.scan-section').forEach(s => { s.hidden = s.dataset.scanSec !== btn.dataset.scan; });
-            saveQuantView();
+            if (!restoringView) loadActivePanel();
+            if (!restoringView) saveQuantView();
             requestAnimationFrame(updateScrollHints);
         });
-        (function restoreQuantView() {
+        function restoreQuantView() {
             const tab = [...document.querySelectorAll('#tab-row .tab-btn')]
                 .find(b => b.dataset.tab === quantView.tab);
             if (tab && !tab.classList.contains('active')) tab.click();
             const scan = [...document.querySelectorAll('#scan-subtabs .sub-tab-btn')]
                 .find(b => b.dataset.scan === quantView.scan);
             if (scan && !scan.classList.contains('on')) scan.click();
-        })();
+        }
 
         async function fetchJSON(url) {
             const resp = await fetch(url);
@@ -777,29 +783,65 @@
             const t0 = Date.now();
             let pollUrl = url;
             btn.disabled = true;
-            meta.textContent = '扫描中（' + est + '）...';
+            const sentiment = section === 'sentiment';
+            let delay = sentiment ? 300 : 3000;
+            let previewShown = false;
+            if (sentiment) {
+                document.getElementById('sent-err').hidden = true;
+                showSentProgress('正在更新…');
+            } else {
+                meta.textContent = '扫描中（' + est + '）...';
+            }
+            const fail = message => {
+                btn.disabled = false;
+                if (sentiment) {
+                    showSentProgress('更新失败');
+                    document.getElementById('sent-err-text').textContent = message;
+                    document.getElementById('sent-err').hidden = false;
+                } else {
+                    meta.textContent = message;
+                }
+            };
             const step = async () => {
                 if (my !== st.token) return;   // 已被更新的请求接管
                 let d;
                 try { d = await fetchJSON(pollUrl); }
                 catch (e) {
-                    if (my === st.token) { meta.textContent = '加载失败：' + e.message; btn.disabled = false; }
+                    if (my === st.token) fail('加载失败：' + e.message);
                     return;
                 }
                 if (my !== st.token) return;
-                pollUrl = url.replace('refresh=1', 'refresh=0');  // 提交后转只读轮询
+                pollUrl = sentiment ? '/api/quant/sentiment?refresh=0&poll=1'
+                                    : url.replace('refresh=1', 'refresh=0');
                 if (d.status === 'scanning') {
                     const secs = Math.round((Date.now() - t0) / 1000);
-                    meta.textContent = `后台扫描中…已等待 ${secs}s（${est}）` + (d.queued ? ' · 排队中' : '');
-                    st.timer = setTimeout(step, 3000);
+                    if (sentiment) {
+                        // 缓存预览只绘制一次，失败时仍保留日期和过期提示。
+                        if (!previewShown && d.preview) {
+                            previewShown = true;
+                            try { renderFn(d.preview); }
+                            catch (e) { console.warn('缓存预览无法显示', e); }
+                        }
+                        showSentProgress((d.queued ? '排队中' : '正在更新') + (secs ? ' · 已等待 ' + secs + ' 秒' : '…'));
+                    } else {
+                        meta.textContent = `后台扫描中…已等待 ${secs}s（${est}）` + (d.queued ? ' · 排队中' : '');
+                    }
+                    st.timer = setTimeout(step, delay);
+                    if (sentiment) delay = Math.min(3000, delay * 2);
                     return;
                 }
                 if (d.status === 'error') {
-                    meta.textContent = '扫描失败：' + (d.error || '未知错误') + ' —— 点「重新扫描」重试';
-                    btn.disabled = false;
+                    fail('扫描失败：' + (d.error || '未知错误') + (sentiment ? '' : ' —— 点「重新扫描」重试'));
                     return;
                 }
-                try { renderFn(d); } finally { btn.disabled = false; }
+                try {
+                    if (sentiment && d.status !== 'ready') throw new Error('未收到完整数据');
+                    renderFn(d);
+                    if (sentiment) document.getElementById('sent-preview').hidden = true;
+                } catch (e) {
+                    if (!sentiment) throw e;
+                    fail('加载失败：' + e.message);
+                } finally { btn.disabled = false; }
             };
             await step();
         }
@@ -1092,7 +1134,7 @@
             }
         }
         if (window.JTTheme) JTTheme.onTheme(() => {
-            if (typeof sentData !== 'undefined' && sentData && sentChart && document.getElementById('panel-sentiment') && document.getElementById('panel-sentiment').classList.contains('active')) renderSentChart(sentData);
+            if (typeof sentData !== 'undefined' && sentData) scheduleSentChart();
             if (labChartsReady) { labKChart.applyOptions({ layout: { background: { color: JTTheme.colors().panel }, textColor: JTTheme.colors().textSoft }, grid: { vertLines: { color: JTTheme.colors().grid }, horzLines: { color: JTTheme.colors().grid } }, rightPriceScale: { borderColor: JTTheme.colors().line }, timeScale: { borderColor: JTTheme.colors().line } });
                 labEqChart.applyOptions({ layout: { background: { color: JTTheme.colors().panel }, textColor: JTTheme.colors().textSoft }, grid: { vertLines: { color: JTTheme.colors().grid }, horzLines: { color: JTTheme.colors().grid } }, rightPriceScale: { borderColor: JTTheme.colors().line }, timeScale: { borderColor: JTTheme.colors().line } });
                 labKSeries.applyOptions({ upColor: JTTheme.colors().red, downColor: JTTheme.colors().green, borderUpColor: JTTheme.colors().red, borderDownColor: JTTheme.colors().green, wickUpColor: JTTheme.colors().red, wickDownColor: JTTheme.colors().green });
@@ -1127,29 +1169,67 @@
         const _sentCs = () => getComputedStyle(document.documentElement);
         const SENT_RED = () => _sentCs().getPropertyValue('--red').trim() || '#d92d20';
         const SENT_GREEN = () => _sentCs().getPropertyValue('--green').trim() || '#0a7d57';
+        let sentChartPending = false, sentChartDirty = false;
+        function scheduleSentChart() {
+            sentChartDirty = true;
+            if (sentChartPending || !document.getElementById('panel-sentiment').classList.contains('active')) return;
+            sentChartPending = true;
+            requestAnimationFrame(() => {
+                sentChartPending = false;
+                if (!sentData || !document.getElementById('panel-sentiment').classList.contains('active')) return;
+                // 预览和新结果同帧到达时只画最新一份，隐藏面板不初始化图表。
+                renderSentChart(sentData);
+                sentChartDirty = false;
+            });
+        }
+        function showSentProgress(message) {
+            const preview = document.getElementById('sent-preview');
+            preview.hidden = !sentData;
+            if (sentData) {
+                preview.textContent = `缓存预览 · 数据截至 ${sentData.asOf || '未知'} · ${message}`;
+            } else {
+                document.getElementById('sent-meta').textContent = message;
+                for (const id of ['sent-log', 'sent-bt']) {
+                    document.getElementById(id).textContent = message;
+                }
+            }
+        }
         function initSentIfNeeded() {
-            if (sentInited) { if (sentChart) sentChart.resize(); return; }
+            if (sentInited) {
+                if (sentChart) sentChart.resize();
+                if (sentChartDirty) scheduleSentChart();
+                const close = sentData?.intraday ? Date.parse(sentData.asOf + 'T15:00:00+08:00') : Infinity;
+                if (sentData?.expired || Date.now() >= close ||
+                    (sentData?.generatedAt && Date.now() - Date.parse(sentData.generatedAt) >= 300000)) {
+                    return loadSentiment(false);
+                }
+                return;
+            }
             sentInited = true;
-            loadSentiment(false);
+            return loadSentiment(false);
         }
         async function loadSentiment(refresh) {
             const meta = document.getElementById('sent-meta');
             const btn = document.getElementById('sent-refresh');
+            if (btn.disabled) return;
             const url = `/api/quant/sentiment` + (refresh ? '?refresh=1' : '');
             return pollScan('sentiment', url, renderSentiment, meta, btn, '首次约10-30秒');
         }
-        function renderSentiment(d) {
+        let sentSnapshot = null;
+        function renderSentiment(payload) {
+            sentSnapshot = payload;
+            const useTrend = document.getElementById('sent-rule').value === 'experimental';
+            const d = sentimentView(payload, useTrend);
             sentData = d;
-            document.getElementById('sent-err').hidden = true;
             // 广度降级横幅：unavailable=退回指数自身口径（显著标注）；stale=沿用旧缓存+截至日
             // provisional=盘中暂定值披露（诚实性红线 t_73d0235d：盘中值不得冒充收盘定稿）
             const bw = document.getElementById('sent-breadth-warn');
             const bd = d.breadth || {};
             const provTxt = (d.yangSource === 'hs300_breadth' && bd.provisionalDate)
-                ? `⚠ ${bd.provisionalDate} 广度为盘中暂定值（非收盘定稿），收盘后自动重算定稿` : '';
+                ? `⚠ ${bd.provisionalDate} 广度为盘中暂定值（非收盘定稿），收盘后刷新确认` : '';
             if (d.yangSource === 'index_self') {
                 bw.hidden = false;
-                bw.textContent = '⚠ 广度源不可用，当前阳谱为指数自身口径（历史命中率≈随机）——面板与信号统计可信度低，建议检查 data/sentiment_breadth.json 后点「重新计算」。';
+                bw.textContent = '⚠ 广度源不可用，阳谱改用指数上涨日占比。原规则统计与广度口径不可直接比较。';
             } else if (bd.status === 'stale') {
                 bw.hidden = false;
                 bw.textContent = `⚠ 广度增量更新失败，沿用旧缓存：广度数据截至 ${bd.asOf || '未知'}（指数已更新至 ${d.asOf}）。` + (provTxt ? ` 注意：${provTxt}。` : '');
@@ -1166,13 +1246,16 @@
                 : `阳谱口径 <b style="color:var(--amber)">指数自身（降级）</b>`;
             meta.innerHTML = metaHTML([
                 `数据截至 <b>${d.asOf}</b>`, d.index, `窗口 <b>${d.series.length}</b> 个交易日`,
-                yangTag,
+                yangTag, useTrend ? '趋势确认（实验）' : '原规则',
+                d.intraday ? '盘中行情，收盘后刷新确认信号' : '',
+                d.forcePending && !useTrend ? '当日资金流待补齐，原规则暂停确认' : '',
+                d.expired ? '本次计算跨过有效期，请刷新确认最新数据' : '',
             ]);
             const L = d.latest;
             const noForce = d.forceSource === 'none';
             const forceTxt = L.force == null ? (noForce ? '源不可达' : '—') : (L.force > 0 ? '+' : '') + L.force.toFixed(2) + '%';
             document.getElementById('sent-kpi').innerHTML = `
-                <div class="k"><div class="l">收盘（${L.date.slice(5)}）</div><div class="v">${L.close}</div></div>
+                <div class="k"><div class="l">${d.intraday ? '最新' : '收盘'}（${L.date.slice(5)}）</div><div class="v">${L.close}</div></div>
                 <div class="k"><div class="l">趋势线（MA20）</div><div class="v" style="color:${L.trendRed ? SENT_RED() : SENT_GREEN()}">${L.trendRed ? '红 · 多头' : '绿 · 空头'}</div></div>
                 <div class="k"><div class="l">阳谱 / 阴谱</div><div class="v"><span style="color:${SENT_RED()}">${L.yang.toFixed(1)}%</span> / <span style="color:${SENT_GREEN()}">${L.yin.toFixed(1)}%</span></div></div>
                 <div class="k"><div class="l">机构力道（3日EMA）</div><div class="v" style="color:${L.force == null ? 'var(--muted-2)' : (L.force > 0 ? SENT_RED() : SENT_GREEN())};${noForce ? 'font-size:13px' : ''}">${forceTxt}</div></div>`;
@@ -1181,14 +1264,14 @@
             document.getElementById('sent-legend').innerHTML = noForce ? `
                 <span><span class="dot" style="background:${SENT_RED()}"></span>阳谱 ${L.yang.toFixed(1)}%</span>
                 <span><span class="dot" style="background:${SENT_GREEN()}"></span>阴谱 ${L.yin.toFixed(1)}%</span>
-                <span style="color:var(--amber)">▲金手指 / ▼银手指（趋势+阳谱双确认）</span>
+                <span style="color:var(--amber)">▲金手指 / ▼银手指（${useTrend ? "趋势确认" : "趋势+阳谱双确认"}）</span>
                 <span style="color:var(--muted-2)">机构力道源暂不可达</span>` : `
                 <span><span class="dot" style="background:${SENT_RED()}"></span>阳谱 ${L.yang.toFixed(1)}%</span>
                 <span><span class="dot" style="background:${SENT_GREEN()}"></span>阴谱 ${L.yin.toFixed(1)}%</span>
                 <span>${ring(SENT_RED())}机构吸筹力道</span>
                 <span>${ring(SENT_GREEN())}机构抛压力道</span>
                 <span style="color:var(--amber)">▲金手指 / ▼银手指</span>`;
-            renderSentChart(d);
+            scheduleSentChart();
             // 智能点金表（近14日，最新两列高亮圈注）
             const tb = d.table;
             let html = '<tr><th>日期</th>' + tb.map(r => `<th>${r.date.slice(5).replace('-', '')}</th>`).join('') + '</tr>';
@@ -1200,7 +1283,9 @@
             // 默认滚到最右：最新两列（高亮）首屏可见
             const tw = document.querySelector('.sent-table-wrap');
             if (tw) tw.scrollLeft = tw.scrollWidth;
-            document.getElementById('sent-note').textContent = d.note || '';
+            document.getElementById('sent-note').textContent = useTrend
+                ? '实验规则只看指数收盘。金手指要求上穿 MA20、仍低于 MA120 且高于 5 日前，银手指反向。每次符合条件的穿越各记一次，阳谱和机构力道只作背景。'
+                : d.note || '';
             // 信号日志
             document.getElementById('sent-log-sub').textContent = `共 ${d.signals.length} 条`;
             document.getElementById('sent-log').innerHTML = d.signals.length ? d.signals.map(s => `
@@ -1209,51 +1294,63 @@
                         <span class="tag">【${esc(s.tag)}】</span>${s.finger ? `<span class="finger ${/gold|金/.test(s.finger) ? 'finger-gold' : 'finger-silver'}">${esc(s.finger)}</span>` : ''}
                         <span class="date">${s.date}</span></div>
                     <div>${esc(s.text)}</div>
-                </div>`).join('') : '<div class="empty-state"><div class="t">窗口内暂无信号</div><div class="s">金手指/银手指与机构力道标记触发后在此记录</div></div>';
+                </div>`).join('') : `<div class="empty-state"><div class="t">窗口内暂无信号</div><div class="s">${useTrend ? '满足趋势确认条件后在此记录' : '金手指、银手指与反弹信号触发后在此记录'}</div></div>`;
             // 近三年回测
             const bt = d.backtest;
             document.getElementById('sent-bt-sub').textContent = `${d.index} · ${bt.sample_start} ~ ${bt.sample_end}`;
             document.getElementById('sent-bt').innerHTML = segBtHTML(d);
         }
+        function sentimentView(snapshot, useTrend) {
+            if (!useTrend) return snapshot;
+            const exp = snapshot.experimental;
+            return {...snapshot, signals: exp.signals,
+                series: snapshot.series.map((row, i) => ({...row, finger: exp.markers[i]}))};
+        }
+        document.getElementById('sent-rule').addEventListener('change', () => {
+            if (sentSnapshot) renderSentiment(sentSnapshot);
+        });
+
         // 分段回测表：全量/双重确认段/三重确认段各报一行，n<10 带 ⚠样本不足
         function segBtHTML(d) {
             const bt = d.backtest, g = bt.gold, s = bt.silver;
             const rb = d.randomBaseline || {};
             const esc2 = (x) => (x == null ? '—' : x);
+            const exp = d.experimental;
+            const baseline = b => `<tr><td class="rowlab">全部交易日基线</td><td>${b.days}</td>
+                <td>上涨 ${b.up_prob ?? '—'}% / 下跌 ${b.down_prob ?? '—'}%</td><td colspan="2">同窗口可评估交易日</td></tr>`;
             function row(label, r, isGold) {
                 const cls = isGold ? 'up' : 'down';
                 if (!r || !r.count) {
-                    return `<tr><td class="rowlab">${label}</td><td class="warncell" colspan="4">窗口内 0 次信号 — 无统计</td></tr>`;
+                    return `<tr><td class="rowlab">${label}</td><td class="warncell" colspan="4">暂无满 20 个交易日的样本</td></tr>`;
                 }
                 const warn = r.count < 10 ? ' <span style="color:var(--amber)">⚠样本不足</span>' : '';
                 return `<tr><td class="rowlab">${label}</td>` +
-                    `<td><b class="${cls}">${r.count}</b>${warn}</td>` +
+                    `<td><b class="${cls}">${r.hits}/${r.count}</b>${warn}</td>` +
                     `<td><b class="${cls}">${r.hit_prob}%</b><br><small style="color:var(--muted)">95%CI ${r.ci}</small></td>` +
                     `<td>${r.avg > 0 ? '+' : ''}${r.avg}%</td>` +
                     `<td>${isGold ? esc2(r.max_up) + '% / ' + esc2(r.min_up) + '%' : esc2(r.max_down) + '% / ' + esc2(r.min_down) + '%'}</td></tr>`;
             }
             const grp = (t) => `<tr class="grp"><td colspan="5">${t}</td></tr>`;
             let html = `<div class="table-scroll" style="overflow-x:auto"><table class="sent-seg" aria-label="金手指银手指分段回测表">` +
-                `<thead><tr><th>口径</th><th>信号次数</th><th>方向命中率<br><small>金=后20日上涨 / 银=后20日下跌</small></th><th>20日均幅</th><th>最好/最差</th></tr></thead><tbody>` +
-                grp(`近${bt.years}年窗口（广度阳谱口径 · 数据截至 ${d.asOf}）`) +
-                row('金手指 · 全量', g, true) +
+                `<thead><tr><th>口径</th><th>命中/样本</th><th>方向命中率<br><small>金=后20日上涨 / 银=后20日下跌</small></th><th>20日均幅</th><th>最好/最差</th></tr></thead><tbody>` +
+                grp(`近${bt.years}年窗口（截至 ${bt.sample_end}）`) +
+                row('金手指 · 原规则', g, true) +
                 row('└ 双重确认段', g.segments && g.segments.double, true) +
                 row('└ 三重确认段', g.segments && g.segments.triple, true) +
-                row('银手指 · 全量（仅风险提示）', s, false) +
+                row('银手指 · 原规则', s, false) +
                 row('└ 双重确认段', s.segments && s.segments.double, false) +
-                row('└ 三重确认段', s.segments && s.segments.triple, false);
+                row('└ 三重确认段', s.segments && s.segments.triple, false) +
+                row('金手指 · 趋势确认', exp.gold, true) +
+                row('银手指 · 趋势确认', exp.silver, false) + baseline(rb);
             if (bt.long && bt.long.silver) {
                 const lg = bt.long.gold, ls = bt.long.silver, lb = bt.long.baseline || {};
-                html += grp(`近${bt.long.years || 5}年长窗口（银手指降级主证据 + 随机基线对照）`) +
-                    row('金手指 · 全量', lg, true) +
-                    row('银手指 · 全量', ls, false) +
-                    `<tr><td class="rowlab">随机日基线</td><td>${lb.days ?? '—'}</td>` +
-                    `<td>上涨 ${lb.up_prob ?? '—'}% / 下跌 ${lb.down_prob ?? '—'}%</td><td colspan="2" style="color:var(--muted)">同窗口全部可评估交易日</td></tr>`;
+                html += grp(`近${bt.long.years || 5}年长窗口（两种规则对照）`) +
+                    row('金手指 · 原规则', lg, true) +
+                    row('银手指 · 原规则', ls, false) +
+                    row('金手指 · 趋势确认', exp.long.gold, true) +
+                    row('银手指 · 趋势确认', exp.long.silver, false) + baseline(lb);
             }
             html += '</tbody></table></div>';
-            if (s.count && rb.down_prob != null && Math.abs(s.hit_prob - rb.down_prob) <= 10) {
-                html += `<div class="sent-note">注：银手指方向命中率与随机日基线差距在10个百分点内，统计上无预测力，面板保留仅作风险提醒。</div>`;
-            }
             return html;
         }
         function renderSentChart(d) {
@@ -1343,7 +1440,7 @@
             if (!sentChart || !document.getElementById('panel-sentiment').classList.contains('active')) return;
             sentChart.resize();
             const n = document.getElementById('sent-chart').clientWidth < 560;
-            if (sentData && sentNarrow !== null && n !== sentNarrow) renderSentChart(sentData);
+            if (sentData && sentNarrow !== null && n !== sentNarrow) scheduleSentChart();
             sentNarrow = n;
         });
 
@@ -1636,10 +1733,22 @@
         });
 
         // ---------- 启动 ----------
-        initSignals();
-        loadTrend(false);
-        loadBox(false);
-        loadChip(false);
+        // tab.click() 会同步调用扫描逻辑，须等所有面板的状态变量初始化完成。
+        const loadedScans = new Set();
+        function loadActivePanel() {
+            const tab = document.querySelector('#tab-row .tab-btn.active').dataset.tab;
+            if (tab === 'lab') return initLabIfNeeded();
+            if (tab === 'sentiment') return initSentIfNeeded();
+            const key = tab === 'chip' ? tab : document.querySelector('#scan-subtabs .sub-tab-btn.on').dataset.scan;
+            if (loadedScans.has(key)) return;
+            loadedScans.add(key);
+            // 隐藏面板不争抢后台扫描的两个并发名额。
+            return {signal: initSignals, trend: loadTrend, box: loadBox, chip: loadChip}[key](false);
+        }
+        let restoringView = true;
+        restoreQuantView();
+        restoringView = false;
+        loadActivePanel();
     </script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>

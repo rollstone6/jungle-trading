@@ -22,6 +22,7 @@ refresh=1（否则任务完成后的下一次 force 轮询会误触发重扫）�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime
@@ -75,6 +76,32 @@ def status_of(key: str) -> dict | None:
     if not job:
         return None
     return {"key": key, **{k: v for k, v in job.items() if k != "startedAt"}}
+
+
+async def run_snapshot(key, compute, fresh, *, force=False, poll=False):
+    """刷新过程中仅首包附上有日期的旧快照，轮询必须等待新结果。"""
+    previous = _RESULTS.get(key)
+    if not previous and not poll:
+        path = qs.DATA_DIR / f"quant_scan_{key}.json"
+        try:
+            cached = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("series") and cached.get("experimental"):
+                previous = _RESULTS.setdefault(key, (_today(), cached))
+        except (OSError, ValueError):
+            pass
+    job = _JOBS.get(key, {})
+    if not force and job.get("status") == "error" and time.time() - job["ts"] < ERROR_COOLDOWN:
+        return {"status": "error", "key": key, "error": job["error"]}
+    if previous and not force and job.get("status") != "running":
+        if fresh(previous[1]):
+            return {"status": "ready", **previous[1]}
+        if poll and job.get("status") == "done":
+            # 回补超过缓存时限也要结束本轮轮询，下次主动进入再更新。
+            return {"status": "ready", **previous[1], "expired": True}
+    result = await run(key, compute, force=True)
+    if previous and not poll and result["status"] == "scanning":
+        result["preview"] = previous[1]
+    return result
 
 
 async def run(key: str, compute, *, force: bool = False) -> dict:
