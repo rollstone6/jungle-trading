@@ -801,6 +801,31 @@ function kNineTurn(points) {
   return { low, high };
 }
 
+// 仅用于绘图。按完整行情筛选，不能把视窗右端当成最新交易日。
+function kNineDisplay(points, now = new Date()) {
+  const raw = kNineTurn(points);
+  function visible(counts) {
+    const result = new Array(counts.length).fill(0);
+    counts.forEach((count, i) => {
+      if (count !== 9 && !(i === counts.length - 1 && count >= 6)) return;
+      for (let j = i - count + 1; j <= i; j++) result[j] = counts[j];
+    });
+    return result;
+  }
+  // 以收到这批日线的时间为准，收盘后须刷新行情才能确认盘中标记。
+  const shanghai = new Date(now.getTime() + 8 * 3600000);
+  const today = shanghai.toISOString().slice(0, 10).replaceAll("-", "");
+  const lastDay = String(points.at(-1)?.date ?? "").replaceAll("-", "");
+  const pending = shanghai.getUTCHours() < 15 &&
+    (lastDay === today || lastDay === today.slice(4));
+  return { low: visible(raw.low), high: visible(raw.high), pending };
+}
+
+function kNineLabel(count, last, pending, step) {
+  if (!count || (count < 9 && step < 9)) return "";
+  return last && pending ? count + "暂" : String(count);
+}
+
 // 多空信号：MA5 上穿 MA20 → 多；下穿 → 空
 function kCrossSignals(points) {
   const m5 = kSMA(points, 5), m20 = kSMA(points, 20);
@@ -917,7 +942,7 @@ function openKlineSettings() {
           </div>
           <div class="k-sheet-note" data-k-form-note hidden>按 MA5×MA20 策略状态染色：红=多头持有、绿=空头观望；B买/S卖/T做T。与回测页均线策略同口径。</div>
           <div class="k-sheet-group">提示信号</div>
-          <div class="k-sheet-toggle-row"><span>神奇九转 <i class="k-info" title="与4根前收盘比较：同方向计到9，相等或换向重新计数">i</i></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转"></button></div>
+          <div class="k-sheet-toggle-row"><span>神奇九转 <i class="k-info" title="与4根前收盘比较，连续同向达6才显示，未满9中断则隐藏，满9保留。暂表示盘中未确认，收盘后刷新确认。">i</i></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转"></button></div>
           <div class="k-sheet-toggle-row"><span>多空信号 <i class="k-info" title="MA5 上穿 MA20 提示「多」，下穿提示「空」">i</i></span><button type="button" class="k-switch" data-k-toggle="bs" role="switch" aria-label="多空信号"></button></div>
           <div class="k-sheet-toggle-row"><span>筹码分布 <i class="k-info" title="按成交量分布估算的持仓成本峰，铺在K线背后">i</i></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布"></button></div>
           <div class="k-sheet-foot">设置自动保存，对所有持仓K线生效</div>
@@ -995,6 +1020,7 @@ function ensureKlineState(el) {
   const visible = Math.min(points.length, 60);
   el._klineState = {
     points,
+    nine: kNineDisplay(points),
     visible,
     start: Math.max(0, points.length - visible),
     selected: points.length ? points.length - 1 : null,
@@ -1156,7 +1182,7 @@ function renderKlineChart(el) {
 
   // 提示信号层：神奇九转（1-8 小数字，9 高亮）+ 多空 B/S
   let signalLayer = "";
-  const nine = K_SETTINGS.nine ? kNineTurn(points) : null;
+  const nine = K_SETTINGS.nine ? state.nine : null;
   if (nine) {
     const otherMarks = new Map((strat?.marks ?? crossMarks).map((mark) => [
       mark.i, mark.type === "T" ? mark.side : mark.type === "B" ? "low" : "high",
@@ -1165,12 +1191,13 @@ function renderKlineChart(el) {
       const gi = state.start + i;
       const side = nine.low[gi] ? "low" : "high";
       const count = nine[side][gi];
-      if (!count || (count < 9 && step < 9)) return;
+      const label = kNineLabel(count, gi === points.length - 1, nine.pending, step);
+      if (!label) return;
 
       const x = pad.left + step * i + step / 2;
       const distance = otherMarks.get(gi) === side ? 29 : 11;
       const y = priceY(item[side], minY, maxY, pad.top, plotH) + (side === "low" ? distance : -distance);
-      signalLayer += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" class="k-nine k-nine-${side}${count === 9 ? " nine-big" : ""}">${count}</text>`;
+      signalLayer += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" class="k-nine k-nine-${side}${count === 9 && label === "9" ? " nine-big" : ""}">${label}</text>`;
     });
   }
   if (crossMarks.length) {
