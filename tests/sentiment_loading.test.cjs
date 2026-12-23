@@ -1,0 +1,184 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const html = fs.readFileSync('templates/quant.html', 'utf8');
+const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  .find(match => match[1].includes('function pollScan'))[1];
+new vm.Script(source); // Check the full page script even though the scheduler is tested in isolation.
+function section(start, end) {
+  const i = source.indexOf(start), j = source.indexOf(end, i);
+  assert.ok(i >= 0 && j > i, start);
+  return source.slice(i, j);
+}
+function fixture() {
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {hidden: true, disabled: false,
+      classList: {contains: cls => cls === 'active' && ctx.active}});
+    return nodes.get(id);
+  };
+  const requests = [], timers = [], frames = [], rendered = [], charts = [];
+  const ctx = {
+    document: {getElementById: node}, active: true, console,
+    setTimeout(fn, ms) { timers.push({fn, ms}); return fn; },
+    clearTimeout(fn) { const i = timers.findIndex(t => t.fn === fn); if (i >= 0) timers.splice(i, 1); },
+    requestAnimationFrame(fn) { frames.push(fn); },
+    fetchJSON(url) { return new Promise((resolve, reject) => requests.push({url, resolve, reject})); },
+    renderSentChart(d) { charts.push(d.asOf); },
+    record(d) { rendered.push(d.asOf); node('sent-meta').textContent = d.asOf; },
+  };
+  vm.runInNewContext(section('const scanState =', '// ---------- 全市场开关') +
+    section('let sentInited =', 'function renderSentiment(') +
+    'function renderSentiment(d) { sentData = d; record(d); scheduleSentChart(); }', ctx);
+  return {ctx, node, requests, timers, frames, rendered, charts};
+}
+const cached = {asOf: '2026-10-12'};
+const ready = {status: 'ready', asOf: '2026-10-13'};
+const scanning = {status: 'scanning', preview: cached};
+
+test('首次激活才请求，重入复用，预览保留日期并按 300ms 起步轮询', async () => {
+  const {ctx, requests, timers, frames, rendered, charts, node} = fixture();
+  assert.ok(source.indexOf('restoreQuantView();') > source.indexOf('let sentInited ='));
+  assert.equal(requests.length, 0);
+  const init = ctx.initSentIfNeeded();
+  ctx.initSentIfNeeded();
+  ctx.loadSentiment(true);
+  assert.equal(requests.length, 1);
+  requests[0].resolve(scanning);
+  await init;
+  assert.deepEqual(rendered, [cached.asOf]);
+  assert.equal(node('sent-refresh').disabled, true);
+  assert.equal(node('sent-preview').hidden, false);
+  assert.match(node('sent-preview').textContent, /缓存预览.*2026-10-12.*正在更新/);
+  frames.shift()();
+  assert.deepEqual(charts, [cached.asOf]);
+  for (const delay of [300, 600, 1200, 2400, 3000, 3000]) {
+    const timer = timers.shift();
+    assert.equal(timer.ms, delay);
+    const response = timer.fn();
+    assert.equal(requests.at(-1).url, '/api/quant/sentiment?refresh=0&poll=1');
+    requests.at(-1).resolve(requests.length === 7 ? ready : scanning);
+    await response;
+  }
+  assert.deepEqual(rendered, [cached.asOf, ready.asOf]);
+  assert.equal(node('sent-refresh').disabled, false);
+  assert.equal(node('sent-preview').hidden, true);
+  assert.equal(timers.length, 0);
+  frames.shift()();
+  assert.deepEqual(charts, rendered);
+});
+
+test('主动刷新只提交一次，失败保留缓存警告，重试成功后清除，合并同帧绘制', async () => {
+  const {ctx, requests, timers, node, frames, charts} = fixture();
+  const first = ctx.initSentIfNeeded();
+  requests[0].resolve({...cached, status:'ready'});
+  await first;
+  const refresh = ctx.loadSentiment(true);
+  assert.equal(requests[1].url, '/api/quant/sentiment?refresh=1');
+  requests[1].resolve({status:'scanning'});
+  await refresh;
+  const step = timers.shift().fn();
+  assert.equal(requests[2].url, '/api/quant/sentiment?refresh=0&poll=1');
+  requests[2].resolve({status:'error', error:'数据源超时'});
+  await step;
+  assert.match(node('sent-preview').textContent, /缓存预览.*2026-10-12.*失败/);
+  assert.equal(node('sent-err').hidden, false);
+  assert.match(node('sent-err-text').textContent, /超时/);
+  assert.equal(node('sent-refresh').disabled, false);
+  const retry = ctx.loadSentiment(true);
+  requests[3].resolve(ready);
+  await retry;
+  assert.equal(node('sent-preview').hidden, true);
+  assert.equal(node('sent-err').hidden, true);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(charts, [ready.asOf]);
+});
+
+test('隐藏时不初始化图表，返回后绘制最新数据，旧请求不能覆盖', async () => {
+  const {ctx, requests, node, frames, charts, rendered} = fixture();
+  const old = ctx.initSentIfNeeded();
+  const next = ctx.pollScan('sentiment', '/api/quant/sentiment', ctx.renderSentiment,
+    node('sent-meta'), node('sent-refresh'));
+  ctx.active = false;
+  requests[1].resolve(ready);
+  await next;
+  requests[0].resolve(scanning);
+  await old;
+  assert.deepEqual(rendered, [ready.asOf]);
+  assert.equal(frames.length, 0);
+  ctx.active = true;
+  ctx.initSentIfNeeded();
+  frames.shift()();
+  assert.deepEqual(charts, [ready.asOf]);
+  assert.equal(requests.length, 2);
+});
+
+test('冷启动请求异常可重试，其他扫描保持原三秒间隔', async () => {
+  const {ctx, requests, timers, node} = fixture();
+  const first = ctx.initSentIfNeeded();
+  requests[0].reject(new Error('网络中断'));
+  await first;
+  assert.equal(node('sent-preview').hidden, true);
+  assert.match(node('sent-err-text').textContent, /网络中断/);
+  assert.equal(node('sent-refresh').disabled, false);
+  const other = ctx.pollScan('box', '/api/quant/box?refresh=1', () => {}, node('meta'), node('btn'), '测试');
+  requests[1].resolve(scanning);
+  await other;
+  assert.equal(timers[0].ms, 3000);
+  const step = timers[0].fn();
+  assert.equal(requests[2].url, '/api/quant/box?refresh=0');
+  requests[2].resolve(ready);
+  await step;
+  assert.equal(node('btn').disabled, false);
+});
+
+test('切换实验规则时同步替换信号和图表，原始快照不受影响', () => {
+  const ctx = {};
+  vm.runInNewContext(section('function sentimentView(', "document.getElementById('sent-rule').addEventListener"), ctx);
+  const raw = {
+    series: [{date:'day1',finger:'gold'}, {date:'day2',finger:null}],
+    signals: [{date:'day1'}],
+    experimental: {markers: [null,'silver'], signals:[{date:'day2'}]},
+  };
+  const view = ctx.sentimentView(raw, true);
+  assert.equal(view.series[0].finger, null);
+  assert.equal(view.series[1].finger, 'silver');
+  assert.equal(view.signals[0].date, view.series[1].date);
+  assert.equal(ctx.sentimentView(raw, false), raw);
+  assert.equal(raw.series[0].finger, 'gold');
+  assert.equal(raw.signals[0].date, 'day1');
+});
+
+test('14:59 之后跨收盘重新进入时，即使未满五分钟也请求定稿', async () => {
+  const {ctx, requests} = fixture();
+  const initial = ctx.initSentIfNeeded();
+  const intraday = {...ready, intraday: true, generatedAt: ready.asOf + 'T14:59:00+08:00'};
+  requests[0].resolve(intraday);
+  await initial;
+  ctx.Date = {now: () => Date.parse(ready.asOf + 'T15:01:00+08:00'), parse: Date.parse};
+  const next = ctx.initSentIfNeeded();
+  assert.equal(requests.length, 2);
+  requests[1].resolve(ready);
+  await next;
+});
+
+test('尚未初始化的策略页不覆盖已保存的选择', () => {
+  let saved;
+  const ctx = {
+    localStorage: {
+      getItem() { return JSON.stringify({tab:'sentiment', strategy:'ma_cross'}); },
+      setItem(_, value) { saved = JSON.parse(value); },
+    },
+    document: {
+      querySelector() { return {dataset:{tab:'chip', scan:'signal'}}; },
+      getElementById() { return {value:''}; },
+    },
+  };
+  vm.runInNewContext(section('const QUANT_VIEW_KEY', "document.getElementById('tab-row').addEventListener"), ctx);
+  ctx.saveQuantView();
+  assert.equal(saved.tab, 'chip');
+  assert.equal(saved.strategy, 'ma_cross');
+});

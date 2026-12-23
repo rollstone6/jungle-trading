@@ -5,7 +5,7 @@
 - 大盘资金流：akshare stock_market_fund_flow()（东财，约120个交易日）
 - 市场广度：data/sentiment_breadth.json（沪深300成分股当日上涨家数占比日序缓存；
   种子由 scripts/build_breadth_seed.py 从研究卡历史数据生成，运行时每日增量：
-  最新交易日走腾讯实时批量行情（1次请求），多日缺口走 akshare 成分股短窗口回补，
+  最新交易日走腾讯实时批量行情（每批60只），多日缺口走 akshare 成分股短窗口回补，
   拉取失败2次即停并沿用旧缓存——诚实降级，禁止静默冒充）
 
 指标定义（全部公开规则，非黑盒）：
@@ -18,7 +18,7 @@
   柱上标记：吸=力道由负转正；减=由正转负；弹=深跌后力道连续2日回升。
 - 趋势线：收盘 vs MA20，上方=红（多头）、下方=绿（空头）。
 - 金手指：趋势线转红 且 阳谱阈值 且 机构力道同向（力道覆盖段=三重确认，
-  覆盖前/源不可达=趋势翻转+阳谱穿50 双重确认；事件去重维持现状——研究卡实证
+  覆盖前/源不可达=趋势翻转+阳谱位于50同侧 双重确认；事件去重维持现状——研究卡实证
   取消跨向去重为负收益，阈值/斜率/量能过滤无益或负，禁止改）。
   银手指：反之。银手指实证方向命中率≈随机基线，已降级为风险提示。
 - 回测统计：近3年每次金/银手指后20个交易日的指数真实涨跌，且按
@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,6 +39,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 HORIZON = 20          # 信号后评估窗口（交易日）
 SPECTRUM_WIN = 20     # 阳谱统计窗口（仅指数自身口径使用）
 SMOOTH = 5            # EMA 平滑
@@ -118,7 +120,7 @@ def _refresh_cons(d: dict) -> list[str]:
                     for c in ak.index_stock_cons(symbol="000300")["品种代码"].tolist()]
             if len(cons) >= 200:
                 d["cons"] = cons
-                d["cons_updated_at"] = datetime.now().strftime("%Y-%m-%d")
+                d["cons_updated_at"] = datetime.now(SHANGHAI).strftime("%Y-%m-%d")
                 return cons
         except Exception as exc:  # noqa: BLE001
             logger.warning("HS300成分股列表拉取失败(%d/2): %s", attempt + 1, exc)
@@ -131,7 +133,7 @@ def _ensure_cons(d: dict) -> list[str]:
     fresh = False
     if cons and upd:
         try:
-            fresh = (datetime.now()
+            fresh = (datetime.now(SHANGHAI).replace(tzinfo=None)
                      - datetime.strptime(upd, "%Y-%m-%d")).days <= CONS_STALE_DAYS
         except ValueError:
             fresh = False
@@ -139,28 +141,36 @@ def _ensure_cons(d: dict) -> list[str]:
 
 
 def _today_breadth(cons: list[str]) -> float | None:
-    """当日上涨家数占比：腾讯实时批量行情（1次HTTP，300只，非历史重拉）。
+    """当日上涨家数占比：腾讯实时批量行情（每批60只，非历史重拉）。
 
     口径与种子一致：未复权价，最新价>昨收 计涨；成交量0（停牌）不计入分母。
     """
     import httpx
     pairs, total, up = [], 0, 0
-    for i in range(0, len(cons), 60):
-        chunk = cons[i:i + 60]
+    today = datetime.now(SHANGHAI).strftime("%Y%m%d")
+
+    def fetch(chunk):
         q = ",".join(_sina_sym(c) for c in chunk)
         r = httpx.get(f"https://qt.gtimg.cn/q={q}", timeout=8)
         r.encoding = "gbk"
-        for line in r.text.strip().split("\n"):
+        r.raise_for_status()
+        return r.text.splitlines()
+
+    chunks = [cons[i:i+60] for i in range(0, len(cons), 60)]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        batches = list(pool.map(fetch, chunks))
+    for lines in batches:
+        for line in lines:
             if "=" not in line:
                 continue
             fields = line.split("=", 1)[1].strip('";\n').split("~")
-            if len(fields) < 7:
+            if len(fields) <= 30 or fields[30][:8] != today:
                 continue
             try:
                 last, prev, vol = float(fields[3]), float(fields[4]), float(fields[6])
             except ValueError:
                 continue
-            if last <= 0 or prev <= 0:
+            if not all(math.isfinite(v) and v > 0 for v in (last, prev, vol)):
                 continue
             pairs.append((last, prev, vol))
     for last, prev, vol in pairs:
@@ -178,7 +188,7 @@ def _backfill_days(cons: list[str], need: list[str]) -> dict[str, float]:
     """多日缺口回补：akshare 成分股短窗口日线（4并发，每股失败2次即止）。"""
     import akshare as ak
     start = (datetime.strptime(min(need), "%Y-%m-%d") - timedelta(days=10)).strftime("%Y%m%d")
-    end = datetime.now().strftime("%Y%m%d")
+    end = datetime.now(SHANGHAI).strftime("%Y%m%d")
     need_set = set(need)
 
     def fetch_one(code: str) -> pd.DataFrame | None:
@@ -209,7 +219,7 @@ def _backfill_days(cons: list[str], need: list[str]) -> dict[str, float]:
     allp = allp.drop_duplicates(subset=["code", "date"])
     piv = allp.pivot_table(index="date", columns="code", values="close", aggfunc="last")
     # ffill 与研究卡种子口径一致（停牌缺价沿用前收，恢复日计真实跳变）
-    ret = piv.ffill().pct_change(fill_method=None)
+    ret = piv.ffill().pct_change(fill_method=None).where(piv.notna())
     out = {}
     for dstr in need:
         if dstr not in ret.index:
@@ -222,6 +232,10 @@ def _backfill_days(cons: list[str], need: list[str]) -> dict[str, float]:
     return out
 
 
+def _valid_ratio(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
+
+
 class BreadthUpdateFailed(RuntimeError):
     pass
 
@@ -231,7 +245,7 @@ def update_breadth(idx_dates: list[str]) -> dict:
 
     status: ok=覆盖最新交易日 | stale=沿用旧缓存（标注截至日）| unavailable=无缓存。
     """
-    now = datetime.now()
+    now = datetime.now(SHANGHAI)
     try:
         d = _load_breadth()
         if d is None:
@@ -253,18 +267,16 @@ def update_breadth(idx_dates: list[str]) -> dict:
             d.pop("provisional_date", None)
             d["updated_at"] = today
             _save_breadth(d)  # 落盘删除：盘中快照不可当定稿数据用，交给下方缺口回补定稿
-        tail = [x for x in idx_dates if x not in daily]
+        # 不把种子之前的历史误当待抓取缺口。盘中再次刷新应覆盖暂定值。
+        seed = min((k for k, v in daily.items() if _valid_ratio(v)), default=idx_last)
+        tail = [x for x in idx_dates if x >= seed and
+                (not _valid_ratio(daily.get(x)) or x == d.get("provisional_date"))]
         if tail:
             try:
                 cons = _ensure_cons(d)
                 if not cons:
                     raise BreadthUpdateFailed("成分股列表不可用")
-                need = [t for t in tail if t <= idx_last]
-                # 种子起点之前=广度覆盖范围外（阳谱 warm-up 50，与研究卡同语义），
-                # 不算缺口；否则全指数历史会被判成超上限缺口错误降级 stale。
-                seed_start = min(daily, default=None)
-                hist = [t for t in need if (t != idx_last or idx_last != today)
-                        and (seed_start is None or t >= seed_start)]
+                hist = [t for t in tail if t != today]
                 if hist:
                     if len(hist) > BACKFILL_MAX_DAYS:
                         raise BreadthUpdateFailed(
@@ -273,7 +285,8 @@ def update_breadth(idx_dates: list[str]) -> dict:
                     if not filled:
                         raise BreadthUpdateFailed("广度回补0日成功")
                     daily.update(filled)
-                if idx_last == today and need and need[-1] == today:
+                    changed = True
+                if idx_last == today and today in tail:
                     r = _today_breadth(cons)
                     if r is None:
                         raise BreadthUpdateFailed("当日实时批量行情不可用")
@@ -286,17 +299,17 @@ def update_breadth(idx_dates: list[str]) -> dict:
             except BreadthUpdateFailed as exc:
                 if changed:
                     _save_breadth(d)
-                cov = max((k for k in daily if daily[k] is not None), default=None)
+                cov = max((k for k in daily if _valid_ratio(daily[k])), default=None)
                 return {"status": "stale", "asOf": cov, "daily": daily,
                         "provisionalDate": d.get("provisional_date"), "error": str(exc)}
             except Exception as exc:  # noqa: BLE001  红线：网络层失败2次即停，不重试风暴
                 logger.warning("广度增量更新异常: %s", exc)
                 if changed:
                     _save_breadth(d)
-                cov = max((k for k in daily if daily[k] is not None), default=None)
+                cov = max((k for k in daily if _valid_ratio(daily[k])), default=None)
                 return {"status": "stale", "asOf": cov, "daily": daily,
                         "provisionalDate": d.get("provisional_date"), "error": str(exc)}
-        covered = {k for k, v in daily.items() if v is not None}
+        covered = {k for k, v in daily.items() if _valid_ratio(v)}
         as_of = max(covered, default=None)
         status = "ok" if as_of and as_of >= idx_last else "stale"
         return {"status": status, "asOf": as_of, "daily": {k: daily[k] for k in covered},
@@ -315,17 +328,24 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
                   now: datetime | None = None,
                   force_pre_smoothed: bool = False,
                   years: int = YEARS,
-                  long_ctx: dict | None = None) -> dict:
+                  include_long: bool = False) -> dict:
     """force_pre_smoothed=True：force_map 已是力道值（跳过3日EMA）。仅供离线
     复算/测试与研究卡同口径比对；生产走原始净占比→EMA3。
     years=窗口年数（3=面板主窗口；5=长窗口统计）。
-    long_ctx=长窗口（5年）银手指统计摘要，注入银手指降级句与研究卡实证对齐。"""
-    now = now or datetime.now()
+    include_long=True 时在同一条信号序列上追加长窗口统计。"""
+    now = now or datetime.now(SHANGHAI)
+    if now.tzinfo:
+        now = now.astimezone(SHANGHAI)
     df = df.copy()
     df["date"] = pd.to_datetime(df["date"])
-    # 与研究卡同语义：按日历日截断（date 级，不带当日时分，避免首日多切一天）
-    cutoff = pd.Timestamp((now.date() - timedelta(days=years * 365 + 40)))
-    df = df[df["date"] >= cutoff].reset_index(drop=True)
+    df = df[df["date"] <= pd.Timestamp(now.date())].sort_values(
+        "date", kind="stable").drop_duplicates("date", keep="last")
+    # 只使用当日及此前收盘。两种规则在同一批日期上对照，均线先预热。
+    closes = df["close"].astype(float)
+    if not (closes.gt(0) & closes.map(math.isfinite)).all():
+        raise ValueError("指数收盘价缺失或无效")
+    df["ma120"] = closes.rolling(120).mean()
+    df["lag5"] = closes.shift(5)
     if len(df) < 120:
         raise RuntimeError("上证指数日线数据不足")
 
@@ -333,9 +353,13 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     opens = df["open"].astype(float).tolist()
     highs = df["high"].astype(float).tolist()
     lows = df["low"].astype(float).tolist()
-    dates = [d.strftime("%Y-%m-%d") for d in df["date"]]
+    dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
     n = len(close)
 
+    # 当日未收盘时仍画行情，但不发确认信号、不纳入已到期样本。
+    live = dates[-1] == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR
+    finished = n - int(live)
+    sample_from = (pd.Timestamp(now.date()) - pd.DateOffset(years=years)).date().isoformat()
     # 趋势线 MA20
     ma20 = [None] * n
     for i in range(19, n):
@@ -346,14 +370,17 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     daily = (breadth or {}).get("daily") or {}
     breadth_status = (breadth or {}).get("status", "unavailable")
     if daily:
-        raw_spec = [float(v) if isinstance((v := daily.get(d)), (int, float)) else 50.0
+        raw_spec = [float(v) if _valid_ratio(v := daily.get(d)) else 50.0
                     for d in dates]
         yang_src = "hs300_breadth"
     else:
         raw_spec = [50.0] * n
+        ups = 0
         for i in range(1, n):
             lo = max(1, i - SPECTRUM_WIN + 1)
-            ups = sum(1 for j in range(lo, i + 1) if close[j] > close[j - 1])
+            ups += close[i] > close[i - 1]
+            if i > SPECTRUM_WIN:
+                ups -= close[i - SPECTRUM_WIN] > close[i - SPECTRUM_WIN - 1]
             raw_spec[i] = ups / (i - lo + 1) * 100
         yang_src = "index_self"
     yang = [round(v, 2) for v in _ema(raw_spec, SMOOTH)]
@@ -363,23 +390,21 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     fmap = force_map or {}
     force: list[float | None] = [None] * n
     force_source = "none"
-    vals, start_i = [], None
+    vals, indices = [], []
     for i, d in enumerate(dates):
-        if d in fmap:
-            if start_i is None:
-                start_i = i
-            vals.append(fmap[d])
-        elif start_i is not None:
-            vals.append(vals[-1] if vals else 0.0)  # 停牌日沿用
+        value = fmap.get(d)
+        if value is not None and math.isfinite(value):
+            vals.append(value)
+            indices.append(i)
     if vals:
         sm = vals if force_pre_smoothed else _ema(vals, 3)
-        for k, i in enumerate(range(start_i, n)):
-            force[i] = round(sm[k], 2)
+        for i, value in zip(indices, sm):
+            force[i] = round(value, 2)
         force_source = "eastmoney"
 
     # 柱标记：吸/减/弹
     marks = [None] * n
-    for i in range(1, n):
+    for i in range(1, finished):
         f0, f1 = force[i - 1], force[i]
         if f0 is None or f1 is None:
             continue
@@ -390,80 +415,113 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
         elif i >= 2 and force[i - 2] is not None and f1 < 0 and f1 > f0 > force[i - 2] and f0 < -2:
             marks[i] = "弹"
 
-    # 金手指/银手指（事件去重：同向连续只记首次；研究卡实证勿改）
+    # 保留广度策略，同时独立记录指数趋势确认实验，不能按未来收益挑选当日规则。
     fingers = [None] * n
+    confirmed = [None] * n
+    ma120, lag5 = df["ma120"].tolist(), df["lag5"].tolist()
+    # 有力道历史时只允许覆盖前的双确认，防止迟到的资金流使收盘信号消失。
+    first_force = indices[0] if indices else n
     last_fire = None
-    for i in range(1, n):
-        if ma20[i] is None or ma20[i - 1] is None:
+    for i in range(20, finished):
+        if trend_red[i] == trend_red[i - 1]:
+            continue
+        gold = trend_red[i]
+        kind = "gold" if gold else "silver"
+        if ((gold and close[i] < ma120[i] and close[i] > lag5[i]) or
+                (not gold and close[i] > ma120[i] and close[i] < lag5[i])):
+            confirmed[i] = kind
+        # 缺失广度的中性占位值不能通过 50 阈值，力道缺报不能沿用前日值。
+        if daily and not _valid_ratio(daily.get(dates[i])):
             continue
         if force[i] is None:
-            gold = trend_red[i] and not trend_red[i - 1] and yang[i] >= 50
-            silver = not trend_red[i] and trend_red[i - 1] and yang[i] <= 50
+            if i >= first_force:
+                continue
+            passes = yang[i] >= 50 if gold else yang[i] <= 50
         else:
-            gold = (trend_red[i] and not trend_red[i - 1]
-                    and yang[i] >= 50 > yang[i - 1] and force[i] > 0)
-            silver = (not trend_red[i] and trend_red[i - 1]
-                      and yang[i] <= 50 < yang[i - 1] and force[i] < 0)
-            if not gold and trend_red[i] and not trend_red[i - 1] and force[i] > 0 and yang[i] >= 45:
-                gold = True
-            if not silver and not trend_red[i] and trend_red[i - 1] and force[i] < 0 and yang[i] <= 55:
-                silver = True
-        if gold and last_fire != "gold":
-            fingers[i] = "gold"; last_fire = "gold"
-        elif silver and last_fire != "silver":
-            fingers[i] = "silver"; last_fire = "silver"
+            passes = ((yang[i] >= 45 and force[i] > 0) if gold
+                      else (yang[i] <= 55 and force[i] < 0))
+        if passes and kind != last_fire:
+            fingers[i] = last_fire = kind
 
-    # 回测：全量 + 分段（double确认段/triple确认段各报，研究卡疑点d修复）
-    def eval_finger(kind: str, seg: str | None = None) -> dict:
-        rets = []
-        for i in range(n):
-            if fingers[i] != kind or i + HORIZON >= n:
-                continue
-            if seg == "double" and force[i] is not None:
-                continue
-            if seg == "triple" and force[i] is None:
-                continue
-            rets.append(round((close[i + HORIZON] - close[i]) / close[i] * 100, 2))
-        if not rets:
-            return {"count": 0}
-        ups = [r for r in rets if r > 0]
-        downs = [r for r in rets if r < 0]
-        hit = len(ups) if kind == "gold" else len(downs)
-        return {
-            "count": len(rets),
-            "up_prob": round(len(ups) / len(rets) * 100, 2),
-            "down_prob": round(len(downs) / len(rets) * 100, 2),
-            "hit_prob": round(hit / len(rets) * 100, 1),
-            "ci": _wilson_ci(hit, len(rets)),
-            "avg": round(sum(rets) / len(rets), 2),
-            "avg_up": round(sum(ups) / len(ups), 2) if ups else 0,
-            "avg_down": round(sum(downs) / len(downs), 2) if downs else 0,
-            "max_up": max(rets), "min_up": min(ups) if ups else 0,
-            "max_down": min(rets), "min_down": max(downs) if downs else 0,
+    # 去重和指标预热只做一次，统计窗口的边界不能改变历史信号。
+    def eval_window(start):
+        eligible = [i for i in range(20, finished - HORIZON) if dates[i] >= start]
+        returns = {i: (close[i + HORIZON] - close[i]) / close[i] * 100 for i in eligible}
+
+        def eval_finger(kind: str, seg: str | None = None, *, events=fingers) -> dict:
+            rets = []
+            for i in eligible:
+                if events[i] != kind:
+                    continue
+                if seg == "double" and force[i] is not None:
+                    continue
+                if seg == "triple" and force[i] is None:
+                    continue
+                rets.append(returns[i])
+            if not rets:
+                return {"count": 0, "hits": 0}
+            ups = [r for r in rets if r > 0]
+            downs = [r for r in rets if r < 0]
+            hit = len(ups) if kind == "gold" else len(downs)
+            return {
+                "count": len(rets), "hits": hit,
+                "up_prob": round(len(ups) / len(rets) * 100, 2),
+                "down_prob": round(len(downs) / len(rets) * 100, 2),
+                "hit_prob": round(hit / len(rets) * 100, 1),
+                "ci": _wilson_ci(hit, len(rets)),
+                "avg": round(sum(rets) / len(rets), 2),
+                "avg_up": round(sum(ups) / len(ups), 2) if ups else 0,
+                "avg_down": round(sum(downs) / len(downs), 2) if downs else 0,
+                "max_up": round(max(rets), 2), "min_up": round(min(rets), 2),
+                "max_down": round(min(rets), 2), "min_down": round(max(rets), 2),
+            }
+
+        def eval_with_segments(kind: str) -> dict:
+            full = eval_finger(kind)
+            full["segments"] = {"double": eval_finger(kind, "double"),
+                                "triple": eval_finger(kind, "triple")}
+            return full
+
+        bt_gold = eval_with_segments("gold")
+        bt_silver = eval_with_segments("silver")
+
+        # 随机日基准（同窗口全部可评估交易日）：银手指降级语境 + 面板对照用
+        baseline = {"days": len(eligible)}
+        for key, direction in (("up_prob", 1), ("down_prob", -1)):
+            hits = sum(r * direction > 0 for r in returns.values())
+            baseline[key] = round(hits / len(eligible) * 100, 1) if eligible else None
+
+        experimental = {kind: eval_finger(kind, events=confirmed) for kind in ("gold", "silver")}
+        return bt_gold, bt_silver, baseline, experimental
+
+    bt_gold, bt_silver, baseline, experimental = eval_window(sample_from)
+    long_ctx = None
+    if include_long:
+        start = (pd.Timestamp(now.date()) - pd.DateOffset(years=LONG_YEARS)).date().isoformat()
+        gold, silver, base, experimental["long"] = eval_window(start)
+        long_ctx = {
+            "years": LONG_YEARS, "gold": gold, "silver": silver, "baseline": base,
+            "silver_hit": silver.get("hit_prob"), "silver_count": silver["count"],
+            "gold_hit": gold.get("hit_prob"), "gold_count": gold["count"],
+            "baseline_up": base["up_prob"], "baseline_down": base["down_prob"],
+            "sample_start": next((d for d in dates[20:] if d >= start), dates[-1]),
         }
 
-    def eval_with_segments(kind: str) -> dict:
-        full = eval_finger(kind)
-        full["segments"] = {"double": eval_finger(kind, "double"),
-                            "triple": eval_finger(kind, "triple")}
-        return full
-
-    bt_gold = eval_with_segments("gold")
-    bt_silver = eval_with_segments("silver")
-
-    # 随机日基准（同窗口全部可评估交易日）：银手指降级语境 + 面板对照用
-    base_rets = [(close[i + HORIZON] - close[i]) / close[i] * 100
-                 for i in range(19, n - HORIZON)]
-    base_up = sum(1 for r in base_rets if r > 0)
-    baseline = {"days": len(base_rets),
-                "up_prob": round(base_up / len(base_rets) * 100, 1) if base_rets else None,
-                "down_prob": round((len(base_rets) - base_up) / len(base_rets) * 100, 1) if base_rets else None}
+    experimental["signals"] = [
+        {"date": dates[i], "type": "opportunity" if kind == "gold" else "risk",
+         "tag": "趋势确认", "finger": "金手指" if kind == "gold" else "银手指",
+         "text": ("收盘上穿 MA20，仍低于 MA120，较 5 日前上涨。" if kind == "gold"
+                  else "收盘跌破 MA20，仍高于 MA120，较 5 日前下跌。")}
+        for i in reversed(range(finished)) if (kind := confirmed[i]) and dates[i] >= sample_from
+    ][:60]
 
     # 信号日志（文案引用与信号同口径段的统计；count=0 退化为无统计句）
     dual_reason = "力道源暂不可达" if force_source == "none" else "资金流覆盖前"
     signals = []
     last_rebound = -10
-    for i in range(1, n):
+    for i in range(1, finished):
+        if dates[i] < sample_from:
+            continue
         if fingers[i] == "gold":
             seg = "triple" if force[i] is not None else "double"
             signals.append({"date": dates[i], "type": "opportunity", "tag": "低吸",
@@ -479,6 +537,7 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
                                                  dual=None if force[i] is not None else dual_reason,
                                                  baseline=baseline, long_ctx=long_ctx)})
         elif (trend_red[i] and force[i] is not None and force[i] > 0
+              and (not daily or _valid_ratio(daily.get(dates[i])))
               and yang[i] < 50 and i - last_rebound >= 5 and ma20[i] is not None):
             signals.append({"date": dates[i], "type": "opportunity", "tag": "反弹",
                             "finger": None, "seg": None,
@@ -501,6 +560,7 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
             "finger": fingers[i],
         })
 
+    experimental["markers"] = confirmed[win_start:]
     latest = series[-1]
     b_asof = (breadth or {}).get("asOf")
     b_prov = (breadth or {}).get("provisionalDate")
@@ -509,10 +569,13 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
         "index": "上证指数",
         "horizon": HORIZON,
         "latest": latest,
+        "intraday": live,
+        "experimental": experimental,
         "series": series,
         "table": series[-14:],   # 智能点金表：最近14日
         "signals": signals[:60],
         "forceSource": force_source,
+        "forcePending": bool(indices and force[-1] is None),
         "yangSource": yang_src,
         "breadth": {"status": breadth_status, "asOf": b_asof,
                     "provisionalDate": b_prov,
@@ -520,8 +583,8 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
         "randomBaseline": baseline,
         "backtest": {"gold": bt_gold, "silver": bt_silver,
                      "years": years,
-                     "long": (long_ctx or {}).get("summary"),
-                     "sample_start": dates[0], "sample_end": dates[-1]},
+                     "long": long_ctx,
+                     "sample_start": next((d for d in dates[20:] if d >= sample_from), dates[-1]), "sample_end": dates[finished - 1]},
         "note": _build_note(breadth_status, b_asof, force_source, yang_src, long_ctx,
                             b_prov),
     }
@@ -532,7 +595,7 @@ def _build_note(breadth_status: str, b_asof: str | None,
                 long_ctx: dict | None = None,
                 b_prov: str | None = None) -> str:
     # 盘中暂定值披露（诚实性红线 t_73d0235d：盘中值不得无标注冒充收盘定稿）
-    prov_desc = (f"⚠{b_prov} 广度为盘中暂定值，收盘后自动定稿重算。" if b_prov else "")
+    prov_desc = (f"⚠{b_prov} 广度为盘中暂定值，收盘后刷新重算。" if b_prov else "")
     if yang_src == "hs300_breadth":
         if breadth_status == "ok":
             bdesc = f"阳谱=沪深300成分股当日上涨家数占比·EMA5（广度口径，数据截至{b_asof}）"
@@ -543,15 +606,15 @@ def _build_note(breadth_status: str, b_asof: str | None,
     else:
         bdesc = ("⚠广度源不可用，当前为指数自身口径（近20日上涨日占比，"
                  "历史命中率≈随机），仅供占位参考")
-    fdesc = ("机构力道源当前不可达，金/银手指按「趋势翻转+阳谱穿50」双重确认（全历史口径）"
+    fdesc = ("机构力道源当前不可达，金/银手指按「趋势翻转+阳谱位于50同侧」双重确认（全历史口径）"
              if force_source == "none"
              else "机构力道=东财主力净占比3日EMA，为交易所Level-2加工口径，大单可拆小单存在统计失真；"
-                  "力道仅覆盖约半年，回测按双重确认段（力道缺失期）/三重确认段（力道覆盖期）分段呈现，分段 n<10 为小样本")
-    silver_desc = "银手指历史方向命中率与随机日基线无统计差异（详见回测表对照），已降级为仅风险提示。"
-    if long_ctx and long_ctx.get("silver"):
+                  "力道仅覆盖约半年，回测按双重确认段（力道覆盖前）/三重确认段（力道覆盖期，缺报日暂停确认）分段呈现，分段 n<10 为小样本")
+    silver_desc = "银手指仅作风险提示，样本不足时不推断预测力。"
+    if long_ctx and long_ctx.get("silver", {}).get("count"):
         ls = long_ctx["silver"]
         lb = long_ctx.get("baseline") or {}
-        silver_desc = (f"银手指历史方向命中率与随机基线无异"
+        silver_desc = (f"银手指历史方向命中率对照"
                        f"（近{long_ctx.get('years', 5)}年{ls['hit_prob']:g}%"
                        f" vs 随机{lb.get('down_prob', '?')}%，n={ls['count']}），仅作风险提醒参考。")
     return (f"规则透明：{bdesc}。{prov_desc}{fdesc}。{silver_desc}"
@@ -575,7 +638,7 @@ def _signal_text(kind: str, stats: dict, seg: str, dual: str | None = None,
     elif gold:
         rule = "趋势线转红、阳谱≥45、机构力道为正，三重确认触发。"
     else:
-        rule = "趋势线转绿、阳谱≤55、机构力道转负，三重确认触发。"
+        rule = "趋势线转绿、阳谱≤55、机构力道为负，三重确认触发。"
     side = "上涨" if gold else "下跌"
     stat = ""
     if stats.get("count"):
@@ -590,16 +653,16 @@ def _signal_text(kind: str, stats: dict, seg: str, dual: str | None = None,
             if ls and lb and ls.get("count") and lb.get("down_prob") is not None:
                 _lctx = long_ctx or {}
                 rand = (f"；更长样本（近{_lctx.get('years', 5)}年）方向命中率{ls['hit_prob']:g}%"
-                        f"（n={ls['count']}）vs 随机日下跌基线{lb['down_prob']:g}%，与随机无异")
+                        f"（n={ls['count']}）vs 随机日下跌基线{lb['down_prob']:g}%")
             elif baseline and baseline.get("down_prob") is not None:
-                rand = f"，同窗口随机日下跌基线{baseline['down_prob']:g}%，统计上与随机无异"
+                rand = f"，同窗口随机日下跌基线{baseline['down_prob']:g}%"
             stat = (f"近{YEARS}年{seg_label}同类信号后{HORIZON}个交易日{side}概率"
                     f"{stats['hit_prob']:g}%（{n}次样本，95%CI {stats['ci']}）{rand}。")
     if gold:
-        ref = "多头窗口或开启，可关注低吸机会。"
+        ref = "历史表现不代表未来结果。"
     else:
         ref = "仅作风险提醒参考，请结合广度与自身仓位判断，不宜单独据此行动。"
-    return rule + stat + ref
+    return rule + stat + (warn if stats.get("count") else "") + ref
 
 
 # ======================================================================
@@ -609,14 +672,7 @@ def _signal_text(kind: str, stats: dict, seg: str, dual: str | None = None,
 LONG_YEARS = 5  # 长窗口：银手指降级句与随机基线对比的主证据窗（研究卡实证窗）
 
 
-def compute_sentiment() -> dict:
-    import akshare as ak
-
-    df = ak.stock_zh_index_daily(symbol="sh000001")
-
-    breadth = update_breadth(
-        [pd.to_datetime(d).strftime("%Y-%m-%d") for d in df["date"]])
-
+def _load_force(ak) -> dict[str, float]:
     force_map: dict[str, float] = {}
     try:
         mf = ak.stock_market_fund_flow()
@@ -632,30 +688,54 @@ def compute_sentiment() -> dict:
     except Exception as exc:  # noqa: BLE001  资金流失败不阻塞（降级双确认）
         logger.warning("东财大盘资金流拉取失败，机构力道留空(前端降级): %s", exc)
 
-    # 长窗口（5年）先算：银手指文案/note 的「vs 随机基线」主证据（纯计算，毫秒级）
-    long_payload = _compute_core(df, breadth, force_map, years=LONG_YEARS)
-    long_ctx = {"years": LONG_YEARS,
-                "silver": long_payload["backtest"]["silver"],
-                "gold": long_payload["backtest"]["gold"],
-                "baseline": long_payload["randomBaseline"],
-                "summary": {
-                    "years": LONG_YEARS,
-                    "silver_hit": long_payload["backtest"]["silver"].get("hit_prob"),
-                    "silver_count": long_payload["backtest"]["silver"].get("count"),
-                    "baseline_down": long_payload["randomBaseline"].get("down_prob"),
-                    "gold_hit": long_payload["backtest"]["gold"].get("hit_prob"),
-                    "gold_count": long_payload["backtest"]["gold"].get("count"),
-                    "baseline_up": long_payload["randomBaseline"].get("up_prob")}}
+    return force_map
 
-    payload = _compute_core(df, breadth, force_map, long_ctx=long_ctx)
-    payload["backtest"]["long"]["gold"] = long_ctx["gold"]
-    payload["backtest"]["long"]["silver"] = long_ctx["silver"]
-    payload["backtest"]["long"]["baseline"] = long_ctx["baseline"]
+
+def compute_sentiment() -> dict:
+    import akshare as ak
+
+    started = datetime.now(SHANGHAI)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # 资金流和指数来自不同接口，无前后依赖。
+        future = pool.submit(_load_force, ak)
+        df = ak.stock_zh_index_daily(symbol="sh000001").copy()
+        df["date"] = pd.to_datetime(df["date"])
+        df = df[df.date <= pd.Timestamp(started.date())].sort_values(
+            "date", kind="stable").drop_duplicates("date", keep="last")
+        breadth = update_breadth(df["date"].dt.strftime("%Y-%m-%d").tolist())
+        force_map = future.result()
+
+    payload = _compute_core(df, breadth, force_map, now=started, include_long=True)
+    payload["generatedAt"] = started.isoformat()
     return payload
+
+
+def snapshot_fresh(payload, now=None):
+    now = now or datetime.now(SHANGHAI)
+    now = now.astimezone(SHANGHAI) if now.tzinfo else now.replace(tzinfo=SHANGHAI)
+    try:
+        stamp = datetime.fromisoformat(payload["generatedAt"]).astimezone(SHANGHAI)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if stamp.date() != now.date() or stamp > now:
+        return False
+    if stamp.hour < 15 <= now.hour:
+        return False
+    # 盘中和收盘后源尚未追上交易日时短缓存；休市期间按生成日期复用。
+    if now.weekday() < 5 and now.hour >= 9 and (
+        now.hour < 15 or payload.get("asOf") != now.date().isoformat()
+        or payload.get("breadth", {}).get("status") in ("stale", "unavailable")
+        or payload.get("forcePending") or payload.get("forceSource") == "none"
+    ):
+        return (now - stamp).total_seconds() < 300
+    return True
+
+
+CACHE_KEY = "market_sentiment_v2"
 
 
 def compute_sentiment_cached() -> dict:
     from app.services import quant_scan as qs
     payload = compute_sentiment()
-    qs._save_cache("market_sentiment", payload)
+    qs._save_cache(CACHE_KEY, payload)
     return payload

@@ -1196,15 +1196,13 @@ async def quant_signals_api(request: Request, _session: None = Depends(require_s
 
 @app.get("/api/quant/sentiment")
 async def quant_sentiment_api(request: Request, _session: None = Depends(require_session),
-                              refresh: int = 0):
-    """大盘情绪·智能点金（阳谱/阴谱+机构力道+金手指/银手指+信号日志+近3年回测）
-
-    当日缓存+后台任务：首跑返回 status=scanning，前端轮询同一 URL（剥 refresh）。
-    """
+                              refresh: int = 0, poll: int = 0):
+    """首次请求可返回带日期的预览，轮询只返回状态或最新结果。"""
     from app.services import quant_jobs
-    from app.services.market_sentiment import compute_sentiment_cached
-    return await quant_jobs.run(
-        "market_sentiment", compute_sentiment_cached, force=bool(refresh))
+    from app.services.market_sentiment import CACHE_KEY, compute_sentiment_cached, snapshot_fresh
+    return await quant_jobs.run_snapshot(
+        CACHE_KEY, compute_sentiment_cached, snapshot_fresh,
+        force=bool(refresh) and not poll, poll=bool(poll))
 
 
 @app.get("/api/quant/trend")
