@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · Jungle Trading</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:grid;place-items:center;min-height:100svh;background:radial-gradient(ellipse at top,#16443e,#091921 70%);color:#183734;font:16px system-ui,sans-serif}
+main{width:min(90%,400px);background:#fff;padding:36px;border-radius:20px;box-shadow:0 24px 70px #0004}
+header{color:#087865;font-weight:750;display:flex;align-items:center;gap:10px}h1{font-size:26px;margin:28px 0 22px}
+label{display:block;font-size:14px;margin:18px 0 8px}input,button{font:inherit;width:100%;border:1px solid #becfca;border-radius:9px;padding:13px;outline-color:#008571}
+button{border:none;color:white;font-weight:bold;background:#087562;margin-top:26px;cursor:pointer}button:hover{background:#085949}p{color:#b32e27;font-size:14px}
+</style></head>
+<body><main>
+<header><img src="/static/favicon.svg" width="30" height="30" alt="">Jungle Trading</header>
+<h1>登录持仓工作台</h1>
+<form method="post" action="/login">
+<label for="username">用户名</label>
+<input id="username" name="username" autocomplete="username" required autofocus>
+<label for="password">密码</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<button type="submit">登录</button>
+</form></main></body></html>
