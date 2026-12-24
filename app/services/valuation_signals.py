@@ -4,6 +4,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+# PE / 均值 - 1 的浮点运算可能把精确 10% 计算成 0.10000000000000009。
+# 只吸收机器舍入误差，保持严格的减仓线和含等号的再进入线。
+PREMIUM_EPS = 1e-12
+
 METHODS = {
     'premium': '原溢价规则',
     'percentile': '滚动分位',
@@ -13,7 +17,16 @@ METHODS = {
 }
 
 
+def _check_sessions(df: pd.DataFrame) -> None:
+    days = df["date"].dt.normalize()
+    if not days.is_unique or not days.is_monotonic_increasing:
+        raise ValueError("回测交易日必须按日期严格递增，每日只允许一条记录")
+
+
 def features(df: pd.DataFrame, pe_delay: int = 0) -> pd.DataFrame:
+    _check_sessions(df)
+    if pe_delay < 0 or not np.isfinite(df[["close", "pe"]]).all().all():
+        raise ValueError("估值时滞或回测数据无效")
     d = df[['date', 'close', 'pe']].copy()
     d['pe'] = d['pe'].shift(pe_delay)
     roll = d['pe'].rolling(2440, min_periods=600)
@@ -28,6 +41,7 @@ def simulate(d, method, exit_premium=.5, reenter_premium=.1, exit_ratio=1., fee=
     """Start at 100%. New target exposure earns returns only after the execution close."""
     if method not in METHODS or len(d) < 2 or not 0 <= reenter_premium < exit_premium or not 0 < exit_ratio <= 1:
         raise ValueError('回测样本或阈值无效')
+    _check_sessions(d)
     c = d.close.to_numpy(dtype=float)
     p = d.premium.to_numpy(dtype=float)
     dates = d.date.dt.strftime('%Y-%m-%d').tolist()
@@ -49,14 +63,16 @@ def simulate(d, method, exit_premium=.5, reenter_premium=.1, exit_ratio=1., fee=
         exposures[i] = exposure
         previous = target
         why = ''
+        above_exit = p[i] > exit_premium + PREMIUM_EPS
+        at_reentry = p[i] <= reenter_premium + PREMIUM_EPS
         if method == 'staged':
-            if p[i] <= reenter_premium:
+            if at_reentry:
                 target, why = 1., '溢价回到再进入线'
-            elif p[i] > exit_premium + .15:
+            elif p[i] > exit_premium + .15 + PREMIUM_EPS:
                 target, why = floor, '溢价超过减仓线 15 个百分点'
-            elif target > mid and p[i] > exit_premium:
+            elif target > mid and above_exit:
                 target, why = mid, '超过减仓线，先执行一半减仓额度'
-            elif target < mid and p[i] <= middle_premium:
+            elif target < mid and p[i] <= middle_premium + PREMIUM_EPS:
                 target, why = mid, '溢价回到两条线的中点，先回补一档'
         else:
             if method in ('percentile', 'rank_rebound'):
@@ -66,10 +82,10 @@ def simulate(d, method, exit_premium=.5, reenter_premium=.1, exit_ratio=1., fee=
                     enter = enter and c[i] >= ma[i]
                     enter_why += '且收盘站上 MA60'
             elif method == 'trend':
-                trim, enter = p[i] > exit_premium and c[i] < ma[i], p[i] <= reenter_premium and c[i] >= ma[i]
+                trim, enter = above_exit and c[i] < ma[i], at_reentry and c[i] >= ma[i]
                 trim_why, enter_why = '高溢价且收盘跌破 MA60', '溢价回落且收盘站上 MA60'
             else:
-                trim, enter = p[i] > exit_premium, p[i] <= reenter_premium
+                trim, enter = above_exit, at_reentry
                 trim_why, enter_why = '超过减仓溢价线', '溢价回到再进入线'
             if target == 1 and trim:
                 target, why = floor, trim_why

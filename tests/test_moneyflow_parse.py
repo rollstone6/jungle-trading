@@ -74,23 +74,23 @@ def _patch_client(monkeypatch, rows):
 
 
 def test_moneyflow_dash_rows_do_not_crash(monkeypatch):
-    """核心复现用例：含 '-' 的 f128/f136 不再 502，'-' 按 0、正常值口径不变。"""
+    """核心复现用例：含 '-' 的 f66/f72 不再 502，'-' 按 0、正常值口径不变。"""
     rows = [
         # 正常行：跌 2.15%、主力净流入 2000万、成交额 8亿 → 背离信号
         {"f12": "600519", "f14": "贵州茅台", "f2": 1500.0, "f3": -2.15,
-         "f62": 2e7, "f115": 8e8, "f128": 12345678, "f136": 5e6},
-        # 停牌行：f128/f136 为 '-' → super/large 按 0
+         "f62": 2e7, "f6": 8e8, "f66": 12345678, "f72": 5e6},
+        # 停牌行：f66/f72 为 '-' → super/large 按 0
         {"f12": "000001", "f14": "平安银行", "f2": 10.5, "f3": -1.5,
-         "f62": 3e6, "f115": 1e8, "f128": "-", "f136": "-"},
-        # 缺字段行：f128/f136 为 None → 按 0
+         "f62": 3e6, "f6": 1e8, "f66": "-", "f72": "-"},
+        # 缺字段行：f66/f72 为 None → 按 0
         {"f12": "300750", "f14": "宁德时代", "f2": 200.0, "f3": -3.0,
-         "f62": 1e7, "f115": 2e8, "f128": None, "f136": None},
+         "f62": 1e7, "f6": 2e8, "f66": None, "f72": None},
         # 空串行 + 字符串数字行混合
         {"f12": "688001", "f14": "华兴源创", "f2": 30.0, "f3": -1.2,
-         "f62": 5e6, "f115": 6e7, "f128": "", "f136": "12345.6"},
+         "f62": 5e6, "f6": 6e7, "f66": "", "f72": "12345.6"},
         # 坏行：f3='-'（涨跌未知无法评估信号）→ 整行跳过，不崩
         {"f12": "601999", "f14": "小企邮", "f2": "-", "f3": "-",
-         "f62": "-", "f115": "-", "f128": "-", "f136": "-"},
+         "f62": "-", "f6": "-", "f66": "-", "f72": "-"},
     ]
     _patch_client(monkeypatch, rows)
     out = asyncio.run(rs.fetch_money_flow())
@@ -116,7 +116,7 @@ def test_moneyflow_dash_rows_do_not_crash(monkeypatch):
 def test_moneyflow_all_dash_still_returns_ok(monkeypatch):
     """全市场都是 '-' 脏行时：不 502，返回空榜单（universe 保留）。"""
     rows = [{"f12": f"60000{i}", "f14": f"票{i}", "f2": "-", "f3": "-",
-             "f62": "-", "f115": "-", "f128": "-", "f136": "-"} for i in range(3)]
+             "f62": "-", "f6": "-", "f66": "-", "f72": "-"} for i in range(3)]
     _patch_client(monkeypatch, rows)
     out = asyncio.run(rs.fetch_money_flow())
     assert out["signals"] == [] and out["inflow_top"] == []

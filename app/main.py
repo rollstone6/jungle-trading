@@ -343,17 +343,19 @@ async def index(request: Request, _session: None = Depends(require_session)):
     account = get_account()
     positions = get_all_positions()
 
-    # Fetch realtime quotes
     codes = [p["code"] for p in positions]
-    quotes = await fetch_realtime_tencent(codes)
+    try:
+        quotes = await fetch_realtime_tencent(codes)
+    except Exception as exc:
+        logger.warning("实时行情暂不可用，保留持仓快照 (%s)", type(exc).__name__)
+        quotes = {}
 
     # Update positions with latest data
     conn = get_db()
-    page_quote_time = ""  # 页面级展示用：各标的中最新一个有效行情时间戳
     for p in positions:
         code = p["code"]
         q = quotes.get(code, {})
-        if q:
+        if q and (q.get("latest_price") or 0) > 0:
             p["latest_price"] = q.get("latest_price", p["latest_price"])
             p["change_pct"] = q.get("change_pct", 0)
             p["high"] = q.get("high", p["high"])
@@ -366,8 +368,6 @@ async def index(request: Request, _session: None = Depends(require_session)):
             if qt and len(qt) >= 14:
                 qt_fmt = f"{qt[:4]}-{qt[4:6]}-{qt[6:8]} {qt[8:10]}:{qt[10:12]}:{qt[12:14]}"
                 p["quote_time"] = qt_fmt
-                if qt_fmt > page_quote_time:
-                    page_quote_time = qt_fmt
 
             # Update DB
             conn.execute("""
@@ -379,19 +379,28 @@ async def index(request: Request, _session: None = Depends(require_session)):
     conn.commit()
     conn.close()
 
-    await refresh_positions(positions, quotes, datetime.now(SHANGHAI))
+    now = datetime.now(SHANGHAI)
+    await refresh_positions(positions, quotes, now)
 
-    # Fetch news if not cached
-    conn = get_db()
-    for p in positions:
-        if not p["news"]:
-            news = await fetch_news_eastmoney(p["code"])
-            if news:
-                p["news"] = news
-                conn.execute("UPDATE positions SET news=? WHERE code=?", (json.dumps(news), p["code"]))
-                conn.commit()  # 即写即提交：不跨后续网络 await 持有写锁
-    conn.commit()
-    conn.close()
+    # 首次加载分批补公告。网络等待期间不持有数据库连接或写锁。
+    missing = [p for p in positions if not p["news"]]
+    if missing:
+        slots = asyncio.Semaphore(4)
+
+        async def get_news(p):
+            async with slots:
+                try:
+                    p["news"] = await fetch_news_eastmoney(p["code"])
+                except Exception as exc:
+                    logger.warning("公告暂不可用 (%s)", type(exc).__name__)
+
+        try:
+            await asyncio.wait_for(asyncio.gather(*(get_news(p) for p in missing)), timeout=3)
+        except asyncio.TimeoutError:
+            logger.info("公告获取超时，先展示已有数据")
+        with closing(get_db()) as conn, conn:
+            conn.executemany("UPDATE positions SET news=? WHERE code=?",
+                             [(json.dumps(p["news"]), p["code"]) for p in missing if p["news"]])
 
     # Calculate metrics
     positions = calc_position_metrics(positions, account)
@@ -399,7 +408,7 @@ async def index(request: Request, _session: None = Depends(require_session)):
     positions = calc_volatility_watch(positions)
     positions = build_tech_pills(positions)
     positions = calc_risk(positions)
-    # 编辑弹窗与独立风险条保留原顺序；清单使用自己的一组展示字段。
+    # 风险提醒优先显示高风险标的，清单单独按实际仓位排序。
     _lv = {"高": 0, "中": 1, "低": 2}
     positions.sort(key=lambda p: (_lv.get(p.get("risk_level", "低"), 3), -p.get("weight", 0)))
     summary = get_summary(positions, account)
@@ -408,19 +417,21 @@ async def index(request: Request, _session: None = Depends(require_session)):
         # 行情列默认 0，正数现价表示已取得报价（含缓存价）；日涨跌 0 则是有效值。
         price = p["latest_price"] if p["latest_price"] > 0 else None
         valued = price is not None or p["quantity"] == 0
-        comparable = price is not None and p["quantity"] > 0 and not p["cost_missing"]
         # 总市值分母对列表所有股票相同。按未四舍五入的市值排序，避免展示精度造成假平局。
         weighted = valued and summary["total_market_value"] > 0
         holdings.append({**p,
             "list_price": price,
             "list_change": p["change_pct"] if price is not None else None,
-            "list_market_value": p["market_value"] if valued else None,
             "list_weight": p["weight"] if weighted else None,
             "list_weight_rank": p["quantity"] * (price or 0) if weighted else None,
-            "list_pnl": p["pnl"] if comparable else None,
-            "list_pnl_pct": p["pnl_pct"] if comparable else None,
         })
     holdings.sort(key=lambda p: (p["list_weight_rank"] is None, -(p["list_weight_rank"] or 0), p["code"]))
+    # 清单只需要排序次序，避免在 HTML 数据属性里传递持仓金额。
+    ranks = {value: rank for rank, value in enumerate(sorted({
+        p["list_weight_rank"] for p in holdings if p["list_weight_rank"] is not None
+    }))}
+    for p in holdings:
+        p["list_weight_rank"] = ranks.get(p["list_weight_rank"])
     alerts = [
         {"code": p["code"], "name": p["name"], "text": p["badge"],
          "detail": p["risk_notes"][0]["text"] if p.get("risk_notes") else ""}
@@ -428,19 +439,28 @@ async def index(request: Request, _session: None = Depends(require_session)):
     ]
 
     # 首屏只回答「今天有什么变化」：三组证据入口，不把缺数当 0，不直接给交易指令。
+    # 缓存报价继续显示在清单里，但不能把上次的涨跌算成今天的新变化。
+    today = now.strftime("%Y%m%d")
+    current_codes = {code for code, quote in quotes.items()
+                     if (quote.get("latest_price") or 0) > 0
+                     and (quote.get("quote_time") or "").startswith(today)}
     changes = sorted(
         ({"code": p["code"], "name": p["name"], "change": p["list_change"],
           "quote_time": p.get("quote_time") or "行情时间未知"}
-         for p in holdings if p["list_change"] is not None and abs(p["list_change"]) >= 3),
+         for p in holdings if p["code"] in current_codes and p["quantity"] > 0
+         and p["list_change"] is not None and abs(p["list_change"]) >= 3),
         key=lambda item: abs(item["change"]), reverse=True,
     )
     data_gaps = []
     for p in holdings:
         reasons = []
         if p["cost_missing"] and p["quantity"] > 0:
-            reasons.append("缺成本，盈亏不可比")
-        if p["list_price"] is None and p["quantity"] > 0:
-            reasons.append("缺有效报价")
+            reasons.append("尚未录入成本")
+        if p["quantity"] > 0:
+            if p["list_price"] is None:
+                reasons.append("缺有效报价")
+            elif not (quotes.get(p["code"], {}).get("latest_price") or 0) > 0:
+                reasons.append("未取得新报价，显示上次行情")
         if p["quantity"] > 0 and not p.get("kline"):
             reasons.append("缺日 K，技术指标待补")
         if reasons:
@@ -456,37 +476,19 @@ async def index(request: Request, _session: None = Depends(require_session)):
     # Get report info
     available_dates = get_available_dates()
     current_date = available_dates[0] if available_dates else ""
-    report_time = ""
-
-    # 持仓编辑弹窗数据（预填当前持仓 + 账户 + 股票池快捷选）
-    edit_data = {
-        "account": {"principal": account["principal"], "total_asset": account["total_asset"]},
-        "positions": [
-            {"code": p["code"], "name": p["name"], "sector": p.get("sector") or "",
-             "quantity": p["quantity"], "cost_price": p["cost_price"],
-             "latest_price": p.get("latest_price") or 0}
-            for p in positions
-        ],
-        "pool": [{"code": s["symbol"], "name": s["name"]} for s in STOCK_LIST],
-    }
-    edit_json = json.dumps(edit_data, ensure_ascii=False).replace("</", "<\\/")
 
     return templates.TemplateResponse(
         request,
         "index.html",
         {
             "request": request,
-            "summary": summary,
             "holdings": holdings,
             "risk_alerts": alerts,
             "today_changes": changes,
             "data_gaps": data_gaps,
             "risk_reviews": risk_reviews,
-            "quote_time": page_quote_time or "暂无",
             "available_dates": ",".join(available_dates),
             "current_date": current_date,
-            "report_time": report_time,
-            "edit_json": edit_json,
             "is_update_mode": request.query_params.get("update") == "1",
         }
     )
@@ -504,10 +506,29 @@ async def api_etf_moneyflow(_session: None = Depends(require_session)):
     }
 
 
+@app.get("/api/positions/edit-data")
+def position_edit_data(_session: None = Depends(require_session)):
+    """仅在打开编辑器时读取账户、成本和股数，首页不预载这些值。"""
+    with closing(get_db()) as conn:
+        positions = [dict(row) for row in conn.execute("""
+            SELECT code, name, COALESCE(sector, '') AS sector, quantity, cost_price, latest_price
+            FROM positions ORDER BY quantity * latest_price DESC, code
+        """)]
+    return {
+        "account": get_account(),
+        "positions": positions,
+        "pool": [{"code": s["symbol"], "name": s["name"]} for s in STOCK_LIST],
+    }
+
+
 @app.post("/api/positions/manual")
 async def update_manual(data: ManualUpdate, request: Request, _session: None = Depends(require_session)):
     """手工更新持仓（增/改/删一体，返回变更摘要）"""
-    import re as _re
+    codes = [pos.code for pos in data.positions]
+    if not all(re.fullmatch(r"[0-9]{6}", code) for code in codes):
+        raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
+    if len(codes) != len(set(codes)):
+        raise HTTPException(status_code=400, detail="持仓中有重复股票代码")
     conn = get_db()
 
     old = {r["code"]: dict(r) for r in conn.execute("SELECT * FROM positions").fetchall()}
@@ -528,9 +549,6 @@ async def update_manual(data: ManualUpdate, request: Request, _session: None = D
 
     added, updated, removed = [], [], []
     for pos in data.positions:
-        if not _re.fullmatch(r"\d{6}", pos.code):
-            conn.close()
-            raise HTTPException(status_code=400, detail=f"股票代码格式错误：{pos.code}")
         new_codes.add(pos.code)
         existing = old.get(pos.code)
         if existing:
@@ -734,21 +752,7 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
     """最新全池分类扫描结果：当天已有缓存直接返回，否则现场扫描并落盘到 data/regime_scan.json"""
     from app.services.regime import classify_regime, combine_timeframes, REGIME_LABEL
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    if not refresh and REGIME_CACHE_FILE.exists():
-        try:
-            cached = json.loads(REGIME_CACHE_FILE.read_text(encoding="utf-8"))
-            cached_codes = {st["code"] for st in cached.get("stocks", [])}
-            pconn = get_db()
-            pos_codes = {r["code"] for r in pconn.execute("SELECT code FROM positions").fetchall()}
-            pconn.close()
-            if (cached.get("asOf") == today and cached.get("stocks")
-                    and all("vol" in st for st in cached["stocks"])
-                    and pos_codes <= cached_codes):
-                return cached
-        except Exception as exc:
-            logger.warning("regime 行情缓存读取失败，重新扫描: %s", exc)  # 缓存损坏则重新扫描
-
+    now = datetime.now(SHANGHAI)
     from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
 
     pool, seen_symbols = [], set()
@@ -766,15 +770,40 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
             pool.append({"symbol": row["code"], "name": row["name"]})
     pconn.close()
 
-    async def scan_one(s):
-        """日线 + 30分钟双周期并发取数与分类"""
+    # 对比整个扫描池，避免已清仓的池外标的遗留在旧快照中。
+    cached = None
+    if REGIME_CACHE_FILE.exists():
         try:
-            kl_d, kl_m = await asyncio.gather(
-                fetch_kline_tencent(s["symbol"], days=550, full_date=True),
-                fetch_kline_sina_minute(s["symbol"], scale=30),
-            )
-        except Exception:
-            kl_d, kl_m = [], []
+            old = json.loads(REGIME_CACHE_FILE.read_text(encoding="utf-8"))
+            if (old.get("stocks") and set(old.get("poolCodes", [])) == seen_symbols
+                    and all("vol" in st and st.get("code") in seen_symbols for st in old["stocks"])):
+                cached = old
+                stamp = datetime.strptime(old["fetchedAt"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=SHANGHAI)
+                age = (now - stamp).total_seconds()
+                # 行情日期和扫描时间分开处理。周末复用收盘后结果，跨收盘必须重算。
+                same_session = (stamp.date() == now.date() and (stamp.hour < 15) == (now.hour < 15))
+                market_closed = now.weekday() >= 5 and stamp.date() >= latest_completed_weekday(now) and (
+                    stamp.weekday() >= 5 or stamp.hour >= 15)
+                intraday = now.weekday() < 5 and 9 <= now.hour < 15
+                delayed = old["asOf"] < latest_completed_weekday(now).isoformat()
+                retry = intraday or delayed or len(old["stocks"]) < len(pool)
+                if (not refresh and age >= 0 and (same_session or market_closed)
+                        and (not retry or age < 900)):
+                    return cached
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning("走势缓存不可用，重新扫描 (%s)", type(exc).__name__)
+
+    async def scan_one(s):
+        """30 分钟行情缺失时仍可按日线展示。"""
+        kl_d, kl_m = await asyncio.gather(
+            fetch_kline_tencent(s["symbol"], days=550, full_date=True),
+            fetch_kline_sina_minute(s["symbol"], scale=30),
+            return_exceptions=True,
+        )
+        if not isinstance(kl_d, list):
+            return None
+        if not isinstance(kl_m, list):
+            kl_m = []
         if len(kl_d) < 30:
             return None
         info_d = classify_regime(kl_d)
@@ -804,14 +833,18 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
     for r in results:
         if not r:
             continue
-        if not as_of:
-            as_of = r["as_of"]
+        as_of = max(as_of, r["as_of"])
         stocks.append({k: v for k, v in r.items() if k not in ("alert", "as_of")})
         if r["alert"]:
             alerts.append({
                 "code": r["code"], "name": r["name"],
                 "type": r["alert"][0], "text": r["alert"][1],
             })
+
+    if pool and not stocks:
+        if cached:
+            return {**cached, "stale": True}
+        raise HTTPException(status_code=502, detail="走势数据暂不可用，请稍后重试")
 
     counts = {"squeeze": 0, "trending": 0, "ranging": 0, "neutral": 0}
     for st in stocks:
@@ -823,7 +856,8 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
     )
     result = {
         "asOf": as_of,
-        "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "poolCodes": sorted(seen_symbols),
+        "fetchedAt": now.strftime("%Y-%m-%d %H:%M:%S"),
         "stale": False,
         "counts": counts,
         "stocks": stocks,
@@ -877,8 +911,8 @@ async def research_fund_holdings_api(request: Request, _session: None = Depends(
     """基金经理持仓和季度变化（缓存6小时）"""
     from app.services import research as rs
     
-    if not fund_code:
-        return {"error": "missing fund_code"}
+    if not re.fullmatch(r"[0-9]{6}", fund_code or ""):
+        raise HTTPException(status_code=400, detail="基金代码需为 6 位数字")
 
     async def produce():
         return await rs.fetch_fund_holdings(fund_code)
@@ -968,7 +1002,7 @@ async def research_valuation_api(request: Request, _session: None = Depends(requ
 
 # 央行统一事件账口径版本：旧 schema 缓存为历史旧口径，不再当作新数据直接展示；
 # 刷新成功后才发布新版，失败时旧缓存标 legacy 降级展示（字节与 fetchedAt 保留）。
-PBOC_CACHE_VERSION = 2
+PBOC_CACHE_VERSION = 3
 
 
 @app.get("/api/research/pboc")
@@ -976,27 +1010,28 @@ async def research_pboc_api(request: Request, _session: None = Depends(require_s
     """央行公开市场操作：逆回购/买断式，投放到期净投放（缓存6小时）"""
     from app.services import research as rs
 
-    async def produce():
-        result = await rs.fetch_pboc_liquidity()
-        result["cache_version"] = PBOC_CACHE_VERSION
-        return result
-
-    return await _research_produce("pboc", 360, refresh, produce, cache_version=PBOC_CACHE_VERSION)
+    return await _research_produce("pboc", 360, refresh, rs.fetch_pboc_liquidity,
+                                   cache_version=PBOC_CACHE_VERSION)
 
 
 async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, suffix: str = "",
                             cache_version: int | None = None):
     """async 版通用缓存：TTL 内返回缓存，否则 await producer 并落盘。
     抓取失败时若有旧缓存则返回旧数据并标记 stale，否则抛 502。
-    cache_version 仅央行显式使用：版本不匹配的旧口径缓存即使 TTL 内也触发重抓，
+    版本不匹配的旧口径缓存即使 TTL 内也触发重抓，
     重抓失败时旧缓存标 legacy（旧口径未核），不覆盖旧缓存文件。"""
+    # 口径变更后隔离旧的资金流、榜单、净值和季度比较数据。
+    if name in {"funds", "rankings", "moneyflow"} or name.startswith("holdings_"):
+        cache_version = 2
     RESEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = RESEARCH_CACHE_DIR / f"research_{name}{suffix}.json"
     if not refresh and cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             fetched = datetime.strptime(cached.get("fetchedAt", ""), "%Y-%m-%d %H:%M:%S")
-            fresh = (datetime.now() - fetched).total_seconds() < ttl_minutes * 60
+            fresh = 0 <= (datetime.now() - fetched).total_seconds() < ttl_minutes * 60
+            if name == "pboc" and cache_version == PBOC_CACHE_VERSION:
+                fresh = fresh and cached["today"]["date"] == datetime.now(SHANGHAI).date().isoformat()
             version_ok = cache_version is None or cached.get("cache_version") == cache_version
             if fresh and version_ok:
                 return cached
@@ -1004,6 +1039,10 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
             pass
     try:
         result = await produce()
+        if cache_version is not None:
+            result["cache_version"] = cache_version
+        if name == "moneyflow" and result.get("valid_count") == 0:
+            raise RuntimeError("没有可核对的成交额和资金流记录")
     except Exception as e:
         if cache_file.exists():
             try:
@@ -1011,6 +1050,8 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
                 cached["stale"] = True
                 cached["error"] = str(e)[:120]
                 if cache_version is not None and cached.get("cache_version") != cache_version:
+                    if name != "pboc":
+                        raise ValueError("旧数据与当前字段不兼容")
                     cached["legacy"] = True
                     cached["error"] = "旧口径缓存（未经统一事件账核对，仅供参考）；" + str(e)[:90]
                 return cached

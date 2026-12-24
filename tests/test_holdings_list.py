@@ -103,21 +103,82 @@ def test_ssr_orders_by_numeric_weight_without_prioritizing_risk(holdings):
     assert re.search(r'class="alert-band" href="#pos-600001"', html)
     assert set(result.charts) == set(result.rows)
     assert set(result.charts.values()) == {None}
-    assert len(result.headers) == 7
+    assert len(result.headers) == 6
 
 
-def test_ssr_keeps_financial_values_and_distinguishes_zero_from_unknown(holdings):
+def test_home_omits_amounts_and_returns_even_from_attributes(holdings):
     seed(holdings)
     html = render(holdings)
     rows = Holdings(html).rows
-    for code, pnl, day in [('600002', 1000, 1), ('600001', -1500, -3), ('600003', 0, 0)]:
-        assert float(rows[code]['data-pnl']) == pnl
+    for code, day in [('600002', 1), ('600001', -3), ('600003', 0)]:
         assert float(rows[code]['data-change']) == day
     assert float(rows['600004']['data-weight']) == 0
-    assert rows['600004']['data-pnl'] == ''
-    assert all(rows['600005'][f'data-{key}'] == '' for key in ('pnl', 'weight', 'change'))
-    for text in ('+1,000.00', '+100.00%', '-1,500.00', '-60.00%', '0.00%', '未收到报价', '未录入成本', '无盈亏对比'):
+    assert rows['600002']['data-weight'] == rows['600003']['data-weight']
+    assert all(rows['600005'][f'data-{key}'] == '' for key in ('weight', 'change'))
+    assert all('data-pnl' not in r for r in rows.values())
+    assert all(int(r['data-weight'] or 0) <= len(rows) for r in rows.values())
+    for text in ('+1,000.00', '+100.00%', '-1,500.00', '-60.00%', '25.000',
+                 '持仓盈亏', '总市值', '总盈亏', '浮亏', 'data-pnl', 'position-edit-data',
+                 '"cost_price":', '"principal":', '"quantity":'):
+        assert text not in html
+    for text in ('0.00%', '未收到报价', '日涨跌', '仓位'):
         assert text in html
+
+
+def test_edit_only_loads_financial_values_with_valid_session(holdings):
+    seed(holdings)
+    async def run():
+        path = '/api/positions/edit-data'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=holdings.main.app),
+                                     base_url='https://testserver') as client:
+            assert (await client.get(path)).status_code == 403
+            await sign_in(client, holdings.main)
+            r = await client.get(path)
+            assert 'no-store' in r.headers['cache-control']
+            assert r.json()['account']['principal'] == 300000
+            positions = {p['code']:p for p in r.json()['positions']}
+            assert positions['600001']['quantity'] == 100
+            assert positions['600001']['cost_price'] == 25
+            assert not any('pnl' in p for p in positions.values())
+            bad = {'positions': [positions['600001']] * 2}
+            assert (await client.post('/api/positions/manual', json=bad)).status_code == 400
+            assert (await client.get(path)).json() == r.json()
+            old = await client.get('/?pwd=deprecated&update=1')
+            assert old.status_code == 303 and old.headers['location'] == '/?update=1'
+            assert old.headers['referrer-policy'] == 'no-referrer'
+            assert 'no-store' in (await client.get('/')).headers['cache-control']
+    asyncio.run(run())
+
+
+def test_quote_failure_and_zero_quantity_do_not_break_the_list(holdings, monkeypatch):
+    seed(holdings)
+    with closing(holdings.db.get_db()) as conn, conn:
+        conn.execute("UPDATE positions SET cost_price=10 WHERE code='600004'")
+
+    async def timeout(codes):
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(holdings.main, 'fetch_realtime_tencent', timeout)
+    html = render(holdings)
+    assert '显示上次行情' in html and len(Holdings(html).rows) == 7
+    assert holdings.row('600001')['latest_price'] == 10
+    assert '日涨跌达到 ±3% 复查线' not in html
+
+
+def test_new_changes_require_a_quote_from_today(holdings, monkeypatch):
+    seed(holdings)
+    today = holdings.main.datetime.now(holdings.main.SHANGHAI).strftime('%Y%m%d')
+
+    async def quotes(codes):
+        return {
+            '600001': {'latest_price': 10, 'change_pct': -3, 'quote_time': today + '101500'},
+            '600007': {'latest_price': 10, 'change_pct': 4, 'quote_time': '20010102150000'},
+        }
+
+    monkeypatch.setattr(holdings.main, 'fetch_realtime_tencent', quotes)
+    html = render(holdings)
+    section = html.split('id="triage-changes-title"', 1)[1].split('</section>', 1)[0]
+    assert '低仓高风险' in section and '大仓乙' not in section
 
 
 def test_ssr_delivers_collapsed_details_and_existing_edit_entry(holdings):
@@ -125,8 +186,8 @@ def test_ssr_delivers_collapsed_details_and_existing_edit_entry(holdings):
     html = render(holdings)
     assert 'aria-controls="holding-detail-600001"' in html
     assert re.search(r'id="holding-detail-600001"[^>]*\bhidden\b', html)
-    for text in ('测试行业', '25.000', '补仓前需另行核实趋势与仓位依据', '离线公告', 'https://example.invalid/news', 'MA20',
-                 'data-open-position-modal', 'data-position-modal', 'position-edit-data'):
+    for text in ('测试行业', '补仓前需另行核实趋势与仓位依据', '离线公告', 'https://example.invalid/news', 'MA20',
+                 'data-open-position-modal', 'data-position-modal'):
         assert text in html
 
 
@@ -136,9 +197,9 @@ def test_triage_names_missing_cost_and_keeps_unknown_distinct_from_zero(holdings
         conn.execute("UPDATE positions SET quantity=100, cost_price=0 WHERE code='600004'")
     html = render(holdings)
     for text in ('新变化', '数据待补', '原有风险', '零股无成本（600004）',
-                 '相关盈亏显示为「—」而非 0', '去补录成本'):
+                 '尚未录入成本', '去补录成本'):
         assert text in html
-    assert Holdings(html).rows['600004']['data-pnl'] == ''
+    assert 'data-pnl' not in Holdings(html).rows['600004']
 
 
 def test_nonholding_chart_uses_requested_symbol_and_same_rule_link(holdings, monkeypatch):
@@ -194,3 +255,47 @@ def test_home_serves_versioned_holdings_assets(holdings):
                 assert asset.content
 
     asyncio.run(run())
+
+
+def test_regime_rechecks_close_weekend_and_current_pool(holdings, monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from app.services import market
+    from test_home_daily_kline import bars_ending, LATEST
+
+    m = holdings.main
+    monkeypatch.setattr(m, 'REGIME_CACHE_FILE', tmp_path / 'scan.json')
+    monkeypatch.setattr(m, 'STOCK_LIST', [{'symbol': '600099', 'name': '样本'}])
+    calls = []
+    async def daily(code, **kwargs):
+        calls.append(code)
+        return bars_ending(LATEST)
+    async def minute(*args, **kwargs):
+        raise httpx.ReadTimeout('offline')
+    monkeypatch.setattr(market, 'fetch_kline_tencent', daily)
+    monkeypatch.setattr(market, 'fetch_kline_sina_minute', minute)
+
+    def snapshot(day, hour, force=0):
+        holdings.now = datetime(2026, 12, day, hour - 8, tzinfo=timezone.utc)
+        return asyncio.run(m.regime_latest(None, refresh=force))
+
+    assert snapshot(3, 14)['stocks'][0]['label_30m'] == '无数据'
+    snapshot(3, 14)
+    assert len(calls) == 1
+    snapshot(3, 15)
+    assert len(calls) == 2
+    # Friday close can be reused on a Saturday when the daily bar is current.
+    from datetime import date
+    async def friday(code, **kwargs):
+        calls.append(code)
+        return bars_ending(date(2026, 12, 4))
+    monkeypatch.setattr(market, 'fetch_kline_tencent', friday)
+    snapshot(4, 16)
+    snapshot(5, 16)
+    assert len(calls) == 3
+    holdings.seed('600010')
+    assert len(snapshot(5, 16)['stocks']) == 2
+    with closing(holdings.db.get_db()) as conn, conn:
+        conn.execute("DELETE FROM positions WHERE code='600010'")
+    assert len(snapshot(5, 16)['stocks']) == 1
+    monkeypatch.setattr(market, 'fetch_kline_tencent', minute)
+    assert snapshot(5, 16, 1)['stale']

@@ -22,6 +22,15 @@ def install_login(app, templates, get_password):
     username = os.getenv("SITE_USERNAME", "").strip() or "admin"
     failures = deque(maxlen=1024)
 
+    @app.middleware("http")
+    async def private_pages(request, call_next):
+        response = await call_next(request)
+        if not request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "private, no-store"
+            # 同站表单需要 Origin 供来源校验。携带旧口令的地址只做无来源跳转。
+            response.headers.setdefault("Referrer-Policy", "no-referrer" if "pwd" in request.query_params else "same-origin")
+        return response
+
     def matches(value, expected):
         return secrets.compare_digest(value.encode(), expected)
 
@@ -53,6 +62,8 @@ def install_login(app, templates, get_password):
 
     @app.get("/login", include_in_schema=False)
     async def login_page(request: Request):
+        if "pwd" in request.query_params:
+            return RedirectResponse("/login", 303)
         return page(request)
 
     def secure_cookie(request):
@@ -101,6 +112,15 @@ def install_login(app, templates, get_password):
         response.delete_cookie(COOKIE)
         return response
 
+    class LegacyLink(Exception):
+        pass
+
+    @app.exception_handler(LegacyLink)
+    async def clean_legacy_link(request, exc):
+        # 旧书签只清理口令参数，绝不以它建立会话。
+        target = request.url.remove_query_params("pwd")
+        return RedirectResponse(target.path + ("?" + target.query if target.query else ""), 303)
+
     class LoginRequired(Exception):
         pass
 
@@ -114,6 +134,8 @@ def install_login(app, templates, get_password):
     def require_session(request: Request):
         token = request.cookies.get(COOKIE)
         if token and session("check", token):
+            if request.method == "GET" and "pwd" in request.query_params and not request.url.path.startswith("/api/"):
+                raise LegacyLink()
             if request.method not in ("GET", "HEAD"):
                 same_site(request)
             return

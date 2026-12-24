@@ -102,13 +102,19 @@
         .comparison-items { font-size: 12px; }
         .comparison-item {
             padding: 4px 0; border-bottom: 1px solid var(--line);
-            display: flex; justify-content: space-between; align-items: center;
+            line-height: 1.65;
         }
         .comparison-item:last-child { border-bottom: none; }
         .stock-name { font-weight: 600; color: var(--text); }
         .stock-code { color: var(--muted-2); font-size: 10px; margin-left: 4px; }
-        .change-up { color: var(--red); font-weight: 600; }
-        .change-down { color: var(--green); font-weight: 600; }
+        .fund-meta { font-size: 12px; line-height: 1.6; color: var(--muted-2); }
+        .fund-meta.up { color: var(--red); }
+        .data-table td.detail-cell { white-space: normal; }
+        .comparison-block { min-width: 0; overflow-wrap: anywhere; }
+        @media (max-width: 760px) {
+            .comparison-grid { grid-template-columns: 1fr; }
+            .holdings-grid { grid-template-columns: 1fr; }
+        }
         .no-data { color: var(--muted-2); font-style: italic; text-align: center; padding: 8px; }
         
         .loading-detail { text-align: center; padding: 20px; color: var(--muted-2); }
@@ -118,7 +124,7 @@
     <div class="page">
         <div class="header">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z M8.5 8l3.5 4.5L15.5 8 M12 12.5V17 M9 14.5h6 M9 16.5h6"/></svg> 长跑型基金经理跟踪</h1>
-            <p>朱少醒 · 郑希 · 杨金金 · 贾成东 —— 核心 A 份额基金净值（天天基金）</p>
+            <p>跟踪基金净值与十大重仓股（天天基金）</p>
             <p style="font-size:11px;opacity:0.8;margin-top:6px">点击基金行查看持仓详情和季度变化</p>
         <button type="button" class="theme-toggle" id="theme-toggle" aria-label="主题模式：自动/白天/黑夜三态切换" title="主题模式：自动/白天/黑夜三态切换"><svg class="tt-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg><svg class="tt-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
         <nav class="mobile-quicknav" aria-label="页面快捷导航">
@@ -133,10 +139,11 @@
             <button class="scan-btn" id="refresh" type="button">立即刷新</button>
         </div>
         <div class="kpi-row" id="kpi"></div>
+        <p class="fund-meta">经理姓名为历史跟踪对象，现任经理以基金公告为准。排名只比较最新净值日已披露涨跌的基金。</p>
         <div class="table-scroll">
 <table class="data-table">
             <thead>
-                <tr><th>经理</th><th>基金</th><th>单位净值</th><th>净值日期</th><th>累计净值</th><th>日涨跌</th><th>备注</th></tr>
+                <tr><th>历史跟踪经理</th><th>基金</th><th>单位净值</th><th>净值日期</th><th>累计净值</th><th>日涨跌</th><th>季度披露</th></tr>
             </thead>
             <tbody id="tbody"><tr><td colspan="7" class="loading">加载中...</td></tr></tbody>
         </table>
@@ -144,209 +151,149 @@
     </div>
     <script>
         let expandedFund = null;
-        
+        const escapeText = value => String(value ?? '').replace(/[&<>"']/g, c =>
+            ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+        const finite = value => value != null && String(value).trim() && Number.isFinite(Number(value));
+        const number = (v, digits = 2) => finite(v) ? Number(v).toFixed(digits) : '—';
+        const change = v => finite(v) ? (Number(v) > 0 ? '+' : '') + number(v) + '%' : '—';
+        const tone = v => Number(v) > 0 ? 'up' : (Number(v) < 0 ? 'down' : '');
+        const source = d => d.stale
+            ? '刷新失败，显示上次快照' + (d.fetchedAt ? ' · ' + d.fetchedAt : '')
+            : '更新于 ' + (d.fetchedAt || '未知时间');
+
         async function load(refresh = false) {
             const btn = document.getElementById('refresh');
+            const meta = document.getElementById('meta');
             btn.disabled = true;
             try {
-                const r = await fetch(`/api/research/funds` + (refresh ? '?refresh=1' : ''));
+                const r = await fetch('/api/research/funds' + (refresh ? '?refresh=1' : ''));
                 const d = await r.json();
-                if (!r.ok) throw new Error(d.detail || '加载失败');
+                if (!r.ok || !d.funds?.some(f => f.ok)) throw new Error('暂时无法获取净值，请稍后重试。');
                 render(d);
-                document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${d.fetchedAt} 的缓存数据` : `更新于 ${d.fetchedAt} · 净值通常交易日 18:00-20:00 确认`;
+                meta.textContent = source(d) + (d.rank_date
+                    ? ' · ' + d.rank_date + ' 同日有效涨跌 ' + d.rank_count + ' / ' + d.funds.length + ' 只'
+                    : ' · 旧版数据，暂停排名');
+                if (expandedFund) {
+                    const idx = d.funds.findIndex(f => f.code === expandedFund);
+                    if (idx >= 0) await toggleDetail(expandedFund, idx, refresh);
+                }
             } catch (e) {
-                document.getElementById('meta').textContent = '加载失败：' + e.message;
+                meta.textContent = '刷新失败，' + e.message;
+                const cell = document.querySelector('#tbody .loading');
+                if (cell) cell.textContent = '暂无净值数据，请重试。';
             } finally { btn.disabled = false; }
         }
-        
+
         function render(d) {
-            const chg = v => { const x = parseFloat(v); return isNaN(x) ? '-' : (x >= 0 ? '+' : '') + x.toFixed(2) + '%'; };
-            const cls = v => parseFloat(v) >= 0 ? 'up' : 'down';
-            document.getElementById('kpi').innerHTML = [
-                d.best ? `<div class="kpi"><div class="v ${cls(d.best.chg)}">${chg(d.best.chg)}</div><div class="l"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-7 M14 8h7v7"/></svg> 当日最强 ${d.best.name}</div></div>` : '',
-                d.worst ? `<div class="kpi"><div class="v ${cls(d.worst.chg)}">${chg(d.worst.chg)}</div><div class="l"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l6 6 4-4 7 7 M14 16h7V9"/></svg> 当日最弱 ${d.worst.name}</div></div>` : '',
-            ].join('');
-            
+            function kpi(label, fund) {
+                return `<div class="kpi"><div class="v ${tone(fund.chg)}">${change(fund.chg)}</div>
+                    <div class="l">${label} · ${escapeText(fund.name)}</div></div>`;
+            }
+            document.getElementById('kpi').innerHTML = d.rank_date && d.best && d.worst
+                ? kpi('同日最高', d.best) + kpi('同日最低', d.worst)
+                : '<div class="no-data">同日有效数据不足或涨跌相同，暂不排名。</div>';
             const rows = d.funds.map((f, idx) => {
-                if (!f.ok) {
-                    return `<tr><td>${f.manager}</td><td>${f.name}</td><td colspan="5" style="color:var(--red)">获取失败：${f.error}</td></tr>`;
-                }
-                
-                const mainRow = `
-                    <tr class="fund-row" data-code="${f.code}" data-idx="${idx}">
-                        <td><span class="mgr">${f.manager}</span></td>
-                        <td style="font-weight:600">${f.name}<div style="font-size:11px;color:var(--muted-2)">${f.code} · ${f.company}</div></td>
-                        <td style="font-weight:700">${f.nav || '-'}</td>
-                        <td>${f.nav_date || '-'}</td>
-                        <td>${f.acc_nav || '-'}</td>
-                        <td class="${cls(f.chg)}">${chg(f.chg)}</td>
-                        <td style="font-size:12px;color:var(--muted-2)">${f.note || ''}</td>
+                const metrics = f.ok
+                    ? `<td>${number(f.nav, 4)}</td>
+                       <td>${escapeText(f.nav_date)}${d.rank_date && f.nav_date !== d.rank_date ? '（未参与排名）' : ''}</td>
+                       <td>${number(f.acc_nav, 4)}</td>
+                       <td class="${tone(f.chg)}">${change(f.chg)}</td>`
+                    : '<td class="up" colspan="4">未取得有效净值</td>';
+                return `
+                    <tr class="fund-row" data-code="${escapeText(f.code)}" data-idx="${idx}">
+                        <td><span class="mgr">${escapeText(f.manager)}</span></td>
+                        <td><strong>${escapeText(f.name)}</strong>
+                            <div class="fund-meta">${escapeText(f.code)} · ${escapeText(f.company)}</div></td>
+                        ${metrics}
+                        <td><button class="scan-btn" type="button" aria-expanded="false" aria-controls="detail-${idx}">持仓</button></td>
                     </tr>
                     <tr class="detail-row" id="detail-${idx}">
                         <td colspan="7" class="detail-cell">
-                            <div class="detail-content" id="detail-content-${idx}">
-                                <div class="loading-detail">点击展开持仓详情...</div>
-                            </div>
+                            <div class="detail-content" id="detail-content-${idx}"></div>
                         </td>
-                    </tr>
-                `;
-                return mainRow;
+                    </tr>`;
             }).join('');
-            
             document.getElementById('tbody').innerHTML = rows;
-            
-            // 绑定点击事件
             document.querySelectorAll('.fund-row').forEach(row => {
-                row.addEventListener('click', () => {
-                    const code = row.dataset.code;
-                    const idx = row.dataset.idx;
-                    toggleDetail(code, idx);
-                });
+                row.addEventListener('click', () => toggleDetail(row.dataset.code, row.dataset.idx));
             });
         }
-        
-        async function toggleDetail(code, idx) {
+
+        async function toggleDetail(code, idx, refresh = false) {
             const detailRow = document.getElementById(`detail-${idx}`);
-            const isExpanded = detailRow.classList.contains('show');
-            
-            // 收起所有其他展开的行
-            document.querySelectorAll('.detail-row.show').forEach(r => {
-                r.classList.remove('show');
-            });
-            
-            if (!isExpanded) {
-                detailRow.classList.add('show');
-                expandedFund = code;
-                await loadHoldings(code, idx);
-            } else {
-                expandedFund = null;
-            }
-        }
-        
-        async function loadHoldings(code, idx) {
+            const wasOpen = detailRow.classList.contains('show');
+            document.querySelectorAll('.detail-row.show').forEach(r => r.classList.remove('show'));
+            document.querySelectorAll('.fund-row button').forEach(b => b.setAttribute('aria-expanded', 'false'));
+            expandedFund = wasOpen ? null : code;
+            if (wasOpen) return;
+            detailRow.classList.add('show');
+            detailRow.previousElementSibling.querySelector('button').setAttribute('aria-expanded', 'true');
             const container = document.getElementById(`detail-content-${idx}`);
-            container.innerHTML = '<div class="loading-detail">加载持仓数据中...</div>';
-            
+            const loading = document.createElement('div');
+            loading.className = 'loading-detail';
+            loading.textContent = '加载持仓数据中…';
+            container.replaceChildren(loading);
             try {
-                const r = await fetch(`/api/research/funds/holdings?fund_code=${code}`);
+                const r = await fetch(`/api/research/funds/holdings?fund_code=${encodeURIComponent(code)}`
+                    + (refresh ? '&refresh=1' : ''));
                 const data = await r.json();
-                
-                if (data.error) {
-                    container.innerHTML = `<div style="color:var(--red);text-align:center">加载失败：${data.error}</div>`;
-                    return;
-                }
-                
-                renderHoldings(container, data);
+                if (!r.ok || !data.holdings?.length) throw new Error('暂无有效持仓数据，请重试。');
+                if (loading.isConnected) renderHoldings(container, data);
             } catch (e) {
-                container.innerHTML = `<div style="color:var(--red);text-align:center">加载失败：${e.message}</div>`;
+                loading.textContent = '加载失败，' + e.message;
             }
         }
-        
+
         function renderHoldings(container, data) {
             const { holdings, quarter, date, comparison, prev_quarter } = data;
-            
-            if (!holdings || holdings.length === 0) {
-                container.innerHTML = '<div class="no-data">暂无持仓数据</div>';
-                return;
-            }
-            
+            const identity = stock => `<span class="stock-name">${escapeText(stock.name)}</span>
+                <span class="stock-code">${escapeText(stock.code)}</span>`;
             let html = `
                 <div class="detail-header">
-                    <div class="detail-title"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18 M7 15l3-4 3 2 4-6"/></svg> 最新持仓 (TOP ${holdings.length})</div>
-                    <div>
-                        <span class="quarter-badge">${quarter}</span>
-                        <span style="font-size:11px;color:var(--neutral-fg);margin-left:8px">${date}</span>
-                    </div>
+                    <div class="detail-title">前十大重仓股 · ${escapeText(date)}</div>
+                    <span class="quarter-badge">${escapeText(quarter)}</span>
                 </div>
-                <div class="holdings-grid">
-            `;
-            
-            // 持仓卡片
-            holdings.forEach(s => {
-                const barWidth = Math.min(s.ratio * 3, 100); // 最大宽度100%
+                <p class="fund-meta ${data.stale ? 'up' : ''}" role="status">${escapeText(source(data))}</p>
+                <div class="holdings-grid">`;
+            for (const stock of holdings) {
                 html += `
                     <div class="holding-card">
-                        <span class="holding-rank">${s.rank}</span>
-                        <span class="holding-name">${s.name}</span>
-                        <span class="holding-code">${s.code}</span>
-                        <span class="holding-ratio">${s.ratio}%</span>
-                        <div class="holding-bar">
-                            <div class="holding-bar-fill" style="width:${barWidth}%"></div>
-                        </div>
-                        <div style="margin-top:6px;font-size:11px;color:var(--neutral-fg)">
-                            持股 ${s.shares.toFixed(0)}万股 · 市值 ${s.market_value.toFixed(0)}万元
-                        </div>
-                    </div>
-                `;
-            });
-            
+                        <span class="holding-rank">${escapeText(stock.rank)}</span>${identity(stock)}
+                        <span class="holding-ratio">${number(stock.ratio)}%</span>
+                        <div class="holding-bar"><div class="holding-bar-fill" style="width:${number(stock.ratio)}%"></div></div>
+                        <div class="fund-meta">持股 ${number(stock.shares)} 万股 · 市值 ${number(stock.market_value)} 万元</div>
+                    </div>`;
+            }
             html += '</div>';
-            
-            // 季度变化
-            if (comparison) {
+            if (comparison && !data.legacy && comparison.changed.every(c => c.shares_diff != null)) {
+                const group = (label, stocks, detail) => `
+                    <div class="comparison-block">
+                        <div class="comparison-label">${label} · ${stocks.length}</div>
+                        <div class="comparison-items">${stocks.map(s => `<div class="comparison-item">
+                            <div>${identity(s)}</div>${detail(s)}</div>`).join('') || '<div class="no-data">无</div>'}
+                        </div>
+                    </div>`;
+                const listed = s => `<span>第 ${escapeText(s.rank)} 名 · 权重 ${number(s.ratio)}%</span>`;
+                const pair = (label, before, after, diff, unit) =>
+                    `<div>${label} <span class="${tone(diff)}">${number(before)} → ${number(after)} ${unit}</span></div>`;
                 html += `
                     <div class="comparison-section">
-                        <div class="comparison-title">
-                            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-7 M14 8h7v7"/></svg> 季度调仓 (${prev_quarter} → ${quarter})
-                        </div>
+                        <div class="comparison-title">${escapeText(prev_quarter)} → ${escapeText(quarter)}</div>
+                        <p class="fund-meta">仅比较两期前十名披露。名单进出及权重、股数变化不能直接证明买卖行为。</p>
                         <div class="comparison-grid">
-                `;
-                
-                // 新增
-                html += `<div class="comparison-block">
-                    <div class="comparison-label"><span style="color:var(--red)"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span> 新增 (${comparison.added.length}只)</div>
-                    <div class="comparison-items">`;
-                if (comparison.added.length > 0) {
-                    comparison.added.forEach(s => {
-                        html += `<div class="comparison-item">
-                            <span><span class="stock-name">${s.name}</span><span class="stock-code">${s.code}</span></span>
-                            <span class="change-up">${s.ratio}%</span>
-                        </div>`;
-                    });
-                } else {
-                    html += '<div class="no-data">无</div>';
-                }
-                html += `</div></div>`;
-                
-                // 退出
-                html += `<div class="comparison-block">
-                    <div class="comparison-label"><span style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg></span> 退出 (${comparison.removed.length}只)</div>
-                    <div class="comparison-items">`;
-                if (comparison.removed.length > 0) {
-                    comparison.removed.forEach(s => {
-                        html += `<div class="comparison-item">
-                            <span><span class="stock-name">${s.name}</span><span class="stock-code">${s.code}</span></span>
-                        </div>`;
-                    });
-                } else {
-                    html += '<div class="no-data">无</div>';
-                }
-                html += `</div></div>`;
-                
-                // 调仓
-                html += `<div class="comparison-block">
-                    <div class="comparison-label"><span style="color:var(--accent)"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6"/></svg></span> 调仓 (${comparison.changed.length}只)</div>
-                    <div class="comparison-items">`;
-                if (comparison.changed.length > 0) {
-                    comparison.changed.slice(0, 5).forEach(c => {
-                        const cls = c.diff > 0 ? 'change-up' : 'change-down';
-                        const arrow = c.diff > 0 ? '↑' : '↓';
-                        html += `<div class="comparison-item">
-                            <span><span class="stock-name">${c.name}</span><span class="stock-code">${c.code}</span></span>
-                            <span class="${cls}">${c.prev_ratio}% ${arrow} ${c.curr_ratio}%</span>
-                        </div>`;
-                    });
-                } else {
-                    html += '<div class="no-data">无</div>';
-                }
-                html += `</div></div>`;
-                
-                html += '</div></div>';
+                            ${group('进入前十（本期）', comparison.added, listed)}
+                            ${group('退出前十（上期）', comparison.removed, listed)}
+                            ${group('两期均在前十且有变化', comparison.changed, s =>
+                                pair('权重', s.prev_ratio, s.curr_ratio, s.diff, '%') +
+                                pair('持股', s.prev_shares, s.curr_shares, s.shares_diff, '万股'))}
+                        </div>
+                    </div>`;
+            } else {
+                html += '<p class="fund-meta">缺少可比的两期数据，暂不展示季度对比。</p>';
             }
-            
             container.innerHTML = html;
         }
-        
+
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();
     </script>

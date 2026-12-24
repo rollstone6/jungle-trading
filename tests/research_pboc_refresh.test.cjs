@@ -14,7 +14,7 @@ function fixture() {
     const elements = new Map();
     const el = id => {
         if (!elements.has(id)) elements.set(id, {
-            textContent: '', innerHTML: '', disabled: false, dataset: {},
+            textContent: '', innerHTML: '', disabled: false, dataset: {}, style: {},
             addEventListener(type, listener) { this[type + 'Listener'] = listener; },
             click() { if (!this.disabled) return this.clickListener(); },
         });

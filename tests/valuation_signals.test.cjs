@@ -41,10 +41,14 @@ test('real inline script switches method, rejects late responses, shows exact ma
   node('sel-method').value = 'rank_rebound';
   void node('sel-method').listeners.change();
   assert.equal(requests[1].q.get('method'), 'rank_rebound');
-  requests[1].reply(payloads.rank_rebound);
+  const snapshot = {...payloads.rank_rebound.snapshot, pe_date: '2024-01-31',
+    coverage_start: '2011-06-01', max_pe_age_days: 45, truncated: true};
+  requests[1].reply({...payloads.rank_rebound, snapshot});
   await settle();
   const candidate = payloads.rank_rebound.backtest;
   assert.equal(node('cmp-label').textContent, candidate.label);
+  assert.match(node('kpi-row').innerHTML, /PE 观测 · 2024-01-31/);
+  assert.match(node('valuation-coverage').textContent, /45 个自然日.*缺口.*2011-06-01/);
   assert.match(node('evt-tbody').innerHTML, /站上 MA60/);
   assert.match(node('evt-tbody').innerHTML, /100% → 0%/);
   assert.equal((node('strategy-tbody').innerHTML.match(/<tr/g) || []).length, 5);
@@ -61,7 +65,7 @@ test('real inline script switches method, rejects late responses, shows exact ma
   const retry = node('btn-run').listeners.click();
   requests[2].reply({detail: '测试超时'}, false);
   await retry;
-  assert.match(node('err-banner').textContent, /测试超时/);
+  assert.match(node('err-banner').textContent, /测试超时.*保留上次结果/);
   assert.equal(node('btn-run').disabled, false);
   assert.equal(rendered.length, 1);
 });

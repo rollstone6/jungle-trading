@@ -15,11 +15,11 @@
 
 ### 持仓工作台（`app/main.py`）
 
-- 📊 **账户概览** —— 本金、总资产、总市值、总盈亏、情绪天气指标
+- 📊 **持仓清单** 显示现价、日涨跌、仓位比例和风险分类。清单不展示金额与盈亏，打开编辑器后才读取本金、总资产、股数和成本。
 - 📈 **持仓管理** —— 多只股票持仓，腾讯财经实时行情每 15 分钟自动刷新
 - 🔍 **技术分析** —— 自绘 SVG K线图、MA5/10/20/60 均线系统、量比
 - 📰 **消息面** —— 东方财富公告自动抓取
-- ⚠️ **风控系统** —— 自动计算仓位风险、盈亏预警、单票风险等级
+- ⚠️ **风控系统** —— 自动计算仓位风险、风险复查提示、单票风险等级
 - 🤖 **AI 策略报告** —— 读取 `reports/` 下的 Markdown 报告并在页面展示
 - 🔬 **三套回测引擎** —— Backtrader（`app/services/backtest.py`）、Zipline（`zipline_backtest.py`）、vnpy（`vnpy_service.py`），经 `/backtest` 页面和 API 调用（懒加载，缺装返回 503）
 - 📊 **走势分类扫描**（`/regime`）—— 布林带带宽量化分类（挤压/趋势/区间/中性），日线+30分钟双周期共振
@@ -71,7 +71,7 @@ python scripts/run.py
 python -m app.cli        # 交互式菜单：1-8 扫描，9 回测，10 筹码分析
 ```
 
-> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。页面和 API 只接受登录会话，旧版带密码链接已失效。
+> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。页面和 API 只接受登录会话，旧版带密码链接无法登录。升级旧部署时，建议一并更换 `SITE_PASSWORD` 并使用无参数的首页地址。
 
 单独跑回测（两种方式都可以，均在仓库根目录执行）：
 
@@ -130,12 +130,13 @@ jungle-trading/
 └── requirements.txt                # 统一依赖清单
 ```
 
-### scripts/ 脚本清单（17 个）
+### scripts/ 常用脚本
 
 以当前代码为准盘点；除标注外均在仓库根目录执行，`python` 指 `/opt/hermes-agent/.venv/bin/python`。
 
 | 脚本 | 用途 | 走网络 | 运行命令 |
 |---|---|---|---|
+| `deploy_guard.py` | 发布前检查、快进更新、匿名检查登录入口 | 是（Git 远端或指定站点） | `python scripts/deploy_guard.py check --repo .` |
 | `run.py` | 启动 uvicorn Web 服务（端口 8090，--reload） | 否（启动本身；服务运行时拉行情） | `python scripts/run.py` |
 | `refresh.py` | 定时刷新全部持仓行情+公告，写 SQLite（首次自动建库建表） | 是（腾讯实时/百度K线+腾讯降级/东财公告） | `python scripts/refresh.py` |
 | `refresh_etf.py` | 定时刷新 ETF 申购净流入（份额法，沪深交易所官方数据），写 `data/etf_flow.json`、`data/etf_share_snap.json` | 是（akshare/httpx 交易所接口） | `python scripts/refresh_etf.py` |
@@ -154,6 +155,25 @@ jungle-trading/
 | `build_breadth_seed.py` | 将研究所得 breadth_daily.csv 转成情绪广度种子缓存，避免重复拉取长历史 | 是（akshare 拉一次成分股列表） | `python scripts/build_breadth_seed.py <breadth_daily.csv路径>` |
 | `data_maintenance.py` | data/ 文件体检、过期缓存备份清理与白名单快照提交辅助；默认 dry-run | 否 | `python scripts/data_maintenance.py [--apply] [--commit-snapshots]` |
 | `pboc_bo_live_check.py` | 在线核查央行买断式逆回购公告列表、正文解析与已知锚点，失败非零退出 | 是（央行官网） | `python scripts/pboc_bo_live_check.py` |
+
+### 自动部署接入
+
+合并代码不会更改服务器上的定时任务。首次接入时先暂停原有任务，从已核对的提交中将 `scripts/deploy_guard.py` 单独放到工作树外。这样旧部署即使尚未包含此文件，也能先检查再更新。脚本只依赖 Python 3.10 及以上版本、标准库和 Git。
+
+1. 确认目标目录的 `origin`、分支和现场备份。设置 `GUARD` 为上述脚本路径，`APP_DIR` 为工作树根目录。运行 `python "$GUARD" check --repo "$APP_DIR"`。它会拉取远端引用，列出本地修改、冲突及其他未跟踪文件，成功时向标准输出写入目标提交 SHA。工作树保持原样。
+2. 核对回滚遗留文件的内容和来源。只将确认属于回滚的文件按原相对路径备份到工作树外，核对副本后再隔离，重新执行检查。保留 `.env`、持仓数据库、运行数据和未确认的文件。不要批量清理或强制重置工作树。已跟踪的 ETF 快照如有变动也会阻止更新，需单独核对。
+3. 定时任务应在同一把部署锁内依次执行下列步骤。示例中的 `RESTART` 是运维已经验证过的服务重启脚本路径。拉取、冲突检测、快进或版本核对失败时，立即退出并保留当前服务。首次发布可为 `check` 额外指定 `--expected` 和审核过的完整提交 SHA。
+
+```bash
+set -eu
+: "${GUARD:?}" "${APP_DIR:?}" "${RESTART:?}"
+target=$(python "$GUARD" check --repo "$APP_DIR") || exit 1
+python "$GUARD" sync --repo "$APP_DIR" --expected "$target" || exit 1
+"$RESTART" || exit 1
+python "$GUARD" health --url http://127.0.0.1:8090 --attempts 10 || exit 1
+```
+
+按实际监听地址调整端口。验活只对新版生效，要求匿名访问首页返回 303 且跳转至 `/login`，随后登录页返回 200 并包含登录表单。验活失败时应告警并检查服务日志。工具不自动回滚，也不修改计划任务。首次人工发布成功并复核运行版本后再恢复定时任务。
 
 ### data/ 目录说明
 
@@ -205,13 +225,14 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 |---|---|---|
 | GET | `/` | 主页面 |
 | GET | `/?update=1` | 维护模式（更新持仓） |
+| GET | `/api/positions/edit-data` | 登录后打开编辑器时按需读取持仓和账户数据 |
 | POST | `/api/positions/manual` | 手动更新持仓 |
 | GET | `/api/reports/strategies?date=YYYY-MM-DD` | 获取 AI 策略报告 |
 | GET | `/backtest` | 回测页面 |
 | GET | `/api/backtest/strategies` | 列出可用回测策略 |
 | POST | `/api/backtest/run` | 运行回测 |
 | GET | `/regime` | 走势分类扫描页 |
-| GET | `/api/regime/latest?refresh=1` | 全池走势分类（当日缓存落盘 `data/regime_scan.json`） |
+| GET | `/api/regime/latest?refresh=1` | 全池走势分类（盘中缓存 15 分钟，收盘后重新获取。缓存文件为 `data/regime_scan.json`） |
 | GET | `/research` | 研究中心入口（基金/排行/资金流/央行/估值 5 子页） |
 | GET | `/api/research/{funds\|rankings\|moneyflow\|pboc\|valuation}?refresh=1` | 研究数据接口（当日缓存；央行旧版本缓存自动失效） |
 | GET | `/api/etf-moneyflow` | ETF 资金流向数据 |
@@ -273,7 +294,7 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 仓库没有 pytest.ini / pyproject.toml，但 `tests/test_*.py` 可由 pytest 直接收集，前端回归使用 Node 内置测试运行器。日常改代码优先跑离线测试，再按需跑网络冒烟。
 
 - **Python 离线回归**：`python -m pytest tests/ -q`。央行修复的专项回归可单独运行 `python -m pytest tests/test_pboc_parse.py tests/test_pboc_ledger.py -q`，覆盖公告解析、预告去重、有效到期日顺延、最近 5 个交易日窗口及已知日期对账。完整测试依赖以 `requirements.txt` 为准；精简环境若缺 duckdb/vectorbt 等重依赖，应先补齐依赖，不要把 import 失败当作测试通过。
-- **Node 前端离线回归**：`node --test tests/research_pboc_refresh.test.cjs tests/pboc_day_detail.test.cjs tests/holdings_list.test.cjs`，覆盖央行刷新、逐日来源明细与持仓清单交互。
+- **Node 前端离线回归**：`node --test tests/*.test.cjs`，覆盖央行刷新、逐日来源明细与持仓清单交互。
 - **ma_cross 独立自检**：`python scripts/test_ma_cross.py` —— 合成数据、无网络；stub 掉 vectorbt/duckdb 冷导入，仅需 numpy/pandas。全部通过打印 `ALL OK` 且退出码 0。
 - **走网络冒烟**：`python tests/test_backtest.py` —— 拉 603629 日K（百度股市通，403 时自动降级腾讯）→ 跑 ma/macd 两个 Backtrader 回测并打印指标。取数失败或任一策略失败时退出码为 1。pytest 默认使用合成日线验证两个策略，不访问网络。上游数据源失败 2 次即停，勿反复重试。
 - **央行官网在线核查**：`python scripts/pboc_bo_live_check.py`，真抓公告并断言解析锚点；上游失败会非零退出，不使用静默兜底。

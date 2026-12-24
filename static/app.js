@@ -94,13 +94,14 @@ function bindManualPositionForm() {
   const submitBtn = form.querySelector("[data-pm-submit]");
   const draftBar = form.querySelector("[data-pm-draft]");
 
-  // 服务端注入的当前持仓/账户/股票池
-  const EDIT = (() => {
-    try { return JSON.parse(document.getElementById("position-edit-data").textContent); }
-    catch (e) { return { account: {}, positions: [], pool: [] }; }
-  })();
-  const ORIGINAL = new Map(EDIT.positions.map((p) => [p.code, p]));
-  const POOL = EDIT.pool || [];
+  // 每次打开时读取。加载期间、失败和关闭后均不可提交空表。
+  const loadBox = modal.querySelector("[data-pm-load]");
+  const status = loadBox.querySelector("[data-pm-status]");
+  const retry = loadBox.querySelector("[data-pm-retry]");
+  const ORIGINAL = new Map();
+  let POOL = [];
+  let editRequest = null;
+  let saving = false;
   const DRAFT_KEY = "jungle-pm-draft-v1";
 
   let searchTimer = null;
@@ -153,7 +154,7 @@ function bindManualPositionForm() {
 
   // ---- 快捷股票池 ----
   function renderPool() {
-    if (!poolBox || !POOL.length) return;
+    if (!poolBox) return;
     poolBox.innerHTML = POOL.map((s) =>
       `<button type="button" class="pm-pool-chip" data-pool-code="${s.code}" data-pool-name="${pmEsc(s.name)}">${pmEsc(s.name)}</button>`
     ).join("");
@@ -409,30 +410,73 @@ function bindManualPositionForm() {
   });
 
   // ---- 打开/关闭 ----
-  function fillServerState() {
-    rows.innerHTML = "";
-    ORIGINAL.forEach((p) => rows.appendChild(createPositionRow(p)));
-    form.elements.principal.value = EDIT.account?.principal ?? "";
-    form.elements.total_asset.value = EDIT.account?.total_asset ?? "";
+  function fillServerState(data) {
+    if (!data?.account || !Array.isArray(data.positions) || !Array.isArray(data.pool)
+        || !Number.isFinite(data.account.principal) || !Number.isFinite(data.account.total_asset)
+        || data.positions.some(p => !p?.code || !Number.isFinite(p.quantity) || !Number.isFinite(p.cost_price))) {
+      throw new Error("持仓数据不完整，请重新加载。");
+    }
+    ORIGINAL.clear();
+    for (const p of data.positions) ORIGINAL.set(p.code, p);
+    POOL = data.pool;
+    renderPool();
+    rows.replaceChildren(...data.positions.map(createPositionRow));
+    form.elements.principal.value = data.account.principal;
+    form.elements.total_asset.value = data.account.total_asset;
     updateChanges();
+    loadDraft();
   }
 
-  function openModal() {
-    if (!modal) return;
-    fillServerState();
-    loadDraft();
+  async function openModal() {
+    if (editRequest || saving || !form.hidden) return;
+    const request = new AbortController();
+    editRequest = request;
     modal.hidden = false;
     document.body.classList.add("modal-open");
-    searchInput.focus();
+    status.textContent = "正在读取持仓…";
+    retry.hidden = true;
+    loadBox.hidden = false;
+    modal.querySelector("[data-close-position-modal]").focus();
+    try {
+      const response = await fetch(apiUrl("/api/positions/edit-data"), {
+        cache: "no-store", signal: request.signal,
+      });
+      if (response.status === 403 || response.status === 401) throw new Error("登录已过期，请刷新页面重新登录。");
+      if (!response.ok) throw new Error("读取持仓失败，请重试。");
+      const data = await response.json();
+      if (request !== editRequest) return;
+      fillServerState(data);
+      loadBox.hidden = true;
+      form.hidden = false;
+      searchInput.focus();
+    } catch (error) {
+      if (request !== editRequest) return;
+      status.textContent = error.message || "读取持仓失败，请重试。";
+      retry.hidden = false;
+      retry.focus();
+    } finally {
+      if (request === editRequest) editRequest = null;
+    }
   }
 
   function closeModal() {
-    if (!modal) return;
-    modal.hidden = true;
+    editRequest?.abort();
+    editRequest = null;
+    modal.hidden = form.hidden = submitBtn.disabled = true;
     document.body.classList.remove("modal-open");
+    clearTimeout(searchTimer);
+    searchSeq++;
     closeSuggest();
+    form.reset();
+    rows.replaceChildren();
+    ORIGINAL.clear();
+    POOL = [];
+    changesBox.textContent = "";
+    draftBar.hidden = true;
+    delete draftBar.dataset.draft;
   }
 
+  retry.addEventListener("click", openModal);
   document.querySelectorAll("[data-open-position-modal]").forEach((b) => b.addEventListener("click", openModal));
   modal?.querySelectorAll("[data-close-position-modal]").forEach((b) => b.addEventListener("click", closeModal));
   if (modal) {
@@ -466,6 +510,7 @@ function bindManualPositionForm() {
   // ---- 提交 ----
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (modal.hidden || form.hidden || editRequest || saving) return;
     const items = collectRows();
     const err = validate(items);
     if (err) { showToast(err); return; }
@@ -483,6 +528,7 @@ function bindManualPositionForm() {
       })),
     };
     submitBtn.disabled = true;
+    saving = true;
     submitBtn.textContent = "保存中…";
     try {
       const response = await fetch(apiUrl("/api/positions/manual"), {
@@ -498,26 +544,17 @@ function bindManualPositionForm() {
       window.setTimeout(() => window.location.reload(), 1200);
     } catch (error) {
       showToast(error.message || "持仓更新失败，请检查输入。");
-      submitBtn.disabled = false;
+      saving = false;
+      submitBtn.disabled = form.hidden;
       submitBtn.textContent = "保存变更";
     }
   });
-
-  renderPool();
 
   // 维护模式直达：/?update=1 自动打开弹窗（成本补录横幅链接）
   if (new URLSearchParams(window.location.search).get("update") === "1") openModal();
 }
 
 bindManualPositionForm();
-
-function formatCnDateTime(value) {
-  if (!value) return "暂无同步时间";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const cn = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Shanghai" }));
-  return `${cn.getFullYear()}-${pad(cn.getMonth() + 1)}-${pad(cn.getDate())} ${pad(cn.getHours())}:${pad(cn.getMinutes())}:${pad(cn.getSeconds())}`;
-}
 
 function bindReportDatePicker() {
   const control = document.querySelector("[data-report-date-control]");
@@ -533,8 +570,9 @@ function bindReportDatePicker() {
       .map((item) => item.trim())
       .filter(Boolean),
   );
-  let activeDate = parseIsoDate(control.dataset.currentDate) || new Date();
+  const activeDate = parseIsoDate(control.dataset.currentDate) || new Date();
   let activeMonth = new Date(activeDate.getFullYear(), activeDate.getMonth(), 1);
+  let requestId = 0;
 
   function parseIsoDate(value) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
@@ -589,36 +627,46 @@ function bindReportDatePicker() {
   }
 
   async function loadReport(dateKey) {
-    if (!dateKey) return;
+    if (!availableDates.has(dateKey)) return;
+    const id = ++requestId;
     content.classList.add("loading");
-    showToast("正在切换 AI 策略报告...");
+    if (timeLabel) timeLabel.textContent = `正在加载 ${dateKey} 的报告…`;
     try {
       const response = await fetch(apiUrl(`/api/reports/strategies?date=${encodeURIComponent(dateKey)}`));
       const payload = await response.json().catch(() => ({}));
+      if (id !== requestId) return;
       if (!response.ok) throw new Error(payload.detail || "报告读取失败。");
-      if (!payload.combined) throw new Error("当天没有 AI 报告。");
+      if (!payload.combined?.trim()) throw new Error("当天没有 AI 报告。");
       content.innerHTML = payload.combined;
       control.dataset.currentDate = dateKey;
-      activeDate = parseIsoDate(dateKey) || activeDate;
+      button.textContent = `报告日期 ${dateKey}`;
       if (timeLabel) {
-        timeLabel.textContent = formatCnDateTime(payload.updated_at);
+        timeLabel.textContent = payload.updated_at ? `更新于 ${payload.updated_at}` : "暂无同步时间";
       }
       renderCalendar();
-      showToast("AI 策略已切换。");
     } catch (error) {
-      showToast(error.message || "报告切换失败。");
+      if (id !== requestId) return;
+      const message = `${dateKey} 报告加载失败，请重新选择日期重试。`;
+      if (timeLabel) timeLabel.textContent = message;
+      showToast(error.message || message);
     } finally {
-      content.classList.remove("loading");
+      if (id === requestId) content.classList.remove("loading");
     }
   }
 
   renderCalendar();
+  loadReport(control.dataset.currentDate);
+
+  function showCalendar(open) {
+    calendar.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (open) placeCalendar();
+  }
 
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    calendar.hidden = !calendar.hidden;
-    if (!calendar.hidden) placeCalendar();
+    showCalendar(calendar.hidden);
   });
 
   calendar.addEventListener("click", (event) => {
@@ -636,12 +684,19 @@ function bindReportDatePicker() {
     }
     const dayButton = event.target.closest("[data-report-day]");
     if (!dayButton || dayButton.disabled) return;
-    calendar.hidden = true;
+    showCalendar(false);
     loadReport(dayButton.dataset.reportDay);
   });
 
   document.addEventListener("click", (event) => {
-    if (!control.contains(event.target)) calendar.hidden = true;
+    if (!calendar.hidden && !control.contains(event.target)) showCalendar(false);
+  });
+
+  control.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !calendar.hidden) {
+      showCalendar(false);
+      button.focus();
+    }
   });
 
   window.addEventListener("resize", () => {
@@ -1524,11 +1579,17 @@ async function loadETFFlow() {
     if (!listEl) return;
     try {
         const response = await fetch(apiUrl('/api/etf-moneyflow'));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        _etfData = data;
+        // 接口未提供行情时间。只记录本页读取时刻，切换标签时不重新计时。
+        _etfData = {...data, readAt: new Date().toLocaleString('zh-CN', {
+            timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        })};
         renderETFTab();
     } catch (err) {
         console.error('加载ETF资金流向失败:', err);
+        document.getElementById('etf-update-time').textContent = '读取失败';
         listEl.innerHTML = '<div class="etf-loading">加载失败，请刷新重试</div>';
     }
 }
@@ -1544,13 +1605,13 @@ function renderETFTab() {
     if (_etfTab === 'realtime') {
         const items = data.items || [];
         if (!items.length) {
+            timeEl.textContent = '暂无主力净流入数据';
             listEl.innerHTML = '<div class="etf-loading">暂无数据</div>';
             summaryEl.innerHTML = '';
             noteEl.textContent = '';
             return;
         }
-        const now = new Date();
-        timeEl.textContent = `更新于 ${now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} · 盘中实时（3分钟缓存）`;
+        timeEl.textContent = `页面读取于 ${data.readAt}（北京时间）`;
         const totalInflow = items.filter(x => x.main_net_inflow > 0).reduce((s, x) => s + x.main_net_inflow, 0);
         const top = items[0];
         summaryEl.innerHTML = `
@@ -1579,6 +1640,7 @@ function renderETFTab() {
     } else {
         const apply = data.apply;
         if (!apply || !apply.top_inflow || !apply.top_inflow.length) {
+            timeEl.textContent = '暂无申购数据';
             listEl.innerHTML = '<div class="etf-loading">申购数据未生成，等待每日刷新任务…</div>';
             summaryEl.innerHTML = '';
             noteEl.textContent = '';
@@ -1640,24 +1702,33 @@ loadETFFlow();
 // === 持仓走势分类（日线+30分钟双周期共振） ===
 async function loadPositionRegime(refresh = false) {
     const cards = Array.from(document.querySelectorAll('.holdings-row[data-code]'));
-    if (!cards.length) return;
     const posCodes = cards.map(c => c.dataset.code);
     const listEl = document.getElementById('regime-panel-list');
+    if (!listEl || listEl.dataset.scanning === '1') return;
     const timeEl = document.getElementById('regime-panel-time');
     const countEl = document.getElementById('regime-countbar');
     const alertEl = document.getElementById('regime-alerts');
     const poolEl = document.getElementById('regime-pool');
+    listEl.dataset.scanning = '1';
+    const rescan = document.getElementById('regime-rescan-btn');
+    if (rescan) {
+        rescan.disabled = true;
+        rescan.textContent = '扫描中…';
+    }
     try {
-        const response = await fetch(apiUrl('/api/regime/latest') + (refresh ? '&refresh=1' : ''));
+        const response = await fetch(apiUrl('/api/regime/latest' + (refresh ? '?refresh=1' : '')));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
+        if (!Array.isArray(data.stocks) || !data.stocks.length) throw new Error('暂无有效扫描结果');
         const byCode = {};
         (data.stocks || []).forEach(s => { byCode[s.code] = s; });
         const alertByCode = {};
         (data.alerts || []).forEach(a => { alertByCode[a.code] = a; });
 
         // 更新时间
-        if (data.fetchedAt) {
-            timeEl.textContent = `更新于 ${data.fetchedAt.slice(11, 16)}`;
+        if (timeEl) {
+            const stamp = data.fetchedAt || data.asOf || '未知时间';
+            timeEl.textContent = data.stale ? `扫描未完成，显示 ${stamp} 缓存` : `更新于 ${stamp}`;
         }
 
         // 0) 计数条：全池四分类统计 + 操作按钮
@@ -1671,12 +1742,10 @@ async function loadPositionRegime(refresh = false) {
                     <button type="button" class="regime-mini-btn" id="regime-rescan-btn">重新扫描</button>
                     <button type="button" class="regime-mini-btn" id="regime-pool-btn">股票池</button>
                 </span>`;
-            document.getElementById('regime-rescan-btn').addEventListener('click', (e) => {
-                e.currentTarget.disabled = true;
-                e.currentTarget.textContent = '扫描中...';
-                loadPositionRegime(true);
-            });
-            document.getElementById('regime-pool-btn').addEventListener('click', () => {
+            document.getElementById('regime-rescan-btn').addEventListener('click', () => loadPositionRegime(true));
+            const poolButton = document.getElementById('regime-pool-btn');
+            poolButton.disabled = !data.stocks.some(s => !posCodes.includes(s.code));
+            poolButton.addEventListener('click', () => {
                 if (!poolEl) return;
                 const show = poolEl.hidden;
                 poolEl.hidden = !show;
@@ -1719,8 +1788,8 @@ async function loadPositionRegime(refresh = false) {
 
         function esc(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; }
 
-        function chipHtml(s, al, isHeld) {
-            if (!s) return `<div class="vol-chip"><div class="vc-top"><span class="vc-name">计算中…</span></div></div>`;
+        function chipHtml(s, al, isHeld, code) {
+            if (!s) return `<div class="vol-chip"><div class="vc-top"><span class="vc-name">${esc(code)} · 暂无分类数据</span></div></div>`;
             const v = s.vol || {};
             const hasVol = v.hv20 != null;
             const grad = PALETTE.regimeGrad[s.regime] || PALETTE.regimeGrad.neutral;
@@ -1761,8 +1830,8 @@ async function loadPositionRegime(refresh = false) {
                 const rb = b.s ? (ORDER[b.s.regime] ?? 9) : 8;
                 return ra - rb;
             })
-            .map(({ code, s }) => chipHtml(s, alertByCode[code], true));
-        listEl.innerHTML = posChips.join('');
+            .map(({ code, s }) => chipHtml(s, alertByCode[code], true, code));
+        listEl.innerHTML = posChips.join('') || '<div class="etf-loading">暂无持仓，可查看股票池。</div>';
 
         // 1.5) 股票池其余票（默认折叠，点开渲染）
         function renderPool() {
@@ -1773,6 +1842,12 @@ async function loadPositionRegime(refresh = false) {
             poolEl.classList.add('regime-panel-list');
             poolEl.innerHTML = others.map(s => chipHtml(s, alertByCode[s.code], false)).join('');
             poolEl.dataset.rendered = '1';
+        }
+        if (poolEl) {
+            // 展开的股票池随新结果一起更新，折叠时丢弃旧内容，按需重绘。
+            delete poolEl.dataset.rendered;
+            poolEl.innerHTML = '';
+            if (!poolEl.hidden) renderPool();
         }
         // 2) 清单徽章与详情同步到双周期；筛选项和搜索词由清单保留。
         cards.forEach(card => {
@@ -1790,15 +1865,28 @@ async function loadPositionRegime(refresh = false) {
             if (sub) sub.textContent = `${s.label} · 日 K ${s.label_daily || '-'} / 30 分 ${s.label_30m || '-'}`;
             card.dataset.regime = s.label;   // 双周期结果同步给筛选条
         });
+        listEl.dataset.updated = '1';
         document.dispatchEvent(new Event('jt-holdings-regime'));
     } catch (err) {
         console.error('加载走势分类失败:', err);
-        listEl.innerHTML = '<div class="etf-loading">加载失败，稍后自动重试</div>';
-        if (countEl) countEl.innerHTML = '<span class="regime-not-ready">扫描数据未就绪 · <button type="button" class="regime-mini-btn" onclick="loadPositionRegime(true)">重试</button></span>';
+        if (timeEl) timeEl.textContent = listEl.dataset.updated ? '刷新失败，保留上次结果' : '扫描失败';
+        if (!listEl.dataset.updated) {
+            listEl.innerHTML = '<div class="etf-loading">走势分类暂不可用</div>';
+            if (countEl) {
+                countEl.innerHTML = '<button type="button" class="regime-mini-btn" id="regime-rescan-btn">重试</button>';
+                document.getElementById('regime-rescan-btn').addEventListener('click', () => loadPositionRegime(true));
+            }
+        }
         // 回退：保留 SSR 渲染的日线徽章
         document.querySelectorAll('.regime-badge[data-fallback]').forEach(b => {
             if (!b.textContent.trim()) b.textContent = b.dataset.fallback;
         });
+    } finally {
+        delete listEl.dataset.scanning;
+        if (rescan) {
+            rescan.disabled = false;
+            rescan.textContent = '重新扫描';
+        }
     }
 }
 

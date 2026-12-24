@@ -12,6 +12,7 @@ class Element {
     const classes = new Set();
     this.classList = {
       add: name => classes.add(name),
+      remove: name => classes.delete(name),
       contains: name => classes.has(name),
       toggle: (name, force) => force ? classes.add(name) : classes.delete(name),
     };
@@ -52,15 +53,15 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   const regimeList = new Element();
   const ids = new Map([['regime-panel-list', regimeList]]);
   const presets = [
-    ['600006', '主仓', '中性', '3000', '2', '100'],
-    ['600002', '同仓盈利', '趋势型', '1000', '1', '300'],
-    ['600003', '同仓平盘', '区间型', '1000', '0', '0'],
-    ['600001', '低仓高风险', '趋势型', '500', '-2', '-120'],
-    ['600005', '零仓', '中性', '0', '0', ''],
-    ['600004', '未报价', '中性', '', '', ''],
+    ['600006', '主仓', '中性', '3', '2'],
+    ['600002', '同仓甲', '趋势型', '2', '1'],
+    ['600003', '同仓乙', '区间型', '2', '0'],
+    ['600001', '低仓高风险', '趋势型', '1', '-2'],
+    ['600005', '零仓', '中性', '0', '0'],
+    ['600004', '未报价', '中性', '', ''],
   ];
-  const rows = presets.map(([code, name, regime, weight, change, pnl]) => {
-    const tr = new Element({ code, name, regime, weight, change, pnl });
+  const rows = presets.map(([code, name, regime, weight, change]) => {
+    const tr = new Element({ code, name, regime, weight, change });
     const group = new Element();
     const detail = new Element();
     const toggle = new Element();
@@ -93,7 +94,7 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
     return btn;
   });
   sort.value = 'weight';
-  const headers = ['weight', 'change', 'pnl'].map(key => {
+  const headers = ['weight', 'change'].map(key => {
     const header = new Element();
     ids.set('holdings-h-' + key, header);
     return header;
@@ -138,7 +139,7 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
     refresh(regimeByCode) {
       const refresh = context.loadPositionRegime();
       assert.ok(pending, 'existing regime loader must request its API');
-      pending({ json: async () => ({ stocks: Object.entries(regimeByCode).map(([code, label]) => ({
+      pending({ ok: true, json: async () => ({ stocks: Object.entries(regimeByCode).map(([code, label]) => ({
         code, label, label_daily: label, label_30m: '中性', regime: 'ranging', ma_dev_pct: 0,
       })) }) });
       return refresh;
@@ -159,32 +160,39 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   };
 }
 
-test('sorts by all three numeric fields; preserves zero, stable code ties, and last missing', () => {
+test('sorts by position rank and daily change, preserves zero, stable code ties, and last missing', () => {
   const f = fixture();
   assert.deepEqual(f.visible(), ['600006','600002','600003','600001','600005','600004']);
-  f.sort.value = 'pnl'; f.sort.fire('change');
-  assert.deepEqual(f.visible(), ['600002','600006','600003','600001','600004','600005']);
-  assert.equal(f.headers[2].getAttribute('aria-sort'), 'descending');
-  assert.equal(f.headers[0].getAttribute('aria-sort'), null);
   f.sort.value = 'change'; f.sort.fire('change');
   assert.deepEqual(f.visible(), ['600006','600002','600003','600005','600001','600004']);
+  assert.equal(f.headers[1].getAttribute('aria-sort'), 'descending');
+  assert.equal(f.headers[0].getAttribute('aria-sort'), null);
   f.sort.value = 'weight'; f.sort.fire('change');
   assert.deepEqual(f.visible(), ['600006','600002','600003','600001','600005','600004']);
   assert.deepEqual(f.fetches, []);
 });
 
-test('restores search and sort, then saves both controls when they change', () => {
+test('old profit sort preference falls back to weight without losing the query', () => {
   const f = fixture('all', '', { query: '同仓', sort: 'pnl' });
+  assert.equal(f.sort.value, 'weight');
+  assert.equal(f.search.value, '同仓');
+  assert.deepEqual(f.visible(), ['600002', '600003']);
+  assert.equal(f.headers[0].getAttribute('aria-sort'), 'descending');
+  assert.equal(f.headers[1].getAttribute('aria-sort'), null);
+});
+
+test('restores search and sort, then saves both controls when they change', () => {
+  const f = fixture('all', '', { query: '同仓', sort: 'change' });
   assert.equal(f.search.value, '同仓');
   assert.deepEqual(f.visible(), ['600002', '600003']);
   assert.deepEqual(f.root.querySelector('.holdings-table').groups.map(g => g.row.dataset.code),
-    ['600002', '600006', '600003', '600001', '600004', '600005']);
+    ['600006', '600002', '600003', '600005', '600001', '600004']);
   f.search.value = '60000'; f.search.fire('input');
-  f.sort.value = 'change'; f.sort.fire('change');
+  f.sort.value = 'weight'; f.sort.fire('change');
   assert.deepEqual(JSON.parse(f.localStorage.get('jungle-holdings-controls-v1')),
-    { query: '60000', sort: 'change' });
+    { query: '60000', sort: 'weight' });
   f.clear.fire('click');
-  assert.deepEqual(f.visible(), ['600006', '600002', '600003', '600005', '600001', '600004']);
+  assert.deepEqual(f.visible(), ['600006', '600002', '600003', '600001', '600005', '600004']);
 });
 
 test('combines search with the persisted trend; shows and clears no-match immediately', () => {
@@ -223,7 +231,7 @@ test('real asynchronous trend refresh preserves search, active filter and open d
   f.buttons[2].fire('click');
   assert.ok(f.visible().includes('600001'));
   assert.equal(hi.detail.hidden, false);
-  f.sort.value = 'pnl'; f.sort.fire('change');
+  f.sort.value = 'change'; f.sort.fire('change');
   assert.equal(hi.detail.hidden, false);
   assert.equal(f.rows.filter(r => !r.detail.hidden).length, 1);
   hi.toggle.fire('click');
@@ -288,4 +296,84 @@ test('initial hash location survives classification change; clicking a trend fil
   f.buttons[1].fire('click');
   assert.deepEqual(f.visible(), ['600002']);
   assert.deepEqual(f.fetches, ['/api/regime/latest']);
+});
+
+function editorFixture(search = '') {
+  const nodes = new Map();
+  function node(key) {
+    if (!nodes.has(key)) {
+      const el = new Element();
+      el.querySelector = node;
+      el.querySelectorAll = selector => selector.endsWith('-position-modal]') ? [node(selector)] : [];
+      el.replaceChildren = (...children) => { el.rows = children; };
+      nodes.set(key, el);
+    }
+    return nodes.get(key);
+  }
+  const doc = node('document'), win = node('window'), form = node('[data-manual-position-form]');
+  doc.body = new Element();
+  doc.createElement = () => new Element();
+  win.location = { search, origin: 'https://example.invalid' };
+  form.elements = { principal: new Element(), total_asset: new Element() };
+  form.reset = () => { for (const input of Object.values(form.elements)) input.value = ''; };
+  form.hidden = node('[data-position-modal]').hidden = node('[data-pm-submit]').disabled = true;
+  const requests = [];
+  const app = fs.readFileSync('static/app.js', 'utf8');
+  vm.runInNewContext(app.slice(app.indexOf('function apiUrl('), app.indexOf('bindManualPositionForm();') + 'bindManualPositionForm();'.length), {
+    document: doc, window: win, URL, URLSearchParams, AbortController, clearTimeout,
+    localStorage: { getItem: () => null },
+    fetch(url, options) { return new Promise(resolve => requests.push({ url, options, resolve })); },
+  });
+  return {
+    requests, node, form,
+    submit() { form.fire('submit', { preventDefault() {} }); },
+    async resolve(i, data, status = 200) {
+      requests[i].resolve({ ok: status === 200, status, json: async () => data });
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  };
+}
+
+test('the base stylesheet hides the pending editor even if holdings.css fails to load', () => {
+  const css = fs.readFileSync('static/styles.css', 'utf8');
+  assert.match(css, /\.manual-form\[hidden\]\s*\{[^}]*\bdisplay\s*:\s*none\b/);
+});
+
+test('editor fetches on demand and an incomplete response cannot submit an empty portfolio', async () => {
+  const f = editorFixture();
+  assert.equal(f.requests.length, 0);
+  f.node('[data-open-position-modal]').fire('click');
+  assert.equal(f.requests[0].url, 'https://example.invalid/api/positions/edit-data');
+  assert.equal(f.requests[0].options.cache, 'no-store');
+  assert.equal(f.form.hidden, true);
+  f.submit();
+  await f.resolve(0, {}, 503);
+  assert.equal(f.node('[data-pm-retry]').hidden, false);
+  assert.equal(f.form.hidden, true);
+  f.submit();
+  f.node('[data-pm-retry]').fire('click');
+  assert.equal(f.form.hidden, true);
+  await f.resolve(1, { positions: [] });
+  f.submit();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.form.hidden, true);
+  assert.equal(f.node('[data-pm-submit]').disabled, true);
+});
+
+test('update link opens the editor, closing drops account data and ignores late replies', async () => {
+  const f = editorFixture('?update=1');
+  const data = { account: { principal: 120, total_asset: 80 }, positions: [], pool: [] };
+  assert.equal(f.requests.length, 1);
+  f.node('[data-close-position-modal]').fire('click');
+  assert.ok(f.requests[0].options.signal.aborted);
+  f.node('[data-open-position-modal]').fire('click');
+  await f.resolve(1, data);
+  await f.resolve(0, { ...data, account: { principal: 999, total_asset: 999 } });
+  assert.equal(f.form.hidden, false);
+  assert.equal(f.form.elements.principal.value, 120);
+  f.node('[data-close-position-modal]').fire('click');
+  assert.equal(f.form.hidden, true);
+  assert.equal(f.form.elements.principal.value, '');
+  f.submit();
+  assert.equal(f.requests.length, 2);
 });
