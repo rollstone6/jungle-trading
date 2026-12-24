@@ -16,7 +16,7 @@
 .cost-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 @media (max-width: 760px) { .home-triage-grid { grid-template-columns: 1fr; gap: var(--sp-3); } }
 
-.modal-card .manual-form[hidden], .pm-load[hidden], .pm-load button[hidden] { display: none; }
+.pm-load[hidden], .pm-load button[hidden] { display: none; }
 .pm-load { display: flex; align-items: center; gap: var(--sp-3); padding: 14px; }
 
 /* One stock = one row group, so the detail row always travels with its summary. */

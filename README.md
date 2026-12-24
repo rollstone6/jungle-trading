@@ -130,12 +130,13 @@ jungle-trading/
 └── requirements.txt                # 统一依赖清单
 ```
 
-### scripts/ 脚本清单（17 个）
+### scripts/ 常用脚本
 
 以当前代码为准盘点；除标注外均在仓库根目录执行，`python` 指 `/opt/hermes-agent/.venv/bin/python`。
 
 | 脚本 | 用途 | 走网络 | 运行命令 |
 |---|---|---|---|
+| `deploy_guard.py` | 发布前检查、快进更新、匿名检查登录入口 | 是（Git 远端或指定站点） | `python scripts/deploy_guard.py check --repo .` |
 | `run.py` | 启动 uvicorn Web 服务（端口 8090，--reload） | 否（启动本身；服务运行时拉行情） | `python scripts/run.py` |
 | `refresh.py` | 定时刷新全部持仓行情+公告，写 SQLite（首次自动建库建表） | 是（腾讯实时/百度K线+腾讯降级/东财公告） | `python scripts/refresh.py` |
 | `refresh_etf.py` | 定时刷新 ETF 申购净流入（份额法，沪深交易所官方数据），写 `data/etf_flow.json`、`data/etf_share_snap.json` | 是（akshare/httpx 交易所接口） | `python scripts/refresh_etf.py` |
@@ -154,6 +155,25 @@ jungle-trading/
 | `build_breadth_seed.py` | 将研究所得 breadth_daily.csv 转成情绪广度种子缓存，避免重复拉取长历史 | 是（akshare 拉一次成分股列表） | `python scripts/build_breadth_seed.py <breadth_daily.csv路径>` |
 | `data_maintenance.py` | data/ 文件体检、过期缓存备份清理与白名单快照提交辅助；默认 dry-run | 否 | `python scripts/data_maintenance.py [--apply] [--commit-snapshots]` |
 | `pboc_bo_live_check.py` | 在线核查央行买断式逆回购公告列表、正文解析与已知锚点，失败非零退出 | 是（央行官网） | `python scripts/pboc_bo_live_check.py` |
+
+### 自动部署接入
+
+合并代码不会更改服务器上的定时任务。首次接入时先暂停原有任务，从已核对的提交中将 `scripts/deploy_guard.py` 单独放到工作树外。这样旧部署即使尚未包含此文件，也能先检查再更新。脚本只依赖 Python 3.10 及以上版本、标准库和 Git。
+
+1. 确认目标目录的 `origin`、分支和现场备份。设置 `GUARD` 为上述脚本路径，`APP_DIR` 为工作树根目录。运行 `python "$GUARD" check --repo "$APP_DIR"`。它会拉取远端引用，列出本地修改、冲突及其他未跟踪文件，成功时向标准输出写入目标提交 SHA。工作树保持原样。
+2. 核对回滚遗留文件的内容和来源。只将确认属于回滚的文件按原相对路径备份到工作树外，核对副本后再隔离，重新执行检查。保留 `.env`、持仓数据库、运行数据和未确认的文件。不要批量清理或强制重置工作树。已跟踪的 ETF 快照如有变动也会阻止更新，需单独核对。
+3. 定时任务应在同一把部署锁内依次执行下列步骤。示例中的 `RESTART` 是运维已经验证过的服务重启脚本路径。拉取、冲突检测、快进或版本核对失败时，立即退出并保留当前服务。首次发布可为 `check` 额外指定 `--expected` 和审核过的完整提交 SHA。
+
+```bash
+set -eu
+: "${GUARD:?}" "${APP_DIR:?}" "${RESTART:?}"
+target=$(python "$GUARD" check --repo "$APP_DIR") || exit 1
+python "$GUARD" sync --repo "$APP_DIR" --expected "$target" || exit 1
+"$RESTART" || exit 1
+python "$GUARD" health --url http://127.0.0.1:8090 --attempts 10 || exit 1
+```
+
+按实际监听地址调整端口。验活只对新版生效，要求匿名访问首页返回 303 且跳转至 `/login`，随后登录页返回 200 并包含登录表单。验活失败时应告警并检查服务日志。工具不自动回滚，也不修改计划任务。首次人工发布成功并复核运行版本后再恢复定时任务。
 
 ### data/ 目录说明
 

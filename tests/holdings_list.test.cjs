@@ -334,17 +334,25 @@ function editorFixture(search = '') {
   };
 }
 
+test('the base stylesheet hides the pending editor even if holdings.css fails to load', () => {
+  const css = fs.readFileSync('static/styles.css', 'utf8');
+  assert.match(css, /\.manual-form\[hidden\]\s*\{[^}]*\bdisplay\s*:\s*none\b/);
+});
+
 test('editor fetches on demand and an incomplete response cannot submit an empty portfolio', async () => {
   const f = editorFixture();
   assert.equal(f.requests.length, 0);
   f.node('[data-open-position-modal]').fire('click');
   assert.equal(f.requests[0].url, 'https://example.invalid/api/positions/edit-data');
   assert.equal(f.requests[0].options.cache, 'no-store');
+  assert.equal(f.form.hidden, true);
   f.submit();
   await f.resolve(0, {}, 503);
   assert.equal(f.node('[data-pm-retry]').hidden, false);
+  assert.equal(f.form.hidden, true);
   f.submit();
   f.node('[data-pm-retry]').fire('click');
+  assert.equal(f.form.hidden, true);
   await f.resolve(1, { positions: [] });
   f.submit();
   assert.equal(f.requests.length, 2);

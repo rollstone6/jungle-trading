@@ -386,6 +386,11 @@ main > details:not(.current-panel):not(.battle-panel):not(.buy-panel):not(.repor
   background: var(--panel-2);
 }
 
+/* 与 grid 在同一个样式表中生效，持仓数据加载前禁止显示空表单。 */
+.manual-form[hidden] {
+  display: none;
+}
+
 .account-input-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
