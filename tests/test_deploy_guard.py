@@ -141,3 +141,40 @@ def test_inherited_git_paths_cannot_redirect_sync(repos, tmp_path, monkeypatch):
     assert result.returncode != 0 and "GIT_DIR" in result.stderr
     assert (live / "app.py").read_text() == "old"
     assert (other / "app.py").read_text() == "new"
+
+
+@pytest.mark.parametrize("reverse, extra", [
+    (False, None), (True, None), (True, "notes.txt"), (True, "private.bak"),
+])
+def test_tracked_file_directory_transitions(repos, reverse, extra):
+    origin, live = repos
+    source, deployed = origin / "app.py", live / "app.py"
+    source.unlink()
+    source.mkdir()
+    (source / "module.py").write_text("module")
+    commit(origin)
+    if reverse:
+        git(live, "pull", "-q", "--ff-only", "origin", "main")
+        (source / "module.py").unlink()
+        source.rmdir()
+        source.write_text("flat")
+        commit(origin)
+        if extra:
+            (deployed / extra).write_text("local")
+
+    before = git(live, "rev-parse", "HEAD")
+    for command in ("check", "sync"):
+        result = guard(live, command)
+        if extra:
+            assert result.returncode != 0
+            assert (deployed / extra).read_text() == "local"
+        else:
+            assert result.returncode == 0, result.stderr
+        if extra or command == "check":
+            assert git(live, "rev-parse", "HEAD") == before
+            assert ((deployed / "module.py").read_text() == "module" if reverse
+                    else deployed.read_text() == "old")
+        else:
+            assert git(live, "rev-parse", "HEAD") == git(origin, "rev-parse", "HEAD")
+            assert (deployed.read_text() == "flat" if reverse
+                    else (deployed / "module.py").read_text() == "module")

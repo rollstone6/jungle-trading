@@ -52,16 +52,27 @@ def update(repo: Path, apply: bool, expected: str | None):
 
     dirty = paths("diff", "--name-only", "-z", "HEAD", "--")
     dirty.update(paths("diff", "--cached", "--name-only", "-z", "HEAD", "--"))
-    incoming = paths("ls-tree", "-rz", "--name-only", target) - paths("ls-tree", "-rz", "--name-only", before)
+    tracked = paths("ls-tree", "-rz", "--name-only", before)
+    incoming = paths("ls-tree", "-rz", "--name-only", target) - tracked
     conflicts = set()
     for name in incoming:
         # 包括 .gitignore 隐藏的文件、父路径被文件占用及失效的符号链接。
         entry = repo
         for part in Path(name).parts:
             entry = entry / part
-            if entry.is_symlink() or (entry.exists() and (entry == repo / name or not entry.is_dir())):
-                conflicts.add(str(entry.relative_to(repo)))
+            relative = str(entry.relative_to(repo))
+            if relative in tracked:
+                # 目标树中已有其子路径，原跟踪文件将由 Git 移除。脏文件由上方 diff 拦截。
                 break
+            if entry.is_symlink() or (entry.exists() and not entry.is_dir()):
+                conflicts.add(relative)
+                break
+            if relative == name and entry.is_dir():
+                if any(old.startswith(name + "/") for old in tracked):
+                    # 跟踪目录改成文件。只阻止本地额外内容，不使用排除规则以免漏掉忽略文件。
+                    conflicts.update(paths("ls-files", "--others", "-z", "--", f":(literal){name}/"))
+                else:
+                    conflicts.add(name)
 
     if not apply:
         others = paths("ls-files", "--others", "--exclude-standard", "-z") - conflicts
