@@ -127,3 +127,17 @@ def test_local_changes_block_sync(repos, state):
     assert git(live, "rev-parse", "HEAD") == before
     assert (live / ".gitignore").read_text() == "local"
     assert (live / "app.py").read_text() == "old"
+
+
+def test_inherited_git_paths_cannot_redirect_sync(repos, tmp_path, monkeypatch):
+    origin, live = repos
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(origin), str(other))
+    (origin / "app.py").write_text("next")
+    commit(origin)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    result = guard(live)
+    assert result.returncode != 0 and "GIT_DIR" in result.stderr
+    assert (live / "app.py").read_text() == "old"
+    assert (other / "app.py").read_text() == "new"

@@ -15,6 +15,12 @@ class Blocked(Exception):
 
 
 def update(repo: Path, apply: bool, expected: str | None):
+    # Git 钩子等调用方可能遗留仓库路径变量，其优先级高于 git -C。
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH"):
+        if key in os.environ:
+            raise Blocked(f"检测到 {key}，请在独立的部署环境中执行")
+
     def git(*args):
         try:
             return subprocess.run(
@@ -28,7 +34,8 @@ def update(repo: Path, apply: bool, expected: str | None):
     def paths(*args):
         return {os.fsdecode(p) for p in git(*args).split(b"\0") if p}
 
-    if not (repo / ".git").exists() or git("rev-parse", "--show-prefix").strip():
+    if (not (repo / ".git").exists()
+            or Path(os.fsdecode(git("rev-parse", "--show-toplevel").removesuffix(b"\n"))).resolve() != repo):
         raise Blocked("--repo 必须指定 Git 工作树根目录")
     if git("symbolic-ref", "--short", "HEAD").strip() != b"main":
         raise Blocked("当前分支不是 main")
