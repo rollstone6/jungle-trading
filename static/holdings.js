@@ -10,7 +10,8 @@
   const count = root.querySelector('[data-holdings-count]');
   const rows = [...root.querySelectorAll('.holdings-row')];
   const filters = [...root.querySelectorAll('.regime-filter .rf-btn')];
-  const headers = ['weight', 'change', 'pnl'].map(key => [key, root.querySelector('#holdings-h-' + key)]);
+  const sortKeys = ['weight', 'change'];
+  const headers = sortKeys.map(key => [key, root.querySelector('#holdings-h-' + key)]);
   const byAnchor = new Map(rows.map(row => ['#' + row.id, row]));
   const filterKey = 'jungle-rf-filter-v1';
   const controlsKey = 'jungle-holdings-controls-v1';
@@ -21,7 +22,7 @@
     if (filters.some(btn => btn.dataset.filter === saved)) regime = saved;
     const controls = JSON.parse(localStorage.getItem(controlsKey) || '{}');
     if (typeof controls.query === 'string') search.value = controls.query;
-    if (['weight', 'change', 'pnl'].includes(controls.sort)) sort.value = controls.sort;
+    sort.value = sortKeys.includes(controls.sort) ? controls.sort : 'weight';
   } catch (_) { /* Storage can be unavailable or contain an old value. */ }
   function saveControls() {
     try { localStorage.setItem(controlsKey, JSON.stringify({ query: search.value, sort: sort.value })); }

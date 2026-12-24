@@ -154,3 +154,28 @@ test('malformed details are rejected and previous snapshot retained', async () =
     assert.equal(el('refresh-status').dataset.state, 'error');
     assert.equal(el('rr').innerHTML, before);
 });
+
+test('missing announcements do not show a false zero or link to a prior day', async () => {
+    const { el, requests, showDay } = fixture();
+    const d = payload();
+    d.today = { date: '2026-12-09', inflow: null, maturity: 25 };
+    d.daily = [{ ...d.today, rr: null, bo: 0, net: null, cum: null,
+        future: false, confirmed: false, details: { inflow: [], maturity: [] } }];
+    d.rr_ops.unshift({ date: d.today.date, source: '招标公告' });
+    requests[0].reply(d);
+    await tick();
+    assert.match(el('refresh-status').textContent, /未收录今日公告/);
+    assert.match(el('state-tag').textContent, /不完整/);
+    assert.match(el('kpi').innerHTML, /showDay\('2026-12-09'\)/);
+    assert.doesNotMatch(el('kpi').innerHTML, /2026-12-07|-25/);
+    assert.equal(el('kpi').innerHTML.match(/待确认/g).length, 2);
+    assert.match(el('rr').innerHTML, /待确认/);
+    assert.doesNotMatch(el('rr').innerHTML, /零操作|\+-/);
+    showDay(d.today.date);
+    assert.match(el('day-detail').innerHTML, /合计待确认/);
+    assert.doesNotMatch(el('day-detail').innerHTML, /合计 - 亿/);
+    el('refresh').click();
+    requests[1].reply(payload());
+    await tick();
+    assert.equal(el('day-detail-card').style.display, 'none');
+});

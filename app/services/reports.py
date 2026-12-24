@@ -1,8 +1,20 @@
 """报告服务 - 读取本地 Markdown 报告"""
-from pathlib import Path
+import re
 from datetime import datetime
+from html import escape
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 REPORTS_DIR = Path(__file__).parent.parent.parent / "reports"
+
+
+def _report_day(value: str) -> str | None:
+    if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4})", value):
+        return None
+    try:
+        return datetime.strptime(value.replace("-", ""), "%Y%m%d").date().isoformat()
+    except ValueError:
+        return None
 
 
 def get_available_dates() -> list[str]:
@@ -10,30 +22,29 @@ def get_available_dates() -> list[str]:
     if not REPORTS_DIR.exists():
         return []
     dates = set()
-    for f in REPORTS_DIR.glob("*_ai_report.md"):
-        # Extract date from filename like 20260706_ai_report.md
-        name = f.stem
-        if name.endswith("_ai_report"):
-            date_str = name.replace("_ai_report", "")
-            if len(date_str) == 8:
-                formatted = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
-                dates.add(formatted)
+    for f in REPORTS_DIR.glob("????????_ai_report.md"):
+        day = _report_day(f.name[:8])
+        if day and f.is_file():
+            dates.add(day)
     return sorted(dates, reverse=True)
 
 
 def get_report(date_str: str) -> dict | None:
     """读取指定日期的报告"""
-    date_key = date_str.replace("-", "")
+    day = _report_day(date_str)
+    if not day:
+        return None
+    date_key = day.replace("-", "")
     filename = f"{date_key}_ai_report.md"
     filepath = REPORTS_DIR / filename
-    if not filepath.exists():
+    if not filepath.is_file():
         return None
 
     content = filepath.read_text(encoding="utf-8")
     # Simple markdown to HTML conversion
     html = md_to_html(content)
     stat = filepath.stat()
-    updated = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+    updated = datetime.fromtimestamp(stat.st_mtime, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
     return {"combined": html, "updated_at": updated}
 
 
@@ -57,7 +68,7 @@ def md_to_html(md: str) -> str:
             continue
 
         if in_code:
-            html_lines.append(line)
+            html_lines.append(escape(line))
             continue
 
         if not stripped:
@@ -71,22 +82,22 @@ def md_to_html(md: str) -> str:
             if in_list:
                 html_lines.append("</ul>")
                 in_list = False
-            html_lines.append(f"<h3>{stripped[2:]}</h3>")
+            html_lines.append(f"<h3>{escape(stripped[2:])}</h3>")
         elif stripped.startswith("## "):
             if in_list:
                 html_lines.append("</ul>")
                 in_list = False
-            html_lines.append(f"<h3>{stripped[3:]}</h3>")
+            html_lines.append(f"<h3>{escape(stripped[3:])}</h3>")
         elif stripped.startswith("### "):
             if in_list:
                 html_lines.append("</ul>")
                 in_list = False
-            html_lines.append(f"<h4>{stripped[4:]}</h4>")
+            html_lines.append(f"<h4>{escape(stripped[4:])}</h4>")
         elif stripped.startswith("#### "):
             if in_list:
                 html_lines.append("</ul>")
                 in_list = False
-            html_lines.append(f"<h4>{stripped[5:]}</h4>")
+            html_lines.append(f"<h4>{escape(stripped[5:])}</h4>")
         elif stripped.startswith("- ") or stripped.startswith("* "):
             if not in_list:
                 html_lines.append("<ul>")
@@ -117,17 +128,21 @@ def md_to_html(md: str) -> str:
 
     if in_list:
         html_lines.append("</ul>")
+    if in_code:
+        html_lines.append("</code></pre>")
 
     return "\n".join(html_lines)
 
 
 def format_inline(text: str) -> str:
     """Format inline markdown"""
-    import re
+    text = escape(text)
     # Bold
     text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
     # Code
     text = re.sub(r'`(.+?)`', r'<code>\1</code>', text)
     # Links
-    text = re.sub(r'\[(.+?)\]\((.+?)\)', r'<a href="\2" target="_blank">\1</a>', text)
+    text = re.sub(r'\[([^\]]+)\]\((https?://[^\s)<>]+)\)',
+                  r'<a href="\2" target="_blank" rel="noopener noreferrer">\1</a>',
+                  text, flags=re.IGNORECASE)
     return text

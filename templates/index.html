@@ -6,7 +6,7 @@
     <title>{{ "持仓日 K 图" if charts_page else "持仓工作台" }}</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
     <link rel="stylesheet" href="/static/styles.css?v=20261210a">
-    {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261210b">{% endif %}
+    {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261225a">{% endif %}
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <!-- ===== 量化回测实验室 UI 风格覆盖层 ===== -->
     <style>
@@ -25,7 +25,8 @@
             align-items: baseline;
             justify-content: center;
             gap: 12px;
-            padding: 12px 18px;
+            /* 右侧主题按钮宽 30px，距边 14px，另留 12px 间隙。 */
+            padding: 12px 56px;
             background: var(--accent-grad);
             border: none;
             border-radius: 12px;
@@ -43,75 +44,10 @@
             font-size: 12px;
         }
 
-        /* 账户概览·紧凑单行条 */
-        .account-summary {
-            position: relative;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            background: var(--panel);
-            border: 1px solid var(--line);
-            border-radius: 14px;
-            padding: 10px 12px;
-            margin: 16px 0;
-            box-shadow: 0 4px 16px rgba(var(--accent-rgb), 0.08);
-            overflow: hidden;
-        }
-        .account-summary::before {
-            content: "";
-            position: absolute;
-            top: 0; left: 0; right: 0;
-            height: 3px;
-            background: linear-gradient(90deg, var(--info), var(--accent-2), var(--cyan), var(--warn));
-        }
-        .account-item {
-            display: flex;
-            align-items: baseline;
-            gap: 7px;
-            padding: 6px 14px;
-            white-space: nowrap;
-            border-radius: 10px;
-            transition: background 0.15s;
-        }
-        .account-item:hover { background: var(--panel-2); }
-        .account-item + .account-item { border-left: 1px dashed var(--line); }
-        .account-item .dot {
-            width: 8px; height: 8px;
-            border-radius: 50%;
-            align-self: center;
-            flex: 0 0 auto;
-        }
-        .acct-blue .dot   { background: var(--info); box-shadow: 0 0 6px rgba(59, 130, 246, 0.5); }
-        .acct-purple .dot { background: var(--accent-2); box-shadow: 0 0 6px rgba(139, 92, 246, 0.5); }
-        .acct-cyan .dot   { background: var(--cyan); box-shadow: 0 0 6px rgba(6, 182, 212, 0.5); }
-        .pnl-chip .dot    { background: var(--warn); box-shadow: 0 0 6px rgba(var(--warn-rgb), 0.5); }
-        .pnl-chip.gain { background: rgba(var(--red-rgb), 0.10); }
-        .pnl-chip.gain .dot { background: var(--red); box-shadow: 0 0 6px rgba(var(--red-rgb), 0.55); }
-        .pnl-chip.loss { background: rgba(var(--green-rgb), 0.10); }
-        .pnl-chip.loss .dot { background: var(--green); box-shadow: 0 0 6px rgba(var(--green-rgb), 0.55); }
-        .account-item .label {
-            color: var(--muted-2);
-            font-size: 12px;
-        }
-        .account-item .value {
-            font-size: 16px;
-            font-weight: 800;
-            font-variant-numeric: tabular-nums;
-            color: var(--text);
-        }
-        .account-item.gain .value { color: var(--red); }
-        .account-item.loss .value { color: var(--green); }
-        .account-item .value small {
-            font-size: 12px;
-            font-weight: 600;
-        }
-        @media (max-width: 768px) {
-            .account-summary { padding: 8px 4px; }
-            .account-item { flex: 1 1 auto; justify-content: center; padding: 5px 6px; }
-            .account-item + .account-item { border-left: none; }
-            .account-item .value { font-size: 14px; }
-            .account-item .label { font-size: 11px; }
+        .topbar form { color: #fff; white-space: nowrap; }
+        @media (max-width: 480px) {
+            .topbar { padding-left: 12px; align-items: center; justify-content: space-between; }
+            .topbar .subtitle { display: none; }
         }
 
         /* 涨跌配色 —— 全站统一：A股语义 红涨绿跌。引用公用变量 --red/--green */
@@ -403,6 +339,7 @@
             grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
             gap: 10px;
         }
+        .regime-panel-list[hidden] { display: none; }
         /* 走势分类·精简合并版：计数条 + 预警 + 股票池折叠 */
         .regime-countbar {
             display: flex;
@@ -493,11 +430,16 @@
         }
         .report-meta {
             display: flex;
+            align-items: center;
+            flex-wrap: wrap;
             gap: 16px;
             color: var(--muted-2);
             font-size: 13px;
             margin-bottom: 12px;
         }
+        .report-section .report-calendar { background: var(--panel); }
+        .report-section .ai-report-content { overflow-wrap: anywhere; }
+        .report-section .ai-report-content pre { overflow: auto; }
 
         /* 主按钮（渐变） */
         .update-btn,
@@ -666,39 +608,9 @@
             {% endif %}
         </section>
         {% else %}
-        <!-- 账户概览 -->
-        <section class="account-summary">
-            <div class="account-item acct-blue">
-                <span class="dot"></span>
-                <span class="label">本金</span>
-                <span class="value">{{ "{:,.2f}".format(summary.principal) }}</span>
-            </div>
-            <div class="account-item acct-purple">
-                <span class="dot"></span>
-                <span class="label">总资产</span>
-                <span class="value">{{ "{:,.2f}".format(summary.total_asset) }}</span>
-            </div>
-            <div class="account-item acct-cyan">
-                <span class="dot"></span>
-                <span class="label">总市值</span>
-                <span class="value">{{ "{:,.2f}".format(summary.total_market_value) }}</span>
-            </div>
-            <div class="account-item pnl-chip {% if summary.total_pnl < 0 %}loss{% elif summary.total_pnl > 0 %}gain{% endif %}">
-                <span class="dot"></span>
-                <span class="label">总盈亏</span>
-                <span class="value">
-                    {% if summary.cost_incomplete %}—
-                    {% else %}
-                    {% if summary.total_pnl >= 0 %}+{% endif %}{{ "{:,.2f}".format(summary.total_pnl) }}
-                    <small>({% if summary.total_pnl_pct >= 0 %}+{% endif %}{{ "%.2f"|format(summary.total_pnl_pct) }}%)</small>
-                    {% endif %}
-                </span>
-            </div>
-        </section>
-
         {% if data_gaps|selectattr('cost_missing')|list %}
         <div class="cost-banner"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg>
-          <span>以下仓位缺成本，相关盈亏显示为「—」而非 0：{% for item in data_gaps|selectattr('cost_missing')|list %}{{ item.name }}（{{ item.code }}）{% if not loop.last %}、{% endif %}{% endfor %}。</span>
+          <span>{% for item in data_gaps|selectattr('cost_missing')|list %}{{ item.name }}（{{ item.code }}）{% if not loop.last %}、{% endif %}{% endfor %}尚未录入成本。</span>
           <a href="/?update=1" class="cost-fix-link">去补录成本 →</a>
         </div>
         {% endif %}
@@ -726,7 +638,7 @@
                         <strong>{{ item.name }} <span class="{{ 'gain' if item.change > 0 else 'loss' }}">{{ '%+.2f'|format(item.change) }}%</span></strong>
                         <span>日涨跌达到 ±3% 复查线 · {{ item.quote_time }}</span>
                     </a>
-                    {% else %}<p class="triage-empty">暂无日涨跌达到 ±3% 的持仓。</p>{% endfor %}
+                    {% else %}<p class="triage-empty">今日已获取的报价中，暂无持仓涨跌达到 ±3%。</p>{% endfor %}
                 </section>
                 <section class="triage-group" aria-labelledby="triage-gaps-title">
                     <h3 id="triage-gaps-title">数据待补 <small>{{ data_gaps|length }}</small></h3>
@@ -770,12 +682,15 @@
         <section class="report-section">
             <h2>AI策略报告</h2>
             <div class="report-meta">
-                <span>日期：{{ current_date }}</span>
-                <span data-ai-report-time>更新：{{ report_time }}</span>
+                <span data-ai-report-time role="status">正在加载报告…</span>
+                <div class="report-date-control" data-report-date-control
+                     data-current-date="{{ current_date }}" data-available-dates="{{ available_dates }}">
+                    <button type="button" class="report-date-button" data-open-report-date
+                            aria-controls="report-calendar" aria-expanded="false">报告日期 {{ current_date }}</button>
+                    <div id="report-calendar" class="report-calendar" data-report-calendar hidden></div>
+                </div>
             </div>
-            <div class="report-content" data-ai-report-content>
-                <!-- 报告内容会通过 JS 动态加载 -->
-            </div>
+            <div class="ai-report-content" data-ai-report-content></div>
         </section>
         {% endif %}
 
@@ -806,7 +721,11 @@
                     </div>
                     <button type="button" class="icon-button" data-close-position-modal aria-label="关闭编辑弹窗"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18"/></svg></button>
                 </div>
-                <form class="manual-form" data-manual-position-form>
+                <div class="pm-load" data-pm-load hidden>
+                    <span role="status" data-pm-status></span>
+                    <button type="button" data-pm-retry hidden>重试</button>
+                </div>
+                <form class="manual-form" data-manual-position-form hidden autocomplete="off">
                     <div class="pm-draft" data-pm-draft hidden>
                         <span data-pm-draft-text>发现上次未保存的草稿</span>
                         <span class="pm-draft-actions">
@@ -832,7 +751,7 @@
                     </details>
                     <div class="manual-actions">
                         <button type="button" data-close-position-modal>取消</button>
-                        <button type="submit" data-pm-submit>保存变更</button>
+                        <button type="submit" data-pm-submit disabled>保存变更</button>
                     </div>
                 </form>
             </div>
@@ -840,13 +759,12 @@
 
         <div id="toast" role="status" aria-live="polite"></div>
 
-        <script id="position-edit-data" type="application/json">{{ edit_json | safe }}</script>
         {% endif %}
     </div>
 
     <script src="/static/theme.js?v=20261125g"></script>
-    {% if not charts_page %}<script src="/static/holdings.js?v=20261210b"></script>{% endif %}
-    <script src="/static/app.js?v=nine2"></script>
+    {% if not charts_page %}<script src="/static/holdings.js?v=20261225a"></script>{% endif %}
+    <script src="/static/app.js?v=20261225a"></script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

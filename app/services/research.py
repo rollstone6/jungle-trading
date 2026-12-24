@@ -1,6 +1,6 @@
 """研究中心数据服务 - 整合 hermes-skills 的四个研究技能
 
-1. 基金经理跟踪（fund-managers-tracker）：天天基金 fundgz JSONP 接口
+1. 基金经理跟踪（fund-managers-tracker）：天天基金历史净值与季度持仓
 2. 东方财富模拟组合排行榜（eastmoney-rankings）：simqry2 JSON API
 3. 资金流向背离监测（cn-finance-data Part E）：push2 实时资金流 API
 4. 央行流动性仪表板（pboc-liquidity-dashboard）：pbc.gov.cn 公开市场操作公告
@@ -8,6 +8,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from datetime import datetime, timedelta
@@ -34,20 +35,27 @@ UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
 }
 
-# === 1. 基金经理跟踪：4 位长跑型经理的核心 A 份额基金 ===
+# === 1. 核心基金跟踪。经理姓名是历史跟踪对象，净值接口不提供现任经理。 ===
 TRACK_FUNDS = [
-    {"code": "161005", "name": "富国天惠成长混合A", "manager": "朱少醒", "company": "富国基金", "note": "从业20年只管一只，累计回报1847%"},
-    {"code": "001513", "name": "易方达信息产业混合A", "manager": "郑希", "company": "易方达", "note": "科技成长，任期回报795%+"},
-    {"code": "010013", "name": "易方达信息行业精选股票A", "manager": "郑希", "company": "易方达", "note": ""},
-    {"code": "519702", "name": "交银趋势混合A", "manager": "杨金金", "company": "交银施罗德", "note": "画线派，任期回报201%，回撤仅20.9%"},
-    {"code": "014038", "name": "交银启诚混合A", "manager": "杨金金", "company": "交银施罗德", "note": ""},
-    {"code": "310328", "name": "申万菱信新动力混合A", "manager": "贾成东", "company": "申万菱信", "note": "与龚霄共管"},
+    {"code": "161005", "name": "富国天惠成长混合A", "manager": "朱少醒", "company": "富国基金"},
+    {"code": "001513", "name": "易方达信息产业混合A", "manager": "郑希", "company": "易方达"},
+    {"code": "010013", "name": "易方达信息行业精选股票A", "manager": "郑希", "company": "易方达"},
+    {"code": "519702", "name": "交银趋势混合A", "manager": "杨金金", "company": "交银施罗德"},
+    {"code": "014038", "name": "交银启诚混合A", "manager": "杨金金", "company": "交银施罗德"},
+    {"code": "310328", "name": "申万菱信新动力混合A", "manager": "贾成东", "company": "申万菱信"},
 ]
 
 
-async def fetch_fund_nav() -> dict:
-    """天天基金历史净值 API（f10/lsjz，确认净值+日增长率）"""
+def _fund_number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
+
+async def fetch_fund_nav() -> dict:
+    """仅在最新披露日的有效日增长率之间比较，缺失保留为空。"""
     async def one(client: httpx.AsyncClient, fund: dict) -> dict:
         url = (
             "https://api.fund.eastmoney.com/f10/lsjz"
@@ -55,188 +63,132 @@ async def fetch_fund_nav() -> dict:
         )
         headers = {**UA, "Referer": "https://fundf10.eastmoney.com/"}
         try:
-            data = (await client.get(url, headers=headers)).json()
-            row = (data.get("Data") or {}).get("LSJZList") or []
-            if not row:
-                raise ValueError("无净值数据")
-            d = row[0]
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            d = resp.json()["Data"]["LSJZList"][0]
+            nav = _fund_number(d.get("DWJZ"))
+            if nav is None or nav <= 0:
+                raise ValueError("缺有效净值")
             return {
                 **fund,
-                "nav": d.get("DWJZ"),            # 最新确认单位净值
-                "acc_nav": d.get("LJJZ"),        # 累计净值
-                "nav_date": d.get("FSRQ"),       # 净值日期
-                "chg": d.get("JZZZL"),           # 日增长率 %
+                "nav": nav,
+                "acc_nav": _fund_number(d.get("LJJZ")),
+                "nav_date": datetime.strptime(d["FSRQ"], "%Y-%m-%d").date().isoformat(),
+                "chg": _fund_number(d.get("JZZZL")),
                 "ok": True,
             }
-        except Exception as e:
-            return {**fund, "ok": False, "error": str(e)[:80]}
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, AttributeError, ValueError):
+            return {**fund, "ok": False, "error": "未取得有效净值"}
 
     async with httpx.AsyncClient(timeout=12) as client:
         rows = await asyncio.gather(*[one(client, f) for f in TRACK_FUNDS])
 
-    ok_rows = [r for r in rows if r.get("ok")]
-    best, worst = None, None
-    chgs = []
-    for r in ok_rows:
-        try:
-            c = float(r.get("chg") or 0)
-            chgs.append((c, r))
-        except (TypeError, ValueError) as exc:
-            # chg 脏数据会让该基金缺席 best/worst 排名（数据链路，审计 P2-5）
-            logger.warning("基金 %s chg 解析失败: %s", r.get("name"), exc)
-    if chgs:
-        best = max(chgs, key=lambda x: x[0])[1]
-        worst = min(chgs, key=lambda x: x[0])[1]
+    valid = [r for r in rows if r["ok"]]
+    if not valid:
+        raise ValueError("未取得任何有效基金净值")
+    rank_date = max(r["nav_date"] for r in valid)
+    ranked = [r for r in valid if r["nav_date"] == rank_date and r["chg"] is not None]
+
+    def extreme(select):
+        value = select(r["chg"] for r in ranked)
+        tied = [r for r in ranked if r["chg"] == value]
+        return {"name": "、".join(r["name"] for r in tied), "chg": value,
+                "manager": "、".join(dict.fromkeys(r["manager"] for r in tied))}
+
+    distinct = len({r["chg"] for r in ranked}) >= 2
     return {
         "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "funds": rows,
-        "best": {"name": best["name"], "manager": best["manager"], "chg": best.get("chg")} if best else None,
-        "worst": {"name": worst["name"], "manager": worst["manager"], "chg": worst.get("chg")} if worst else None,
+        "funds": rows, "rank_date": rank_date, "rank_count": len(ranked),
+        "best": extreme(max) if distinct else None,
+        "worst": extreme(min) if distinct else None,
     }
 
 
 def parse_fund_holdings_html(html: str) -> list[dict]:
-    """解析天天基金持仓HTML，返回最近两个季度的持仓数据"""
-    # 按 <h4 class='t'> 分割各季度内容
+    """提取最近两个季度的前十披露。单行解析失败时不据此推断进出名单。"""
     sections = re.split(r'<h4[^>]*class=[\'"]t[\'"]', html)
-    # sections[0] 是前缀，sections[1] 是Q1（最新），sections[2] 是Q2...
-    
-    dates = re.findall(r'截止至：.*?<font[^>]*>(\d{4}-\d{2}-\d{2})</font>', html)
-    
     quarters = []
-    for idx in range(1, len(sections)):
-        section = sections[idx]
-        
-        # 提取季度名称
-        q_match = re.search(r'(\d{4})年(\d)季度', section)
+    for section in sections[1:]:
+        q_match = re.search(r'(\d{4})年([1-4])季度', section)
         if not q_match:
             continue
-        year, q_num = q_match.groups()
-        quarter_name = f"{year}年{q_num}季度"
-        
-        # 日期：按顺序取（第1个section对应第1个日期）
-        date_idx = idx - 1
-        date = dates[date_idx] if date_idx < len(dates) else ""
-        
-        # 提取所有数据行
-        trs = re.findall(r'<tr>(.*?)</tr>', section, re.DOTALL)
+        date_match = re.search(r'截止至：.*?<font[^>]*>(\d{4}-\d{2}-\d{2})</font>', section)
         stocks = []
-        for tr in trs:
+        for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', section, re.DOTALL):
             tds = re.findall(r'<td[^>]*>(.*?)</td>', tr, re.DOTALL)
-            # 最新季度9列(含实时价)，历史季度7列；但末3列(占比/万股/万元)固定
+            if not tds:
+                continue
             if len(tds) < 7:
+                raise ValueError("基金持仓列不完整")
+            # 当季和历史表的行情列数不同，末三列均为权重、万股、万元。
+            cells = [re.sub(r'<[^>]+>', '', cell).strip() for cell in tds]
+            rank, code, name = int(cells[0]), cells[1], cells[2]
+            if rank > 10:
                 continue
-            # cell[0]=序号, [1]=股票代码, [2]=股票名称
-            # 末3列: [-3]=占比, [-2]=万股, [-1]=万元
-            rank_text = re.sub(r'<[^>]+>', '', tds[0]).strip()
-            code_text = re.sub(r'<[^>]+>', '', tds[1]).strip()
-            name_text = re.sub(r'<[^>]+>', '', tds[2]).strip()
-            ratio_text = re.sub(r'<[^>]+>', '', tds[-3]).strip()
-            shares_text = re.sub(r'<[^>]+>', '', tds[-2]).strip()
-            mv_text = re.sub(r'<[^>]+>', '', tds[-1]).strip()
-            
-            try:
-                rank = int(rank_text)
-                code = code_text
-                name = name_text
-                ratio = float(ratio_text.replace('%', ''))
-                shares = float(shares_text.replace(',', ''))
-                mv = float(mv_text.replace(',', ''))
-            except (ValueError, TypeError):
-                continue
-            
-            stocks.append({
-                "rank": rank,
-                "code": code,
-                "name": name,
-                "ratio": ratio,
-                "shares": shares,      # 万股
-                "market_value": mv,    # 万元
-            })
-        
-        if stocks:  # 只添加有数据的季度
-            quarters.append({
-                "quarter": quarter_name,
-                "date": date,
-                "stocks": stocks,
-            })
-    
-    return quarters[:2]  # 只返回最近两个季度
+            ratio = _fund_number(cells[-3].rstrip('%'))
+            shares = _fund_number(cells[-2].replace(',', ''))
+            mv = _fund_number(cells[-1].replace(',', ''))
+            if (rank < 1 or not code or not name or ratio is None or not 0 <= ratio <= 100
+                    or shares is None or shares < 0 or mv is None or mv < 0):
+                raise ValueError("基金持仓数据无效")
+            stocks.append({"rank": rank, "code": code, "name": name,
+                           "ratio": ratio, "shares": shares, "market_value": mv})
+        if not stocks or len({s["code"] for s in stocks}) != len(stocks):
+            raise ValueError("未取得有效基金持仓")
+        quarters.append({
+            "quarter": q_match.group(0),
+            "date": date_match.group(1) if date_match else "",
+            "stocks": stocks,
+        })
+        if len(quarters) == 2:
+            break
+    return quarters
 
 
 def compare_quarters(prev_stocks: list[dict], curr_stocks: list[dict]) -> dict:
-    """对比两个季度持仓，返回变化"""
+    """披露权重与股数独立比较，进出前十无法证明新买入或清仓。"""
     prev_map = {s["code"]: s for s in prev_stocks}
     curr_map = {s["code"]: s for s in curr_stocks}
-    
-    prev_codes = set(prev_map.keys())
-    curr_codes = set(curr_map.keys())
-    
-    added = curr_codes - prev_codes
-    removed = prev_codes - curr_codes
-    kept = prev_codes & curr_codes
-    
     changes = []
-    for code in kept:
-        prev = prev_map[code]
-        curr = curr_map[code]
-        ratio_diff = curr["ratio"] - prev["ratio"]
-        if abs(ratio_diff) > 0.1:  # 超过0.1%的变化才算显著
+    for curr in curr_stocks:
+        prev = prev_map.get(curr["code"])
+        if not prev:
+            continue
+        ratio_diff = round(curr["ratio"] - prev["ratio"], 2)
+        shares_diff = round(curr["shares"] - prev["shares"], 2)
+        if ratio_diff or shares_diff:
             changes.append({
-                "code": code,
-                "name": curr["name"],
-                "prev_ratio": prev["ratio"],
-                "curr_ratio": curr["ratio"],
-                "diff": round(ratio_diff, 2),
-                "action": "加仓" if ratio_diff > 0 else "减仓",
+                "code": curr["code"], "name": curr["name"],
+                "prev_ratio": prev["ratio"], "curr_ratio": curr["ratio"], "diff": ratio_diff,
+                "prev_shares": prev["shares"], "curr_shares": curr["shares"],
+                "shares_diff": shares_diff,
             })
-    
     return {
-        "added": [curr_map[c] for c in added],
-        "removed": [prev_map[c] for c in removed],
+        "added": [s for s in curr_stocks if s["code"] not in prev_map],
+        "removed": [s for s in prev_stocks if s["code"] not in curr_map],
         "changed": sorted(changes, key=lambda x: abs(x["diff"]), reverse=True),
     }
 
 
 async def fetch_fund_holdings(fund_code: str) -> dict:
-    """获取基金持仓数据和季度变化"""
+    """无有效结果时交由通用缓存回退，避免空数据覆盖上次披露。"""
     url = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code={fund_code}&topline=10"
     headers = {**UA, "Referer": "https://fundf10.eastmoney.com/"}
-    
     async with httpx.AsyncClient(timeout=12) as client:
-        try:
-            resp = await client.get(url, headers=headers)
-            text = resp.text
-            
-            # 提取HTML内容
-            content_match = re.search(r'content:"(.*?)"', text, re.DOTALL)
-            if not content_match:
-                return {"holdings": [], "comparison": None, "error": "无法解析数据"}
-            
-            html = content_match.group(1)
-            quarters = parse_fund_holdings_html(html)
-            
-            if len(quarters) < 2:
-                return {
-                    "holdings": quarters[0]["stocks"] if quarters else [],
-                    "quarter": quarters[0]["quarter"] if quarters else "",
-                    "comparison": None,
-                }
-            
-            # 对比最近两个季度
-            curr_q = quarters[0]
-            prev_q = quarters[1]
-            comparison = compare_quarters(prev_q["stocks"], curr_q["stocks"])
-            
-            return {
-                "holdings": curr_q["stocks"],
-                "quarter": curr_q["quarter"],
-                "date": curr_q["date"],
-                "comparison": comparison,
-                "prev_quarter": prev_q["quarter"],
-            }
-        except Exception as e:
-            return {"holdings": [], "comparison": None, "error": str(e)[:80]}
+        resp = await client.get(url, headers=headers)
+        resp.raise_for_status()
+    content = re.search(r'content\s*:\s*"(.*?)"', resp.text, re.DOTALL)
+    quarters = parse_fund_holdings_html(content.group(1)) if content else []
+    if not quarters:
+        raise ValueError("未取得有效基金持仓")
+    curr = quarters[0]
+    prev = quarters[1] if len(quarters) > 1 else None
+    return {
+        "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "holdings": curr["stocks"], "quarter": curr["quarter"], "date": curr["date"],
+        "comparison": compare_quarters(prev["stocks"], curr["stocks"]) if prev else None,
+        "prev_quarter": prev["quarter"] if prev else None,
+    }
 
 
 # === 2. 东方财富模拟组合排行榜 ===
@@ -264,6 +216,7 @@ async def fetch_em_rankings(top: int = 30) -> dict:
             data = (await client.get(url, headers=headers)).json()
             rows = (data.get("data") or [])[:top]
             items = [{
+                "_portfolio": r.get("zjzh"),
                 "rank": r.get("rank"), "name": r.get("zuheName"),
                 "ret_day": r.get("syl_dr"), "ret_5d": r.get("syl_5r"),
                 "ret_20d": r.get("syl_20r"), "ret_250d": r.get("syl_250r"),
@@ -280,23 +233,33 @@ async def fetch_em_rankings(top: int = 30) -> dict:
     async with httpx.AsyncClient(timeout=15) as client:
         dims = await asyncio.gather(*[one_dim(client, t, l) for t, l in RANK_DIMS])
 
-    # 热门股票频率统计（跨维度，含北交所标注）
-    freq: dict = {}
+    available = sum(bool(d["items"]) for d in dims)
+    if not available:
+        raise RuntimeError("五个榜单均未返回有效记录")
+    # 同一个组合可能在多个榜单上出现。分开统计榜位数与去重后的买卖组合数。
+    freq, seen = {}, set()
     for d in dims:
         for it in d["items"]:
-            code, name = it.get("stock_code") or "", it.get("stock") or ""
+            portfolio = it.pop("_portfolio")
+            code, name = str(it.get("stock_code") or ""), it.get("stock")
             if not code or not name:
                 continue
-            key = (code, name)
-            e = freq.setdefault(key, {"code": code, "name": name, "count": 0, "bj": _is_bj(code)})
-            e["count"] += 1
-    hot = sorted(freq.values(), key=lambda x: x["count"], reverse=True)[:20]
+            item = freq.setdefault(code, {"code": code, "name": name, "count": 0,
+                                           "buy": 0, "sell": 0, "bj": _is_bj(code)})
+            item["count"] += 1
+            side = {"买入": "buy", "卖出": "sell"}.get(it["op"])
+            key = (str(portfolio), code, side)
+            if portfolio and side and key not in seen:
+                item[side] += 1
+                seen.add(key)
+    hot = sorted(freq.values(), key=lambda x: (-x["count"], x["code"]))[:20]
 
     return {
         "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "top": top,
         "dims": dims,
         "hot_stocks": hot,
+        "available": available,
     }
 
 
@@ -306,15 +269,15 @@ PUSH2_HOSTS = [
     "33.push2.eastmoney.com", "92.push2.eastmoney.com",
 ]
 MONEY_FLOW_PATH = (
-    "/api/qt/clist/get?pn=1&pz=500&po=1&np=1&ut=b2884a393a59ad64002292a3e90d46f5"
+    "/api/qt/clist/get?pn=1&pz=100&po=1&np=1&ut=b2884a393a59ad64002292a3e90d46f5"
     "&fltt=2&invt=2&fid=f62&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
-    "&fields=f12,f14,f2,f3,f62,f128,f136,f115"
+    "&fields=f12,f14,f2,f3,f62,f6,f66,f72"
 )
 
 
 SINA_FLOW_URL = (
     "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
-    "MoneyFlow.ssl_bkzj_ssggzj?page={page}&num=100&sort={sort}&asc=0&bankuai=&shichang="
+    "MoneyFlow.ssl_bkzj_ssggzj?page={page}&num=100&sort={sort}&asc={asc}&bankuai=&shichang="
 )
 
 
@@ -328,7 +291,7 @@ async def _sina_flow_fetch(client: httpx.AsyncClient) -> list[dict]:
         for page in pages:
             try:
                 resp = await client.get(
-                    SINA_FLOW_URL.format(page=page, sort=sort),
+                    SINA_FLOW_URL.format(page=page, sort=sort, asc=int(sort == "changeratio")),
                     headers={**UA, "Referer": "https://vip.stock.finance.sina.com.cn/"},
                 )
                 data = json.loads(resp.text)
@@ -348,16 +311,14 @@ async def _sina_flow_fetch(client: httpx.AsyncClient) -> list[dict]:
                     amount = float(r.get("amount") or 0)
                     net = float(r.get("netamount") or 0)
                     r0 = float(r.get("r0_net") or 0)
-                    r3 = float(r.get("r3_net") or 0)
                     chg = float(r.get("changeratio") or 0) * 100
                 except (TypeError, ValueError):
                     continue
                 rows.append({
                     "f12": sym[2:], "f14": r.get("name", ""), "f2": r.get("trade"),
                     "f3": round(chg, 2),
-                    "f62": net, "f115": amount,
-                    "f128": r0,                      # 超大单净额
-                    "f136": net - r0 - r3,           # 近似大单+中单（新浪排行无r1/r2拆分）
+                    "f62": net, "f6": amount, "f66": r0,
+                    "f72": None,  # 新浪未单列大单，不能把大单和中单合计当大单。
                     "_sina": True,
                 })
     return rows
@@ -369,12 +330,13 @@ _push2_breaker_until = 0.0
 
 
 async def fetch_money_flow() -> dict:
-    """全市场资金流 + 价资背离信号（跌>1% 且主力净流入占比>1.5% 且成交额>5000万）"""
+    """按实际取回的标的筛选资金流和价资背离信号（跌>1% 且主力净流入占比>1.5% 且成交额>5000万）"""
     global _push2_breaker_until
     headers = {**UA, "Referer": "https://data.eastmoney.com/"}
     rows = []
     last_err = ""
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+    total = None
+    async with httpx.AsyncClient(timeout=5, follow_redirects=True) as client:
         if time.time() >= _push2_breaker_until:
             host_ok = False
             for host in PUSH2_HOSTS:
@@ -383,42 +345,70 @@ async def fetch_money_flow() -> dict:
                     rows = (data.get("data") or {}).get("diff") or []
                     if rows:
                         host_ok = True
+                        total = (data["data"].get("total") or 0)
+                        total = int(total) if str(total).isdigit() and int(total) > 0 else None
                         break
                     last_err = f"{host} 返回空"
                 except Exception as e:
                     last_err = f"{host}: {str(e)[:60]}"
             if not host_ok:
                 _push2_breaker_until = time.time() + _PUSH2_COOLDOWN
+            elif total and len(rows) < total:
+                # 按净流入降序，只需取到非正值。受限或超时都保留实际覆盖范围。
+                deadline = time.monotonic() + 6
+                seen = {r.get("f12") for r in rows}
+                for page in range(2, 61):
+                    if len(rows) >= total or _safe_f(rows[-1].get("f62"), 1) <= 0:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    path = MONEY_FLOW_PATH.replace("?pn=1&", f"?pn={page}&")
+                    try:
+                        response = await asyncio.wait_for(
+                            client.get(f"https://{host}{path}", headers=headers), remaining)
+                        batch = (response.json().get("data") or {}).get("diff") or []
+                        before = len(rows)
+                        for row in batch:
+                            if row.get("f12") not in seen:
+                                rows.append(row)
+                                seen.add(row.get("f12"))
+                        if before == len(rows):
+                            break
+                    except (httpx.HTTPError, asyncio.TimeoutError, ValueError, AttributeError, TypeError):
+                        break
         if not rows:
             rows = await _sina_flow_fetch(client)
     if not rows:
         raise RuntimeError(f"资金流接口不可用（东财: {last_err}；新浪备选也失败），请稍后重试")
     signals, inflow_top = [], []
+    valid_count = 0
     src = "新浪财经" if rows and rows[0].get("_sina") else "东方财富"
     for r in rows:
         code, name = str(r.get("f12") or ""), str(r.get("f14") or "")
         try:
             chg = float(r.get("f3"))
             inflow = float(r.get("f62"))        # 主力净流入（元）
-            turnover = float(r.get("f115"))     # 成交额（元）
+            turnover = float(r.get("f6"))     # 成交额（元）
         except (TypeError, ValueError):
             continue
-        if turnover <= 0:
+        if not code or turnover <= 0 or not all(math.isfinite(v) for v in (chg, inflow, turnover)):
             continue
+        valid_count += 1
         rate = inflow / turnover * 100
         rec = {
             "code": code, "name": name, "price": r.get("f2"),
             "chg": chg, "main_inflow_wan": round(inflow / 10000, 1),
             "inflow_rate": round(rate, 2),
             "turnover_yi": round(turnover / 1e8, 2),
-            "super_inflow_wan": round(_safe_f(r.get("f128")) / 10000, 1),
-            "large_inflow_wan": round(_safe_f(r.get("f136")) / 10000, 1),
+            "super_inflow_wan": round(_safe_f(r.get("f66")) / 10000, 1),
+            "large_inflow_wan": None if r.get("_sina") else round(_safe_f(r.get("f72")) / 10000, 1),
         }
         if inflow > 0:
             inflow_top.append(rec)
         # 背离信号：跌幅、净流入、占比、成交额过滤；剔除 ST / 北交所 / 新股
         if (chg < -1.0 and inflow > 0 and rate > 1.5 and turnover > 5e7
-                and "ST" not in name and not _is_bj(code) and not name.startswith("N")):
+                and "ST" not in name and not _is_bj(code) and not name.startswith(("N", "C"))):
             signals.append(rec)
 
     signals.sort(key=lambda x: x["main_inflow_wan"], reverse=True)
@@ -427,6 +417,7 @@ async def fetch_money_flow() -> dict:
         "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source": src,
         "universe": len(rows),
+        "valid_count": valid_count, "source_total": total,
         "signal_count": len(signals),
         "signals": signals[:50],
         "inflow_top": inflow_top[:20],
@@ -465,7 +456,7 @@ def _make_mat_fn(trade_days: list[str]):
 
     def mat(date_str: str, days: int = 7) -> str:
         target = (datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
-        if not trade_days:
+        if not trade_days or target < trade_days[0]:
             return _maturity(date_str, days)
         i = bisect_left(trade_days, target)
         return trade_days[i] if i < len(trade_days) else _maturity(date_str, days)
@@ -479,7 +470,7 @@ def _shift_to_trade_day(date_str: str, trade_days: list[str]) -> str:
     日历为准；未来日历缺失时只能算估算，调用方不得伪装成已核实值。
     """
     from bisect import bisect_left
-    if trade_days:
+    if trade_days and date_str >= trade_days[0]:
         i = bisect_left(trade_days, date_str)
         if i < len(trade_days):
             return trade_days[i]
@@ -676,6 +667,8 @@ async def _sse_index_kline(client: httpx.AsyncClient, days: int) -> dict[str, fl
 
 async def fetch_pboc_liquidity() -> dict:
     """逆回购（近40条公告，支持多期限）+ 买断式逆回购 → 投放/到期/净投放/余额/未来分布"""
+    from zoneinfo import ZoneInfo
+
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
         rr_links, bo_pairs = await asyncio.gather(
             _article_links(client, RR_LIST, "125475", 40),
@@ -687,10 +680,15 @@ async def fetch_pboc_liquidity() -> dict:
             _sse_index_kline(client, 60),
         )
 
-    rr_ops, errors = [], 0
+    rr_ops = []
+    errors = int(not rr_links) + int(not bo_pairs)
     for url, resp in zip(rr_links, rr_htmls):
         try:
-            for o in _parse_rr_article(_decode(resp)):
+            resp.raise_for_status()
+            parsed = _parse_rr_article(_decode(resp))
+            if not parsed:
+                errors += 1
+            for o in parsed:
                 o["url"] = url
                 o["source"] = "交易公告"
                 rr_ops.append(o)
@@ -700,6 +698,7 @@ async def fetch_pboc_liquidity() -> dict:
     bo_ops, tender_ops = [], []
     for (url, list_date), resp in zip(bo_pairs, bo_htmls):
         try:
+            resp.raise_for_status()
             html = _decode(resp)
             bos = _parse_bo_article(html)
             if bos:
@@ -711,7 +710,10 @@ async def fetch_pboc_liquidity() -> dict:
             else:
                 # 5492845 同页混有普通逆回购招标公告（预告），不能一律排除：
                 # 交易公告只写隔夜时，7 天期只有这里可溯源（11-25 7天 5,000 亿实证）
-                for o in _parse_rr_tender_article(html):
+                tenders = _parse_rr_tender_article(html)
+                if not tenders and "逆回购" in html:
+                    errors += 1
+                for o in tenders:
                     o["url"] = url
                     o["source"] = "招标公告"
                     tender_ops.append(o)
@@ -719,23 +721,29 @@ async def fetch_pboc_liquidity() -> dict:
             errors += 1
     bo_ops = [o for o in bo_ops if o.get("date") and o.get("date_maturity")]
 
-    today = datetime.now().date()
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     today_s = today.strftime("%Y-%m-%d")
     tomorrow_s = (today + timedelta(days=1)).strftime("%Y-%m-%d")
     horizon_end_s = (today + timedelta(days=95)).strftime("%Y-%m-%d")
     trade_days = sorted(sse.keys())
 
     # ---- 一次性逐笔统一事件账：招标预告去重/确认口径，名义→有效到期日 ----
-    # 主交易公告确认同日同期限（含明确零、不同金额）时优先权威结果，招标条丢弃，绝不双计
-    trade_keys = {(o["date"], o.get("term_days", 7)) for o in rr_ops}
-    announced = []   # 执行日未到的招标预告：不纳入投放/到期/余额推算，仅单独列示
-    for o in tender_ops:
-        if (o["date"], o.get("term_days", 7)) in trade_keys:
-            continue
-        if o["date"] > today_s:
-            announced.append(o)
-        else:
-            rr_ops.append(o)
+    # 同笔公告可能有多条链接。先放交易公告，交易结果（包括明确零）优先于招标。
+    rr_by_key = {}
+    for o in rr_ops + tender_ops:
+        rr_by_key.setdefault((o["date"], o["term_days"]), o)
+    bo_by_key = {}
+    for o in bo_ops:
+        bo_by_key.setdefault((o["date"], o["date_maturity"]), o)
+    announced, rr_ops, bo_ops = [], [], []
+    for entries, executed in ((rr_by_key, rr_ops), (bo_by_key, bo_ops)):
+        for o in entries.values():
+            if o["date"] > today_s:
+                announced.append(o)
+            else:
+                executed.append(o)
+    announced.sort(key=lambda o: o["date"])
+    confirmed_days = {o["date"] for o in rr_ops if o["source"] == "交易公告"}
     rr_ops.sort(key=lambda x: (x["date"], -x.get("term_days", 7)), reverse=True)  # 同日隔夜排前，latest_op 确定性
 
     events: list[dict] = []
@@ -783,7 +791,7 @@ async def fetch_pboc_liquidity() -> dict:
                 "op_date": e["op_date"], "nominal_maturity": e["nominal_maturity"],
                 "maturity": e["maturity"], "url": e["url"], "source": e["source"]}
 
-    # ---- 近30个交易日 + 未来14天序列；历史净额/累计不含预测，未来仅预计序列 ----
+    # ---- 近30个自然日 + 未来14天序列；历史净额/累计不含预测，未来仅预计序列 ----
     daily = []
     cum = 0.0
     future_end = today + timedelta(days=14)
@@ -791,26 +799,23 @@ async def fetch_pboc_liquidity() -> dict:
     while d <= future_end:
         ds = d.strftime("%Y-%m-%d")
         is_future = d > today
-        if is_future:
-            is_td = d.weekday() < 5  # 未来无公告，按工作日展示推算到期
-            inf = 0.0
-        else:
-            is_td = (ds in trade_days) if trade_days else d.weekday() < 5
-            inf = infl_rr.get(ds, 0.0) + infl_bo.get(ds, 0.0)
-        if is_td or (ds == today_s and d.weekday() < 5):
+        covered = bool(trade_days and trade_days[0] <= ds <= trade_days[-1])
+        is_td = ds in trade_days if covered and not is_future else d.weekday() < 5
+        # 指数休市与央行操作日可能不同，有公告时仍须入账。
+        if is_td or ds in inf_events or ds in mat_events:
             mat = mat_by_date.get(ds, 0.0)
-            if is_future:
-                net = None      # 未来到期为预计序列，不计入历史净额/累计
-                cum_out = None
-            else:
-                net = round(inf - mat, 1)
+            # 未收录交易公告时不能把缺报当成 0，单独保留已知招标明细和推算到期。
+            confirmed = not is_future and ds in confirmed_days
+            inf = round(infl_rr.get(ds, 0.0) + infl_bo.get(ds, 0.0), 1) if confirmed else None
+            net = round(inf - mat, 1) if confirmed else None
+            if confirmed:
                 cum = round(cum + net, 1)
-                cum_out = cum
             daily.append({
-                "date": ds, "inflow": round(inf, 1), "maturity": round(mat, 1),
-                "net": net, "cum": cum_out, "index": sse.get(ds),
-                "rr": round(infl_rr.get(ds, 0.0), 1), "bo": round(infl_bo.get(ds, 0.0), 1),
-                "future": is_future,
+                "date": ds, "inflow": inf, "maturity": round(mat, 1),
+                "net": net, "cum": cum if confirmed else None, "index": sse.get(ds),
+                "rr": round(infl_rr[ds], 1) if ds in infl_rr else None,
+                "bo": round(infl_bo.get(ds, 0.0), 1),
+                "future": is_future, "confirmed": confirmed,
                 "details": {
                     "inflow": [] if is_future else [_event_brief(e) for e in inf_events.get(ds, [])],
                     "maturity": [_event_brief(e) for e in mat_events.get(ds, [])],
@@ -845,12 +850,13 @@ async def fetch_pboc_liquidity() -> dict:
     # ---- 已确认 5 日窗口：唯一定义，含确认过的 0 日，排除未来/未确认；
     #      不足 5 日明示不完整，不用更早日期悄悄补足。顶栏/图/明细共用此窗口 ----
     recent5 = past_daily[-5:]
-    r5_count = len(recent5)
-    r5_complete = r5_count >= 5
-    r5_net = round(sum(x["net"] for x in recent5), 1)
-    r5_avg = round(sum(x["inflow"] for x in recent5) / r5_count, 1) if r5_count else 0.0
-    r5_range = f"{recent5[0]['date']}~{recent5[-1]['date']}" if r5_count else ""
-    r5_note = "" if r5_complete else "（窗口不足 5 个已确认交易日，数据不完整，不以更早日期补足）"
+    r5_count = sum(x["confirmed"] for x in recent5)
+    r5_complete = r5_count == 5 and not errors
+    r5_net = round(sum(x["net"] for x in recent5), 1) if r5_complete else None
+    r5_avg = round(sum(x["inflow"] for x in recent5) / 5, 1) if r5_complete else None
+    r5_range = f"{recent5[0]['date']}~{recent5[-1]['date']}" if recent5 else ""
+    today_row = next((x for x in past_daily if x["date"] == today_s), {})
+    today_rate = next((o["rate"] for o in rr_ops if o["date"] == today_s and o.get("rate")), None)
 
     # ---- 未来买断式到期明细表（名义日→有效日，附央行链接） ----
     upcoming_bo = [
@@ -869,10 +875,14 @@ async def fetch_pboc_liquidity() -> dict:
             "tone": "g" if latest_op["amount"] > 0 else "y",
             "title": "最新操作", "text": f"{latest_op['date']} 逆回购 {latest_op['amount']:g} 亿元"
             + (f"，利率 {latest_op['rate']}%" if latest_op.get("rate") else "") + "。"})
-    if recent5:
+    if r5_complete:
         points["status"].append({"tone": "b", "title": "操作节奏", "text":
                                  f"近{r5_count}个交易日（{r5_range}）日均投放 {r5_avg:,.0f} 亿元，"
-                                 f"累计净投放 {'+' if r5_net >= 0 else ''}{r5_net:,.0f} 亿元{r5_note}。"})
+                                 f"累计净投放 {'+' if r5_net >= 0 else ''}{r5_net:,.0f} 亿元。"})
+    else:
+        points["status"].append({"tone": "y", "title": "操作节奏", "text":
+                                 f"近 5 个交易日中有 {r5_count} 日已收录交易公告。"
+                                 "公告数据不完整，暂不统计日均投放及累计净投放。"})
     points["status"].append({"tone": "g", "title": "存量余额", "text":
                              f"逆回购余额约 {rr_balance:,.0f} 亿元，买断式逆回购余额约 {bo_balance:,.0f} 亿元。"})
     if upcoming_days:
@@ -888,16 +898,16 @@ async def fetch_pboc_liquidity() -> dict:
                               "税期高峰、政府债缴款、跨季时点前后央行是否加大投放对冲。"})
     for a in announced[:3]:
         points["outlook"].append({"tone": "y", "title": "招标预告（未执行）", "text":
-                                  f"{a['date']} 拟开展 {a['amount']:g} 亿元{a.get('term') or ''}逆回购，"
+                                  f"{a['date']} 拟开展 {a['amount']:g} 亿元{a.get('term') or ''}{a.get('type', '逆回购')}，"
                                   "执行日未到，不纳入投放/到期/余额推算。"})
     # 政策利率锚：2026-11-02 起隔夜利率为主要政策利率，优先展示；无隔夜时回退 7 天（历史数据）
     env_pt = _policy_rate_point(rr_ops)
     if env_pt:
         points["env"].append(env_pt)
-    if recent5:
+    if r5_complete:
         points["risk"].append({"tone": "r" if r5_net < 0 else "g", "title": "近期资金面", "text":
                                f"近{r5_count}个交易日（{r5_range}）净{'投放' if r5_net >= 0 else '回笼'} "
-                               f"{abs(r5_net):,.0f} 亿元{r5_note}，"
+                               f"{abs(r5_net):,.0f} 亿元，"
                                + ("流动性呵护明显。" if r5_net >= 0 else "若央行不加量续作，资金面或现边际收紧。")})
     for o in upcoming_bo[:2]:
         nominal_note = (f"（名义到期日 {o['date_maturity_nominal']}，遇非交易日顺延）"
@@ -919,10 +929,9 @@ async def fetch_pboc_liquidity() -> dict:
     return {
         "fetchedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "today": {
-            "date": latest_op["date"] if latest_op else today_s,
-            "inflow": round(infl_rr.get(today_s, 0.0) + infl_bo.get(today_s, 0.0), 1),
+            "date": today_s, "inflow": today_row.get("inflow"),
             "maturity": round(mat_by_date.get(today_s, 0.0), 1),
-            "rate": latest_op.get("rate") if latest_op else None,
+            "rate": today_rate,
         },
         "tomorrow_maturity": round(mat_by_date.get(tomorrow_s, 0.0), 1),
         "balance": {"rr": round(rr_balance, 1), "bo": round(bo_balance, 1),
@@ -938,7 +947,8 @@ async def fetch_pboc_liquidity() -> dict:
         "upcoming_bo": upcoming_bo[:12],  # 8→12：栏目迁 5492845 后存活买断式达 9+ 条，
         # 截 8 会丢掉最远的 2027-05（最新一次操作的到期日，用户点名观察项）
         "announced": [{"date": a["date"], "amount": a["amount"], "term": a.get("term"),
-                       "term_days": a.get("term_days"), "url": a.get("url"),
+                       "type": a.get("type", "逆回购"), "term_days": a.get("term_days", a.get("days")),
+                       "url": a.get("url"),
                        "source": "招标预告"} for a in announced],
         "rr_ops": rr_ops[:40],
         "points": points,

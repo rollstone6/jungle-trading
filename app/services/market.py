@@ -1,5 +1,6 @@
 """行情数据服务 - 腾讯财经 + 东方财富"""
 import logging
+import math
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -55,7 +56,8 @@ async def fetch_realtime_tencent(codes: list[str]) -> dict:
 
     async with _client(timeout=10) as client:
         resp = await client.get(url)
-        text = resp.text
+        resp.raise_for_status()
+        text = resp.content.decode("gb18030", errors="replace") if "charset" not in resp.headers.get("content-type", "").lower() else resp.text
 
     results = {}
     for line in text.strip().split("\n"):
@@ -73,16 +75,16 @@ async def fetch_realtime_tencent(codes: list[str]) -> dict:
         if not stock_code:
             continue
 
-        results[stock_code] = {
-            "name": fields[1],
-            "latest_price": float(fields[3]) if fields[3] else 0,
-            "open_price": float(fields[5]) if fields[5] else 0,
-            "high": float(fields[33]) if fields[33] else 0,
-            "low": float(fields[34]) if fields[34] else 0,
-            "volume": float(fields[6]) if fields[6] else 0,
-            "change_pct": float(fields[32]) if fields[32] else 0,
-            "quote_time": fields[30] if len(fields) > 30 else "",
-        }
+        try:
+            values = {key: float(fields[index] or 0) for key, index in (
+                ("latest_price", 3), ("open_price", 5), ("high", 33),
+                ("low", 34), ("volume", 6), ("change_pct", 32),
+            )}
+        except ValueError:
+            continue
+        if not all(math.isfinite(v) for v in values.values()):
+            continue
+        results[stock_code] = {"name": fields[1], **values, "quote_time": fields[30]}
 
     return results
 
