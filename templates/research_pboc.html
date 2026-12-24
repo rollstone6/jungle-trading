@@ -191,7 +191,7 @@
             </table>
 </div>
         </div>
-        <div style="font-size:11px;color:var(--muted-2);margin-top:10px">数据均来自央行公告（普通/买断式逆回购，MLF 不计入） · 名义到期日遇非交易日顺延至次一交易日 · 历史净额/累计不含未来推算，未来到期仅为预计序列 · 点击日期或图柱可核对逐笔来源</div>
+        <div style="font-size:11px;color:var(--muted-2);margin-top:10px">数据均来自央行公告（普通/买断式逆回购，MLF 不计入） · 名义到期日遇非交易日顺延至次一交易日 · 未收录交易公告的日期不计入累计，未来到期仅为预计序列 · 点击日期或图柱可核对逐笔来源</div>
     </div>
 
     <script>
@@ -231,11 +231,14 @@
             };
 
             fields(d, ['parse_errors', 'tomorrow_maturity']);
-            if (d.today != null) fields(d.today, ['inflow', 'maturity']);
+            if (d.today != null) {
+                fields(d.today, ['inflow', 'maturity'], ['date']);
+                if (d.today.date != null) check(/^\d{4}-\d{2}-\d{2}$/.test(d.today.date));
+            }
             if (d.balance != null) fields(d.balance, ['total']);
             rows(d.daily, row => {
                 fields(row, ['inflow', 'maturity', 'net', 'cum', 'index', 'rr', 'bo']);
-                check(isString(row.date) && (row.future == null || typeof row.future === 'boolean'));
+                check(isString(row.date) && /^\d{4}-\d{2}-\d{2}$/.test(row.date) && (row.future == null || typeof row.future === 'boolean'));
                 if (row.details != null) {
                     check(isObject(row.details));
                     for (const key of ['inflow', 'maturity']) {
@@ -302,8 +305,8 @@
                     announce('error', '刷新失败：当前显示旧缓存。请稍后重试。');
                     return;
                 }
-                // rr_ops 已按日期倒序；today.date 在没有逆回购公告时也可能有值。
-                const latest = d.rr_ops?.[0]?.date;
+                // 招标预告不能代替交易公告。兼容未标注来源的旧快照。
+                const latest = d.rr_ops?.find(o => o.source !== '招标公告')?.date;
                 const recent = latest ? `最近逆回购公告：${latest}` : '未收录逆回购公告';
                 const today = latest === shanghaiDate.format(new Date()) ? '已收录今日公告' : '未收录今日公告';
                 announce('success', `刷新成功，数据更新于 ${d.fetchedAt}。${recent}，${today}。`);
@@ -344,8 +347,10 @@
         }
         function eventTable(list, total, label) {
             const sum = (list || []).reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
-            const consistent = list == null || Math.abs(sum - (total || 0)) < 0.05;
-            return `<h4 style="margin:10px 0 6px;font-size:13px">${label}（合计 ${fmt(total)} 亿${consistent ? '，与当日读数一致' : '，与当日读数不一致，请核对来源'}）</h4>
+            const check = list == null ? '，缺少逐笔明细' :
+                (Math.abs(sum - total) < 0.05 ? '，与当日读数一致' : '，与当日读数不一致，请核对来源');
+            const result = total == null ? '未收录交易公告，合计待确认' : `合计 ${fmt(total)} 亿${check}`;
+            return `<h4 style="margin:10px 0 6px;font-size:13px">${label}（${result}）</h4>
                 <div class="table-scroll"><table class="data-table">
                 <thead><tr><th>品种</th><th>期限</th><th>金额(亿)</th><th>操作日</th><th>名义日/有效日</th><th>来源</th><th>链接</th></tr></thead>
                 <tbody>${eventRows(list)}</tbody></table></div>`;
@@ -365,18 +370,21 @@
         function render(d) {
             document.getElementById('meta').textContent =
                 `数据更新时间: ${d.fetchedAt} | 数据来源: 中国人民银行官网` + (d.parse_errors ? `（${d.parse_errors} 条解析失败）` : '');
-            document.getElementById('state-tag').textContent = '评估中';
+            document.getElementById('day-detail-card').style.display = 'none';
+            document.getElementById('state-tag').textContent = d.recent5?.complete === false ? '近 5 日数据不完整' : '已更新';
             const t = d.today || {}, bal = d.balance || {};
-            const net = (t.inflow || 0) - (t.maturity || 0);
+            const net = t.inflow == null || t.maturity == null ? null : t.inflow - t.maturity;
+            const day = !d.legacy && (d.daily || []).some(x => x.date === t.date && !x.future) ? t.date : null;
+            const label = t.date && t.date !== shanghaiDate.format(new Date()) ? t.date.slice(5) : '今日';
             const cls = v => v > 0 ? 'red' : (v < 0 ? 'green' : 'dark');
             const sign = v => (v > 0 ? '+' : '') + fmt(v);
             document.getElementById('kpi').innerHTML = [
-                ['今日投放', fmt(t.inflow), '亿', cls(t.inflow) === 'red' ? 'red' : 'dark', true],
-                ['今日到期(推算)', fmt(t.maturity), '亿', 'green', true],
-                ['今日净投放', sign(net), '亿', cls(net), true],
+                [label + '投放', t.inflow == null ? '待确认' : fmt(t.inflow), t.inflow == null ? '' : '亿', cls(t.inflow) === 'red' ? 'red' : 'dark', true],
+                [label + '到期(推算)', fmt(t.maturity), '亿', 'green', true],
+                [label + '净投放', net == null ? '待确认' : sign(net), net == null ? '' : '亿', cls(net), true],
                 ['存量余额', fmt(bal.total), '亿', 'dark', false],
                 ['明日到期', fmt(d.tomorrow_maturity), '亿', 'green', false],
-            ].map(k => `<div class="kpi"${k[4] && t.date ? ` style="cursor:pointer" onclick="showDay('${t.date}')" title="点击查看逐笔来源明细"` : ''}><div class="l">${k[0]}</div><div class="v ${k[3]}">${k[1]}<span class="u">${k[2]}</span></div></div>`).join('');
+            ].map(k => `<div class="kpi"${k[4] && day ? ` style="cursor:pointer" onclick="showDay('${day}')" title="点击查看逐笔来源明细"` : ''}><div class="l">${k[0]}</div><div class="v ${k[3]}">${k[1]}<span class="u">${k[2]}</span></div></div>`).join('');
 
             const p = d.points || {};
             renderPoints(document.getElementById('p-status'), p.status);
@@ -544,10 +552,10 @@
             });
             document.getElementById('rr').innerHTML = (d.daily || []).filter(x => !x.future).slice().reverse().map(x =>
                 `<tr><td><button type="button" class="day-link" onclick="showDay('${esc(x.date)}')" title="查看逐笔来源明细">${esc(x.date)}</button></td>
-                <td class="${x.inflow > 0 ? 'pos-t' : ''}">${x.inflow > 0 ? fmt(x.inflow) : (x.rr === 0 && x.bo === 0 ? '零操作/休市' : '0')}</td>
+                <td class="${x.inflow > 0 ? 'pos-t' : ''}">${x.inflow == null ? '待确认' : x.inflow === 0 ? '零操作' : fmt(x.inflow)}</td>
                 <td>${rateMap[x.date] != null ? rateMap[x.date] : '-'}</td>
                 <td>${fmt(x.maturity)}</td>
-                <td class="${x.net >= 0 ? 'pos-t' : 'neg-t'}">${x.net >= 0 ? '+' : ''}${fmt(x.net)}</td>
+                <td class="${x.net == null ? '' : x.net >= 0 ? 'pos-t' : 'neg-t'}">${x.net != null && x.net >= 0 ? '+' : ''}${fmt(x.net)}</td>
                 <td>${x.index != null ? x.index.toFixed(0) : '-'}</td></tr>`).join('')
                 || '<tr><td colspan="6" class="loading">暂无数据</td></tr>';
 

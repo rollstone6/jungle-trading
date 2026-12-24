@@ -102,6 +102,7 @@
             </label>
             <button class="run-btn" id="btn-run" type="button">重算回测</button>
         </div>
+        <p class="note" id="valuation-coverage" role="status"></p>
         <div class="kpi-row" id="kpi-row"><div class="loading">加载中…（首次需拉取 20 年数据，约 30 秒）</div></div>
         <div class="chart-card">
             <h3>PE-TTM 与滚动均值（按信号日标记）</h3>
@@ -126,7 +127,7 @@
                 <tbody id="evt-tbody"><tr><td colspan="5" class="loading">加载中…</td></tr></tbody>
             </table></div>
         </div>
-        <p class="note">收盘出信号，下一交易日收盘模拟调仓，单边费用 0.1%；指数价格不含分红，未模拟 ETF 跟踪误差或滑点。PE 取乐咕乐股月频快照，按数据日期前向填充，实际可见时间可能滞后。滚动估值窗最长约 10 年、最少 600 个交易日；不足 10 年时使用可用样本。分位策略固定使用 85%／55%，不使用溢价输入。理论回归变化仅是假设 PE 回到均值且盈利不变，不是跌幅上限。</p>
+        <p class="note">收盘出信号，下一交易日收盘模拟调仓，单边费用 0.1%。指数价格不含分红，未模拟 ETF 跟踪误差或滑点。PE 取乐咕乐股月频快照，实际可见时间可能滞后。滚动估值窗最长约 10 年、最少 600 个交易日。分位策略固定使用 85%／55%。理论回归变化假设 PE 回到均值且盈利不变，实际跌幅可能更大。</p>
     </div>
 <script>
 let chart = null;
@@ -138,10 +139,13 @@ function pctCls(v){ return v > 0 ? 'gain' : (v < 0 ? 'loss' : ''); }
 function row(k,v,cls){ return `<div class="row"><span>${k}</span><b class="${cls||''}">${v}</b></div>`; }
 
 function renderKpi(s){
+    const limit = s.max_pe_age_days ? `每条月度 PE 最多沿用 ${s.max_pe_age_days} 个自然日。` : '';
+    const gap = s.truncated ? `历史数据有缺口，均值和回测自 ${s.coverage_start} 起重新预热。` : '';
+    $('valuation-coverage').textContent = `指数收盘截至 ${s.date}。${limit}${gap}`;
     const hot = s.premium_pct > 30, cold = s.premium_pct < -15;
     const cls = hot ? 'hot' : (cold ? 'cold' : '');
     $('kpi-row').innerHTML = `
-        <div class="kpi"><div class="v ${cls}">${s.pe}</div><div class="l">当前 PE · ${s.date}</div></div>
+        <div class="kpi"><div class="v ${cls}">${s.pe}</div><div class="l">PE 观测 · ${s.pe_date || s.date}</div></div>
         <div class="kpi"><div class="v">${s.pe_10y_mean}</div><div class="l">滚动均值（最长约 10 年）</div></div>
         <div class="kpi"><div class="v ${cls}">${s.premium_pct > 0 ? '+' : ''}${s.premium_pct}%</div><div class="l">溢价 / 折价</div></div>
         <div class="kpi"><div class="v">${s.percentile}%</div><div class="l">历史分位</div></div>
@@ -211,7 +215,15 @@ async function load(){
         renderKpi(data.snapshot);
         renderCmp(data.backtest, data.comparison);
         renderChart(data);
-    } catch (e) { if (thisLoad === loadVersion) showErr('加载失败：' + e.message); }
+    } catch (e) {
+        if (thisLoad !== loadVersion) return;
+        const retained = VAL_LAST ? `。当前保留上次结果（${VAL_LAST.symbol || ''} · ${VAL_LAST.backtest.label}）` : '';
+        showErr('加载失败，' + e.message + retained);
+        if (!VAL_LAST) {
+            $('kpi-row').textContent = '估值数据暂不可用，请稍后重试。';
+            $('evt-tbody').innerHTML = '<tr><td colspan="5">暂无可用回测数据</td></tr>';
+        }
+    }
     finally { if (thisLoad === loadVersion) $('btn-run').disabled = false; }
 }
 $('btn-run').addEventListener('click', load);

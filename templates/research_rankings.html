@@ -74,7 +74,8 @@
             <button class="scan-btn" id="refresh" type="button">立即刷新</button>
         </div>
 
-        <h3 class="sec"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4 0 7-2.5 7-6.5 0-3-2-5-3.5-6.5C14 7.5 13 5.5 13 3c-3 2-4.5 4.5-4.5 7 0 1-.5 1.5-1.5 1.5-.7 0-1.3-.3-1.8-.9-.9 1.2-1.2 2.6-1.2 4 0 4 3.2 7.4 8 7.4Z"/></svg> 跨维度热门股票（模拟高手最近在买什么）</h3>
+        <h3 class="sec"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22c4 0 7-2.5 7-6.5 0-3-2-5-3.5-6.5C14 7.5 13 5.5 13 3c-3 2-4.5 4.5-4.5 7 0 1-.5 1.5-1.5 1.5-.7 0-1.3-.3-1.8-.9-.9 1.2-1.2 2.6-1.2 4 0 4 3.2 7.4 8 7.4Z"/></svg> 跨榜热门股票 · 买入与卖出</h3>
+        <p style="color:var(--muted);font-size:13px">按榜位出现次数排序。买卖分别统计最近操作该股的组合数，同一组合跨榜只计一次。</p>
         <div class="hot-grid" id="hot"><div class="loading">加载中...</div></div>
 
         <h3 class="sec"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-3 M9 3h6v3H9Z M9 13h6 M9 17h6"/></svg> 分维度排行（点击切换）</h3>
@@ -89,8 +90,9 @@
 </div>
     </div>
     <script>
+        const esc = value => String(value ?? '').replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
         let DIMS = [], active = 0;
-        const fmt = v => { const x = parseFloat(v); return isNaN(x) ? (v || '-') : (x >= 0 ? '+' : '') + x.toFixed(2) + '%'; };
+        const fmt = v => { const x = parseFloat(v); return !Number.isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(2) + '%'; };
         const cls = v => parseFloat(v) >= 0 ? 'up' : 'down';
         async function load(refresh = false) {
             const btn = document.getElementById('refresh');
@@ -100,13 +102,17 @@
                 const d = await r.json();
                 if (!r.ok) throw new Error(d.detail || '加载失败');
                 DIMS = d.dims || [];
-                document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${d.fetchedAt} 的缓存数据` : `更新于 ${d.fetchedAt} · 每维度 TOP ${d.top}`;
+                document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${d.fetchedAt} 的缓存数据` : `更新于 ${d.fetchedAt} · 已获取 ${d.available}/${DIMS.length} 个榜单 · 每榜前 ${d.top} 名`;
                 document.getElementById('hot').innerHTML = (d.hot_stocks || []).map(h =>
-                    `<div class="hot-item"><div class="n">${h.name}${h.bj ? '<span class="bj">北交所</span>' : ''}</div><div class="c">${h.count} 次上榜</div></div>`
+                    `<div class="hot-item"><div class="n">${esc(h.name)}${h.bj ? '<span class="bj">北交所</span>' : ''}</div><div class="c">${h.count} 次上榜<br>买入 ${h.buy} 组 · 卖出 ${h.sell} 组</div></div>`
                 ).join('') || '<div class="loading">暂无数据</div>';
                 renderTabs(); renderTable();
             } catch (e) {
                 document.getElementById('meta').textContent = '加载失败：' + e.message;
+                if (!DIMS.length) {
+                    document.getElementById('hot').textContent = '暂无有效榜单';
+                    document.getElementById('tbody').innerHTML = '<tr><td colspan="9">请稍后重试</td></tr>';
+                }
             } finally { btn.disabled = false; }
         }
         function renderTabs() {
@@ -121,16 +127,16 @@
             if (!d) return;
             document.getElementById('tbody').innerHTML = (d.items || []).map(it => `
                 <tr>
-                    <td>${it.rank ?? ''}</td>
-                    <td style="font-weight:600">${it.name || '-'}</td>
+                    <td>${esc(it.rank)}</td>
+                    <td style="font-weight:600">${esc(it.name || '-')}</td>
                     <td class="${cls(it.ret_day)}">${fmt(it.ret_day)}</td>
                     <td class="${cls(it.ret_5d)}">${fmt(it.ret_5d)}</td>
                     <td class="${cls(it.ret_20d)}">${fmt(it.ret_20d)}</td>
                     <td class="${cls(it.ret_250d)}">${fmt(it.ret_250d)}</td>
                     <td class="${cls(it.ret_total)}">${fmt(it.ret_total)}</td>
-                    <td>${it.op || ''} ${it.stock || ''}</td>
-                    <td>${it.win_rate != null ? it.win_rate + '%' : '-'}</td>
-                </tr>`).join('') || '<tr><td colspan="9" class="loading">' + (d.error || '暂无数据') + '</td></tr>';
+                    <td>${esc(it.op)} ${esc(it.stock)}</td>
+                    <td>${it.win_rate != null ? esc(it.win_rate) + '%' : '-'}</td>
+                </tr>`).join('') || '<tr><td colspan="9" class="loading">' + esc(d.error || '暂无数据') + '</td></tr>';
         }
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();

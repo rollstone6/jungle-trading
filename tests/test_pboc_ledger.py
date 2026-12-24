@@ -17,7 +17,6 @@
 import asyncio
 import json
 import sys
-import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -53,18 +52,11 @@ def _rr_html(date_cn: str, amount: int) -> str:
             f'隔夜1.25%{amount}亿元{amount}亿元</p></div>')
 
 
-def _write_fixture(name: str, html: str):
-    (FIX / name).write_text(html, encoding="utf-8")
-
-
-for name, date_cn, amount in [
-    ("rr_20261201_overnight.html", "2026年12月1日", 13970),
-    ("rr_20261202_overnight.html", "2026年12月2日", 7060),
-    ("rr_20261204_overnight.html", "2026年12月4日", 2230),
-    ("rr_20261207_overnight.html", "2026年12月7日", 3045),
-]:
-    if not (FIX / name).exists():
-        _write_fixture(name, _rr_html(date_cn, amount))
+# 合成公告直接通过 MockTransport 返回，测试不写仓库中的 fixtures。
+GENERATED = {
+    f"rr_202612{day:02d}_overnight.html": _rr_html(f"2026年12月{day}日", amount)
+    for day, amount in [(1, 13970), (2, 7060), (4, 2230), (7, 3045)]
+}
 
 
 def _trade_days():
@@ -98,7 +90,10 @@ def make_transport(rr_articles=None, bo_articles=None, fail_lists=False, trade_d
             return httpx.Response(200, text=bo_list)
         for ts, name in {**rr_articles, **bo_articles}.items():
             if ts in url:
-                return httpx.Response(200, text=(FIX / name).read_text(encoding="utf-8"))
+                html = GENERATED.get(name, name)
+                if not html.startswith("<"):
+                    html = (FIX / name).read_text(encoding="utf-8")
+                return httpx.Response(200, text=html)
         return httpx.Response(404, text="not found")
 
     return httpx.MockTransport(handler)
@@ -168,7 +163,10 @@ def test_details_sum_back_to_daily(replay):
     for row in data["daily"]:
         if row["future"]:
             continue
-        assert abs(sum(e["amount"] for e in row["details"]["inflow"]) - row["inflow"]) < 0.05
+        if row["confirmed"]:
+            assert abs(sum(e["amount"] for e in row["details"]["inflow"]) - row["inflow"]) < 0.05
+        else:
+            assert row["inflow"] is None and row["net"] is None
         assert abs(sum(e["amount"] for e in row["details"]["maturity"]) - row["maturity"]) < 0.05
 
 
@@ -236,10 +234,9 @@ def test_future_tender_not_executed(replay):
         '固定数量、利率招标、多重价位中标方式开展3000亿元7天期逆回购操作。</p>'
         '<p>中国人民银行公开市场业务操作室</p><p>2026年12月9日</p></div>'
     )
-    (FIX / "tender_20261209_future_7d.html").write_text(future_tender, encoding="utf-8")
-    data = replay(bo_articles={**BO, "2026120912000000000": "tender_20261209_future_7d.html"})
+    data = replay(bo_articles={**BO, "2026120912000000000": future_tender})
     assert any(a["date"] == "2026-12-10" and a["amount"] == 3000.0 for a in data["announced"])
-    assert not any(x["date"] == "2026-12-10" and x["inflow"] > 0 for x in data["daily"])
+    assert _day(data, "2026-12-10")["inflow"] is None
     assert not any(x["date"] == "2026-12-17" and x["maturity"] > 0 for x in data["daily"])
     # 未执行预告不进入余额
     assert data["balance"]["rr"] == sum(
@@ -249,20 +246,25 @@ def test_future_tender_not_executed(replay):
 
 def test_future_days_not_in_cum(replay):
     data = replay()
-    past = [x for x in data["daily"] if not x["future"]]
+    past = [x for x in data["daily"] if x["confirmed"]]
     future = [x for x in data["daily"] if x["future"]]
     assert future, "应存在未来推算序列"
     for row in future:
         assert row["net"] is None and row["cum"] is None
     assert past[-1]["cum"] == round(sum(x["net"] for x in past), 1)
-    # 12-09 累计不被未来到期预扣
+    # 末个已确认日累计不被未来到期预扣
     assert past[-1]["cum"] == past[-1]["net"] + (past[-2]["cum"] if len(past) > 1 else 0)
 
 
 # ---------- 验收 2：recent5 单一口径（含 0 日，两文案同值） ----------
 
 def test_recent5_single_definition(replay):
-    data = replay()
+    # 只有公告原文明确 0 操作才是已确认的零值。
+    explicit_zeros = {f"202612{day:02d}12000000000": f"<p>2026年12月{day}日不开展逆回购操作。</p>"
+                      for day in (3, 8, 9)}
+    data = replay(rr_articles={**RR, **explicit_zeros})
+    assert data["today"]["inflow"] == 0
+    assert data["today"]["date"] == "2026-12-09"
     r5 = data["recent5"]
     assert r5["complete"] is True and r5["count"] == 5
     assert r5["dates"] == ["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"]
@@ -274,6 +276,60 @@ def test_recent5_single_definition(replay):
     for text in (status["text"], risk["text"]):
         assert f"{abs(r5['net']):,.0f}" in text and r5["start"] in text and r5["end"] in text
     assert "整段累计" not in status["text"]
+
+
+def test_future_buyout_is_announced_not_booked(replay):
+    future = ("<p>2026年12月10日，中国人民银行将开展3000亿元买断式逆回购操作，"
+              "期限为3个月（90天），到期日为2027年3月10日。</p>")
+    base = replay()
+    data = replay(bo_articles={**BO, "2026120912000000000": future,
+                               "2026120912000000001": future})
+    assert len(data["announced"]) == 1
+    announcement = data["announced"][0]
+    assert announcement["date"] == "2026-12-10" and announcement["amount"] == 3000
+    assert announcement["type"] == "买断式逆回购" and announcement["term_days"] == 90
+    for name in ["daily", "balance", "upcoming_bo", "future_dist", "upcoming_days"]:
+        assert data[name] == base[name]
+
+
+def test_duplicate_links_do_not_duplicate_transactions(replay):
+    data = replay(rr_articles={**RR, "2026120112000000001": RR["2026120112000000000"]},
+                  bo_articles={**BO, "2026112412000000001": BO["2026112412000000000"],
+                               "2026090412000000001": BO["2026090412000000000"]})
+    assert _day(data, "2026-11-25")["inflow"] == 11170
+    assert _day(data, "2026-12-02")["maturity"] == 18970
+    assert _day(data, "2026-12-07")["maturity"] == 7230
+    assert data["daily"] == replay()["daily"]
+
+
+@pytest.mark.parametrize("articles,count", [
+    (RR, 2),
+    ({}, 0),
+    ({**RR, "2026120712000000000": "missing.html"}, 1),
+    ({**RR, "2026120712000000000": "<p>公告正文暂无</p>"}, 1),
+])
+def test_unconfirmed_days_do_not_fill_recent5_or_link_to_last_announcement(replay, articles, count):
+    data = replay(rr_articles=articles)
+    r5 = data["recent5"]
+    assert r5["dates"] == ["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"]
+    assert r5["complete"] is False and r5["count"] == count
+    assert r5["net"] is None and r5["avg_inflow"] is None
+    assert not any(p["title"] == "近期资金面" for p in data["points"]["risk"])
+    assert data["today"]["date"] == "2026-12-09" and data["today"]["rate"] is None
+    today = _day(data, data["today"]["date"])
+    assert data["today"]["inflow"] is today["inflow"] is None
+    assert data["today"]["maturity"] == today["maturity"]
+    assert today["net"] is today["cum"] is None and not today["confirmed"]
+    if count < 2:
+        assert data["parse_errors"] > 0
+    if not articles:
+        assert _day(data, "2026-11-25")["inflow"] is None
+
+
+def test_maturity_outside_calendar_does_not_jump_to_first_quote():
+    dates = ["2026-10-01", "2026-10-02"]
+    assert rs._shift_to_trade_day("2026-01-14", dates) == "2026-01-14"
+    assert rs._make_mat_fn(dates)("2026-01-07", 7) == "2026-01-14"
 
 
 # ---------- 验收 3：语义门禁（冷无数据不报 0；指数缺失独立） ----------

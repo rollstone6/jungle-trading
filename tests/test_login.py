@@ -14,7 +14,12 @@ def test_login_flow(tmp_path, monkeypatch):
     database.init_db()
     c = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
     assert c.get("/").headers["location"] == "/login"
-    assert "登录持仓工作台" in c.get("/login").text
+    login = c.get("/login")
+    assert "登录持仓工作台" in login.text
+    assert login.headers["referrer-policy"] == "same-origin"
+    legacy = c.get("/login?pwd=obsolete")
+    assert legacy.status_code == 303 and legacy.headers["location"] == "/login"
+    assert legacy.headers["referrer-policy"] == "no-referrer"
     denied = c.get("/api/lab/result")
     assert denied.status_code == 403 and "请先登录" in denied.json()["detail"]
     user = os.getenv("SITE_USERNAME", "").strip() or "admin"
@@ -29,6 +34,7 @@ def test_login_flow(tmp_path, monkeypatch):
     token = c.cookies["jungle_session"]
     page = c.get("/")
     assert page.status_code == 200 and "退出登录" in page.text
+    assert page.headers["referrer-policy"] == "same-origin"
     assert main.SITE_PASSWORD not in page.text and token not in page.text
     assert c.get("/quant").status_code == 200
     assert "pwd=" not in page.text

@@ -76,6 +76,7 @@ def test_valuation_api_and_chart_same_signal_day(monkeypatch, tmp_path):
     raw['roll_mean'] = raw.pe.rolling(2440, min_periods=600).mean()
     raw['premium'] = raw.pe / raw.roll_mean - 1
     raw['percentile'] = .5
+    raw['pe_date'] = raw.date
     monkeypatch.setattr(val, '_load_df_cached', lambda _: raw)
     monkeypatch.setenv('SITE_PASSWORD', 'fixture')
     from app.models import database
@@ -112,3 +113,96 @@ def test_valuation_api_and_chart_same_signal_day(monkeypatch, tmp_path):
                 (p / 'valuation.html').write_text(page.text, encoding='utf-8')
                 (p / 'fixture.json').write_text(json.dumps(capture, ensure_ascii=False), encoding='utf-8')
     asyncio.run(run())
+
+
+def _sources(monkeypatch, prices, pe):
+    monkeypatch.setattr(val, '_fetch_index_daily', lambda _: prices.copy())
+    monkeypatch.setattr(val, '_fetch_pe_monthly', lambda _: pe.copy())
+
+
+def test_observation_age_and_no_lookahead(monkeypatch):
+    dates = pd.bdate_range('2018-01-01', periods=850)
+    prices = pd.DataFrame(dict(date=dates, close=100.))
+    cutoff = dates[-1] - pd.Timedelta(days=45)
+    pe = pd.DataFrame(dict(date=dates[dates < cutoff][::21], pe=12.))
+    pe.loc[len(pe)] = [cutoff, 19.]
+    pe.loc[len(pe)] = [dates[-1] + pd.Timedelta(days=1), 99.]
+    _sources(monkeypatch, prices, pe)
+    d = val.build_daily('沪深300')
+    assert d.pe.iloc[-1] == 19
+    assert d[d.date < cutoff].pe.eq(12).all()
+    snap = val.snapshot(d)
+    assert snap["pe_date"] == cutoff.strftime('%Y-%m-%d')
+    assert not snap['truncated'] and snap['max_pe_age_days'] == 45
+    pe.loc[len(pe)-2, 'date'] -= pd.Timedelta(days=1)
+    with pytest.raises(ValueError, match="超过 45 天"):
+        val.build_daily('沪深300')
+    _sources(monkeypatch, prices, pe.iloc[:1])
+    with pytest.raises(ValueError, match="超过 45 天"):
+        val.build_daily('沪深300')
+
+
+def test_internal_gap_restarts_warmup_and_never_splices_days(monkeypatch):
+    dates = pd.bdate_range('2016-01-01', periods=1500)
+    prices = pd.DataFrame(dict(date=dates, close=100.))
+    historical = pd.DataFrame(dict(date=dates[:700:21], pe=30.))
+    recent = pd.DataFrame(dict(date=dates[800::21], pe=12.))
+    _sources(monkeypatch, prices, pd.concat([historical, recent]))
+    d = val.build_daily('沪深300')
+    assert d.date.iloc[0] == dates[800]
+    assert val.snapshot(d)['truncated']
+    assert features(d).date.iloc[0] == dates[1399]
+    assert features(d).roll_mean.eq(12).all()
+    _sources(monkeypatch, prices, pd.concat([historical, recent.iloc[6:]]))
+    with pytest.raises(ValueError, match='600 日预热'):
+        val.build_daily('沪深300')
+
+
+def test_unique_sessions_and_reentry_at_exact_premium(monkeypatch):
+    dates = pd.bdate_range('2018-01-01', periods=602)
+    prices = pd.DataFrame(dict(date=dates, close=100.))
+    pe = pd.DataFrame(dict(date=dates, pe=[10.]*598 + [3., 16., 11., 11.]))
+    prices.loc[len(prices)] = [dates[599] + pd.Timedelta(hours=15), 90.]
+    pe.loc[len(pe)] = [dates[600], 11.]
+    _sources(monkeypatch, prices, pe)
+    d = features(val.build_daily('沪深300'))
+    assert d.close.tolist() == [90, 100, 100]
+    for method in ['premium', 'trend', 'staged']:
+        events = simulate(d, method)['events']
+        assert [e['index'] for e in events] == [0, 1]
+        assert all(e['date'] < e['effective_date'] for e in events)
+    with pytest.raises(ValueError, match='每日只允许一条'):
+        simulate(d.iloc[[0, 0]], 'premium')
+
+
+def test_premium_equality_does_not_round_meaningful_differences():
+    d = frame([.5+1e-16, .5+1e-8, .1+1e-8, .1+1e-16, .1])
+    assert [e['index'] for e in simulate(d, 'premium')['events']] == [1, 3]
+    staged = simulate(frame([.65+1e-16, .65+1e-8, .30+1e-16, .1]), 'staged')
+    assert [e['after'] for e in staged['events']] == [50, 0, 50, 100]
+
+
+def test_bad_cache_rebuilt_and_good_cache_reused(monkeypatch, tmp_path):
+    monkeypatch.setattr(val, 'CACHE_DIR', tmp_path)
+    days = pd.bdate_range('2016-01-01', periods=850)
+    prices = pd.DataFrame(dict(date=days, close=100.))
+    pe = pd.DataFrame(dict(date=days[::21], pe=10.))
+    _sources(monkeypatch, prices, pe)
+    symbol = '沪深300'
+    path = val._cache_path(symbol)
+    path.write_bytes(b'interrupted')
+    d = val._load_df_cached(symbol)
+    assert val._usable_cache(d)
+    for kind in ('legacy', 'stale', 'duplicate'):
+        broken = d.copy()
+        if kind == 'legacy':
+            broken.attrs.clear()
+        elif kind == 'stale':
+            broken.loc[849, 'pe_date'] = days[0]
+        else:
+            broken.loc[849, 'date'] = days[848]
+        broken.to_pickle(path)
+        assert val._usable_cache(val._load_df_cached(symbol))
+        assert val._usable_cache(pd.read_pickle(path))
+    monkeypatch.setattr(val, 'build_daily', lambda _: pytest.fail('cache was not reused'))
+    pd.testing.assert_frame_equal(val._load_df_cached(symbol), d)

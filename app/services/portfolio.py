@@ -218,15 +218,15 @@ def calc_position_metrics(positions: list[dict], account: dict) -> list[dict]:
         market_value = p["quantity"] * p["latest_price"]
         total_market_value += market_value
         p["market_value"] = round(market_value, 2)
-        if p["cost_price"] and p["cost_price"] > 0:
+        if p["quantity"] > 0 and p["latest_price"] > 0 and (p["cost_price"] or 0) > 0:
             pnl = market_value - (p["quantity"] * p["cost_price"])
             pnl_pct = pnl / (p["quantity"] * p["cost_price"]) * 100
             p["cost_missing"] = False
             p["pnl"] = round(pnl, 2)
             p["pnl_pct"] = round(pnl_pct, 2)
         else:
-            # 成本未录入：盈亏不可信，降级为 None（模板显示 —），绝不显示假数字
-            p["cost_missing"] = True
+            # 零仓位或缺报价不参与损益和风险阈值比较。
+            p["cost_missing"] = (p["cost_price"] or 0) <= 0
             p["pnl"] = None
             p["pnl_pct"] = None
 
@@ -255,12 +255,12 @@ def calc_risk(positions: list[dict]) -> list[dict]:
             add_note(f"单只标的仓位约 {p['weight']:.1f}%，超过 40% 风控线", "neutral")
 
         # Below MA20
-        if p["ma20"] > 0 and p["latest_price"] < p["ma20"]:
+        if 0 < p["latest_price"] < p["ma20"]:
             add_note(f"现价低于 20 日线 {p['ma20']}，趋势需要防守", "bear")
 
         # Large loss
         if (p.get("pnl_pct") or 0) < -10:
-            add_note(f"当前估算浮亏约 {p['pnl_pct']:.1f}%，已越过 10% 复查线；补仓前需另行核实趋势与仓位依据", "bear")
+            add_note("触发持仓风险复查，补仓前需另行核实趋势与仓位依据", "bear")
 
         # 波段压力/支撑位判断：60日前高/前低为强边界，20日高低点为近端边界（均不含今日K线）
         price = p.get("latest_price") or 0
