@@ -55,6 +55,31 @@ def init_db():
     # 避免该 PRAGMA 抢排他锁阻塞事件循环（2026-11-13 全站超时事故根因）。
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript("""
+        -- 老版 web_sessions 只承载管理员。成员会话单独存放，旧进程和回滚版本不会误认。
+        CREATE TABLE IF NOT EXISTS web_sessions (
+            id TEXT PRIMARY KEY, expires INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS web_members (
+            id INTEGER PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            salt BLOB NOT NULL,
+            password_hash BLOB NOT NULL,
+            disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS web_member_sessions (
+            id TEXT PRIMARY KEY,
+            member_id INTEGER NOT NULL REFERENCES web_members(id),
+            expires INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_member_sessions_user ON web_member_sessions(member_id);
+        CREATE INDEX IF NOT EXISTS idx_member_sessions_expiry ON web_member_sessions(expires);
+        CREATE TABLE IF NOT EXISTS web_invitations (
+            id INTEGER PRIMARY KEY,
+            digest BLOB NOT NULL UNIQUE,
+            expires INTEGER NOT NULL,
+            used_by INTEGER UNIQUE REFERENCES web_members(id),
+            revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
+        );
         CREATE TABLE IF NOT EXISTS account (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             principal REAL NOT NULL DEFAULT 300000,

@@ -114,11 +114,7 @@
     <div class="wrap">
         <div class="back-row">
             <nav class="mobile-quicknav" aria-label="页面快捷导航" style="margin-bottom:0;flex:1">
-                <a href="/">持仓清单</a>
-                <a href="/charts">日 K 图</a>
-                <a href="/quant">信号中心</a>
-                <a href="/backtest">回测</a>
-                <a href="/research" class="on">研究中心</a>
+                {% include "_research_nav.html" %}
             </nav>
             <button class="refresh-btn" id="refresh" type="button">↻ 立即刷新</button>
         </div>

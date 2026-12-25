@@ -71,7 +71,21 @@ python scripts/run.py
 python -m app.cli        # 交互式菜单：1-8 扫描，9 回测，10 筹码分析
 ```
 
-> 单账户登录：用户名由服务器 .env 的 SITE_USERNAME 指定（默认 admin），密码沿用 SITE_PASSWORD。线上须通过 HTTPS 访问。会话有效期 8 小时，可在首页退出。页面和 API 只接受登录会话，旧版带密码链接无法登录。升级旧部署时，建议一并更换 `SITE_PASSWORD` 并使用无参数的首页地址。
+### 账号与邀请码
+
+启动前在服务器环境中设置管理员密码 `SITE_PASSWORD`，可通过 `SITE_USERNAME` 指定管理员用户名（默认 `admin`）。原管理员仍可直接登录。线上使用 HTTPS，登录会话有效 8 小时。登录及注册只通过表单提交，不支持在链接中传递密码或邀请码。
+
+1. 管理员在首页导航打开「邀请与成员」，点击「生成邀请码」。每个邀请码有效 24 小时，只能用一次。完整邀请码只在生成时显示，请立即复制并私下发送给受邀人。
+2. 受邀人在登录页点击「使用邀请码注册」，填写邀请码、用户名、密码和确认密码。注册成功后自动进入研究中心。成员可以使用五个研究模块，不可查看或编辑管理员持仓、读取账户和报告、执行量化任务或管理邀请。
+3. 管理员可撤销未使用的邀请，也可禁用成员并使其现有会话失效。重新启用后需重新登录。
+
+服务在启动时为 SQLite 添加成员、邀请码和成员会话表。管理员会话沿用旧表。邀请码仅存摘要，成员密码使用带随机盐的 scrypt，密码运算每个进程最多同时执行两次。备份数据库时请同时保护账号和会话信息。
+
+### 登录与注册限流
+
+- 应用按每个进程分别计数。每个来源 IP 的登录和注册提交突发额度分别为 10 次和 5 次，每分钟各补充 10 次和 5 次。两者合计每进程突发 30 次、每秒补充 5 次。请求过多返回 HTTP 429，客户端按 `Retry-After` 等待。
+- 登录和注册表单最大 8 KiB，接收正文最多 8 秒。每个 IP 最多同时提交 3 个表单，每个进程最多同时处理 12 个。其他动态请求另有限额。相同的研究数据请求会共用正在进行的抓取。成员手动刷新时，最近 30 秒的快照可复用。
+- 反向代理应转发正确的公开 Host，只信任已配置的代理来源。生产部署还需将[入口限流配置](deploy/nginx/README.md)接入 Nginx，并在上游配置流量清洗及源站访问限制。应用内限流无法处理源站带宽被占满的情况。
 
 单独跑回测（两种方式都可以，均在仓库根目录执行）：
 
@@ -179,7 +193,7 @@ python "$GUARD" health --url http://127.0.0.1:8090 --attempts 10 || exit 1
 
 并非纯 SQLite：运行时数据库与入库快照并存。
 
-- **运行时 SQLite**：`data/jungle.db`（account/positions/reports 三表，gitignored，`scripts/refresh.py` 首次运行自动创建）；量化实验室另有 `data/jungle.duckdb*`（gitignored）。
+- **运行时 SQLite**：`data/jungle.db`（持仓、账户、报告、邀请与登录会话，gitignored，`scripts/refresh.py` 首次运行自动创建）；量化实验室另有 `data/jungle.duckdb*`（gitignored）。
 - **入库 json/jsonl 快照（4 个，git 跟踪）**：
   - `astock_universe.json` —— 全A股票池快照（代码/名称/现价/流通市值/换手率），筹码扫描脚本的股票池输入（脚本默认读 /tmp 副本，经 CHIP_UNIV 环境变量指向）
   - `etf_flow.json` —— ETF 申购净流入最新结果（研究中心资金流页读取）
@@ -223,7 +237,13 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/` | 主页面 |
+| GET / POST | `/login` | 登录表单和提交 |
+| GET / POST | `/register` | 受邀注册 |
+| POST | `/logout` | 注销当前会话 |
+| GET / POST | `/admin/invitations` | 管理员查看或生成邀请码 |
+| POST | `/admin/invitations/{id}/revoke` | 撤销未使用的邀请 |
+| POST | `/admin/members/{id}/disable`、`/admin/members/{id}/enable` | 禁用或启用成员 |
+| GET | `/` | 管理员工作台，成员跳转到研究中心 |
 | GET | `/?update=1` | 维护模式（更新持仓） |
 | GET | `/api/positions/edit-data` | 登录后打开编辑器时按需读取持仓和账户数据 |
 | POST | `/api/positions/manual` | 手动更新持仓 |

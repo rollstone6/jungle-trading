@@ -177,7 +177,7 @@ async def favicon():
 
 from app.login import install_login
 
-require_session = install_login(app, templates, lambda: SITE_PASSWORD)
+require_session, require_research = install_login(app, templates, lambda: SITE_PASSWORD)
 
 
 # --- Let's Encrypt 验证路由（无需密码） ---
@@ -876,10 +876,11 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
 
 # === 研究中心（整合 hermes-skills 的 4 个研究技能） ===
 RESEARCH_CACHE_DIR = BASE_DIR / "data"
+_research_inflight = {}
 
 
 @app.get("/research", response_class=HTMLResponse)
-async def research_hub(request: Request, _session: None = Depends(require_session)):
+async def research_hub(request: Request, _session: None = Depends(require_research)):
     """研究中心入口页"""
     return templates.TemplateResponse(
         request, "research_hub.html", {"request": request}
@@ -887,7 +888,7 @@ async def research_hub(request: Request, _session: None = Depends(require_sessio
 
 
 @app.get("/research/funds", response_class=HTMLResponse)
-async def research_funds_page(request: Request, _session: None = Depends(require_session)):
+async def research_funds_page(request: Request, _session: None = Depends(require_research)):
     """基金经理跟踪页"""
     return templates.TemplateResponse(
         request, "research_funds.html", {"request": request}
@@ -895,33 +896,35 @@ async def research_funds_page(request: Request, _session: None = Depends(require
 
 
 @app.get("/api/research/funds")
-async def research_funds_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
+async def research_funds_api(request: Request, _session: None = Depends(require_research), refresh: int = 0):
     """长跑型基金经理核心基金净值（缓存30分钟）"""
     from app.services import research as rs
 
     async def produce():
         return await rs.fetch_fund_nav()
 
-    return await _research_produce("funds", 30, refresh, produce)
+    return await _research_produce("funds", 30, refresh, produce, member=request.state.is_member)
 
 
 @app.get("/api/research/funds/holdings")
-async def research_fund_holdings_api(request: Request, _session: None = Depends(require_session), 
+async def research_fund_holdings_api(request: Request, _session: None = Depends(require_research),
                                       fund_code: str | None = None, refresh: int = 0):
     """基金经理持仓和季度变化（缓存6小时）"""
     from app.services import research as rs
     
     if not re.fullmatch(r"[0-9]{6}", fund_code or ""):
         raise HTTPException(status_code=400, detail="基金代码需为 6 位数字")
+    if request.state.is_member and not any(fund_code == item["code"] for item in rs.TRACK_FUNDS):
+        raise HTTPException(status_code=403, detail="成员仅能查询研究中心跟踪的基金。")
 
     async def produce():
         return await rs.fetch_fund_holdings(fund_code)
 
-    return await _research_produce(f"holdings_{fund_code}", 360, refresh, produce)
+    return await _research_produce(f"holdings_{fund_code}", 360, refresh, produce, member=request.state.is_member)
 
 
 @app.get("/research/rankings", response_class=HTMLResponse)
-async def research_rankings_page(request: Request, _session: None = Depends(require_session)):
+async def research_rankings_page(request: Request, _session: None = Depends(require_research)):
     """东财模拟组合排行榜页"""
     return templates.TemplateResponse(
         request, "research_rankings.html", {"request": request}
@@ -929,7 +932,7 @@ async def research_rankings_page(request: Request, _session: None = Depends(requ
 
 
 @app.get("/api/research/rankings")
-async def research_rankings_api(request: Request, _session: None = Depends(require_session),
+async def research_rankings_api(request: Request, _session: None = Depends(require_research),
                                 refresh: int = 0, top: int = 30):
     """东财模拟组合排行榜五维度 + 热门股票统计（缓存30分钟）"""
     from app.services import research as rs
@@ -938,11 +941,12 @@ async def research_rankings_api(request: Request, _session: None = Depends(requi
     async def produce():
         return await rs.fetch_em_rankings(top)
 
-    return await _research_produce("rankings", 30, refresh, produce, suffix=f"_{top}")
+    return await _research_produce("rankings", 30, refresh, produce, suffix=f"_{top}",
+                                   member=request.state.is_member)
 
 
 @app.get("/research/moneyflow", response_class=HTMLResponse)
-async def research_moneyflow_page(request: Request, _session: None = Depends(require_session)):
+async def research_moneyflow_page(request: Request, _session: None = Depends(require_research)):
     """资金流向背离监测页"""
     return templates.TemplateResponse(
         request, "research_moneyflow.html", {"request": request}
@@ -950,18 +954,18 @@ async def research_moneyflow_page(request: Request, _session: None = Depends(req
 
 
 @app.get("/api/research/moneyflow")
-async def research_moneyflow_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
+async def research_moneyflow_api(request: Request, _session: None = Depends(require_research), refresh: int = 0):
     """价资背离信号 + 主力净流入榜（实时数据，缓存5分钟）"""
     from app.services import research as rs
 
     async def produce():
         return await rs.fetch_money_flow()
 
-    return await _research_produce("moneyflow", 5, refresh, produce)
+    return await _research_produce("moneyflow", 5, refresh, produce, member=request.state.is_member)
 
 
 @app.get("/research/pboc", response_class=HTMLResponse)
-async def research_pboc_page(request: Request, _session: None = Depends(require_session)):
+async def research_pboc_page(request: Request, _session: None = Depends(require_research)):
     """央行流动性仪表板页"""
     return templates.TemplateResponse(
         request, "research_pboc.html", {"request": request}
@@ -969,7 +973,7 @@ async def research_pboc_page(request: Request, _session: None = Depends(require_
 
 
 @app.get("/research/valuation", response_class=HTMLResponse)
-async def research_valuation_page(request: Request, _session: None = Depends(require_session)):
+async def research_valuation_page(request: Request, _session: None = Depends(require_research)):
     """指数估值均值回归页"""
     return templates.TemplateResponse(
         request, "research_valuation.html", {"request": request}
@@ -977,7 +981,7 @@ async def research_valuation_page(request: Request, _session: None = Depends(req
 
 
 @app.get("/api/research/valuation")
-async def research_valuation_api(request: Request, _session: None = Depends(require_session),
+async def research_valuation_api(request: Request, _session: None = Depends(require_research),
                                  index: str = "沪深300", exit_p: float = 50,
                                  reenter_p: float = 10, exit_ratio: float = 100, method: str = "premium"):
     """估值体检 + 均值回归纪律复刻回测（参数可调，数据 6h 缓存）"""
@@ -1006,16 +1010,16 @@ PBOC_CACHE_VERSION = 3
 
 
 @app.get("/api/research/pboc")
-async def research_pboc_api(request: Request, _session: None = Depends(require_session), refresh: int = 0):
+async def research_pboc_api(request: Request, _session: None = Depends(require_research), refresh: int = 0):
     """央行公开市场操作：逆回购/买断式，投放到期净投放（缓存6小时）"""
     from app.services import research as rs
 
     return await _research_produce("pboc", 360, refresh, rs.fetch_pboc_liquidity,
-                                   cache_version=PBOC_CACHE_VERSION)
+                                   cache_version=PBOC_CACHE_VERSION, member=request.state.is_member)
 
 
 async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, suffix: str = "",
-                            cache_version: int | None = None):
+                            cache_version: int | None = None, *, member: bool = False):
     """async 版通用缓存：TTL 内返回缓存，否则 await producer 并落盘。
     抓取失败时若有旧缓存则返回旧数据并标记 stale，否则抛 502。
     版本不匹配的旧口径缓存即使 TTL 内也触发重抓，
@@ -1025,11 +1029,13 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
         cache_version = 2
     RESEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = RESEARCH_CACHE_DIR / f"research_{name}{suffix}.json"
-    if not refresh and cache_file.exists():
+    # 普通成员主动刷新时仍复用最近 30 秒的快照，管理员继续支持强制刷新。
+    reuse_seconds = (30 if member else 0) if refresh else ttl_minutes * 60
+    if reuse_seconds and cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             fetched = datetime.strptime(cached.get("fetchedAt", ""), "%Y-%m-%d %H:%M:%S")
-            fresh = 0 <= (datetime.now() - fetched).total_seconds() < ttl_minutes * 60
+            fresh = 0 <= (datetime.now() - fetched).total_seconds() < reuse_seconds
             if name == "pboc" and cache_version == PBOC_CACHE_VERSION:
                 fresh = fresh and cached["today"]["date"] == datetime.now(SHANGHAI).date().isoformat()
             version_ok = cache_version is None or cached.get("cache_version") == cache_version
@@ -1037,6 +1043,24 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
                 return cached
         except Exception:
             pass
+    # 同一事件循环内的请求共享上游抓取。一个客户端断开不取消其他人的请求。
+    loop = asyncio.get_running_loop()
+    key = (loop, cache_file, cache_version)
+    task = _research_inflight.get(key)
+    if task is None:
+        task = loop.create_task(_fetch_research_snapshot(name, cache_file, cache_version, produce))
+        _research_inflight[key] = task
+
+        def done(finished):
+            _research_inflight.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()  # 所有等待者断开后也读取异常
+
+        task.add_done_callback(done)
+    return await asyncio.shield(task)
+
+
+async def _fetch_research_snapshot(name, cache_file, cache_version, produce):
     try:
         result = await produce()
         if cache_version is not None:

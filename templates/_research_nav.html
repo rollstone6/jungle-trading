@@ -1,0 +1,13 @@
+{% if request is defined and request.state.is_member %}
+  <a href="/research" class="on">研究中心</a>
+  <form method="post" action="/logout" style="display:flex;align-items:center;gap:10px;margin-left:auto;white-space:nowrap;font-size:13px">
+    <span>{{ request.state.username }}</span>
+    <button type="submit" style="cursor:pointer;color:inherit;background:transparent;border:1px solid var(--line);border-radius:16px;padding:7px 12px">退出登录</button>
+  </form>
+{% else %}
+  <a href="/">持仓清单</a>
+  <a href="/charts">日 K 图</a>
+  <a href="/quant">信号中心</a>
+  <a href="/backtest">回测</a>
+  <a href="/research" class="on">研究中心</a>
+{% endif %}
