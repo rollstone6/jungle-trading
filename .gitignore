@@ -54,3 +54,24 @@ data/pipeline_result.json
 
 data/valuation_*.pkl
 data/sentiment_breadth.json
+
+# 私密配置、密钥和备份（保留公开行情与业务统计）
+.env.*
+*.env
+!.env.example
+!.env.sample
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+.git-credentials
+.netrc
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+*.sql
+*.dump
+cron-jobs.json
+.curator_backups/
