@@ -1,0 +1,98 @@
+{% extends "_auth_base.html" %}
+{% block title %}邀请与成员{% endblock %}
+{% block layout %}management{% endblock %}
+{% block navigation %}
+  <nav aria-label="账户">
+    <a href="/">返回首页</a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary">退出登录</button>
+    </form>
+  </nav>
+{% endblock %}
+{% block content %}
+  <div class="intro">
+    <div>
+      <h1>邀请与成员</h1>
+      <p>每个邀请码有效期为 24 小时，只能注册一个账号。</p>
+    </div>
+    <form method="post" action="/admin/invitations">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">生成邀请码</button>
+    </form>
+  </div>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if new_code %}
+    <div class="issued">
+      <strong>新邀请码仅显示这一次，请立即复制。</strong>
+      <div class="copy-row">
+        <code id="issued-code">{{ new_code }}</code>
+        <button type="button" id="copy-code" class="secondary" hidden>复制邀请码</button>
+      </div>
+      <p role="status" id="copy-result"></p>
+      <p>请私下发送给受邀人，提醒对方从登录页进入「使用邀请码注册」。</p>
+    </div>
+    <script>
+      const copy = document.getElementById('copy-code');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        copy.hidden = false;
+        copy.addEventListener('click', async () => {
+          const result = document.getElementById('copy-result');
+          try {
+            await navigator.clipboard.writeText(document.getElementById('issued-code').textContent);
+            result.textContent = '已复制邀请码';
+          } catch {
+            result.textContent = '未能自动复制，请选中邀请码手动复制。';
+          }
+        });
+      }
+    </script>
+  {% endif %}
+  <section aria-labelledby="invitations-title">
+    <h2 id="invitations-title">邀请记录</h2>
+    <ul>
+      {% for invite in invitations %}
+        <li>
+          <div>
+            <strong>邀请 #{{ invite.id }}</strong>
+            <span class="tag{% if invite.status == '可使用' %} active{% endif %}">{{ invite.status }}</span>
+            {% if invite.used_by %}
+              <small>注册用户 {{ invite.used_by }}</small>
+            {% else %}
+              <small>{{ invite.expires_at }} 到期（北京时间）</small>
+            {% endif %}
+          </div>
+          {% if invite.status == '可使用' %}
+            <form method="post" action="/admin/invitations/{{ invite.id }}/revoke">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="secondary danger" aria-label="撤销邀请 #{{ invite.id }}">撤销</button>
+            </form>
+          {% endif %}
+        </li>
+      {% else %}
+        <li><p>还没有邀请记录。</p></li>
+      {% endfor %}
+    </ul>
+  </section>
+  <section aria-labelledby="members-title">
+    <h2 id="members-title">成员管理</h2>
+    <ul>
+      {% for member in members %}
+        <li>
+          <div>
+            <strong>{{ member.username }}</strong>
+            <span class="tag{% if not member.disabled %} active{% endif %}">{{ '已禁用' if member.disabled else '正常' }}</span>
+          </div>
+          <form method="post" action="/admin/members/{{ member.id }}/{{ 'enable' if member.disabled else 'disable' }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {% set action = '启用' if member.disabled else '禁用' %}
+            <button type="submit" class="secondary{% if not member.disabled %} danger{% endif %}"
+                    aria-label="{{ action }}成员 {{ member.username }}">{{ action }}</button>
+          </form>
+        </li>
+      {% else %}
+        <li><p>还没有通过邀请注册的成员。</p></li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endblock %}

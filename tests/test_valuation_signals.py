@@ -81,6 +81,7 @@ def test_valuation_api_and_chart_same_signal_day(monkeypatch, tmp_path):
     monkeypatch.setenv('SITE_PASSWORD', 'fixture')
     from app.models import database
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "login.db")
+    database.init_db()
     import app.main as main
     monkeypatch.setattr(main, 'SITE_PASSWORD', 'fixture')
 

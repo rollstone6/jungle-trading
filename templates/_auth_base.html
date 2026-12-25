@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · Jungle Trading</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/auth.css?v=20261225a">
+</head>
+<body>
+  <main class="{% block layout %}account{% endblock %}">
+    <header>
+      <div class="brand"><img src="/static/favicon.svg" width="31" height="31" alt="">Jungle Trading</div>
+      {% block navigation %}{% endblock %}
+    </header>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

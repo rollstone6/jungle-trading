@@ -1,0 +1,32 @@
+{% extends "_auth_base.html" %}
+{% block title %}邀请码注册{% endblock %}
+{% block content %}
+  <h1>邀请码注册</h1>
+  <p>请使用管理员发给你的一次性邀请码。注册后自动进入研究中心，成员无法查看管理员持仓。</p>
+  <form class="fields" method="post" action="/register">
+    <div>
+      <label for="invite_code">邀请码</label>
+      <input id="invite_code" name="invite_code" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+    </div>
+    <div>
+      <label for="username">用户名</label>
+      <input id="username" name="username" value="{{ username or '' }}" autocomplete="username" spellcheck="false"
+             autocapitalize="none" minlength="3" maxlength="32" aria-describedby="username-hint" required>
+      <small id="username-hint">3–32 个字符，可用中文、英文字母、数字和 . _ -</small>
+    </div>
+    <div>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" minlength="12" maxlength="128"
+             autocomplete="new-password" aria-describedby="password-hint" required>
+      <small id="password-hint">请设置 12–128 个字符的密码。</small>
+    </div>
+    <div>
+      <label for="confirm_password">确认密码</label>
+      <input id="confirm_password" name="confirm_password" type="password" minlength="12" maxlength="128"
+             autocomplete="new-password" required>
+    </div>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <button type="submit">注册并登录</button>
+  </form>
+  <footer>已有账号？<a href="/login">返回登录</a></footer>
+{% endblock %}
