@@ -59,7 +59,28 @@ def test_same_rule_backtest_reports_samples_benchmark_fees_and_no_oos(monkeypatc
     assert result["out_of_sample"] is None
     assert "未执行样本外验证" in result["validation_note"]
     assert len(result["chart"]["equity"]) == 80
-    assert len(result["chart"]["benchmark"]) == 80
+    chart = result["chart"]
+    assert len(chart["benchmark"]) == len(chart["ohlc"]) == len(chart["dates"]) == 80
+    assert chart["ohlc"][11] == [11.05, 11.1, 10.9, 11.3]
+    assert chart["signals"][0] == {"dt": bars()[11]["date"], "type": "buy",
+                                   "price": round(bars()[11]["open"] * 1.0005, 4)}
+    assert chart["signals"][1]["type"] == "sell"
+    assert chart["signals"][1]["dt"] > chart["signals"][0]["dt"]
+
+
+def test_signal_chart_has_candles_but_no_fills_when_no_trade_is_executed(monkeypatch):
+    class NoOrders:
+        def __init__(self, config):
+            pass
+
+        def scan_signals(self, frame, symbol=""):
+            return SignalFrame([])
+
+    monkeypatch.setitem(signal_backtest.STRATEGY_REGISTRY, "ma_cross", NoOrders)
+    chart = signal_backtest.run_signal_backtest(bars(), "600001", "ma_cross")["chart"]
+    assert chart["signals"] == []
+    assert len(chart["ohlc"]) == len(chart["equity"]) == 80
+    assert [candle[1] for candle in chart["ohlc"]] == chart["values"]
 
 
 def test_accumulation_is_not_silently_mapped_to_daily_backtest():
