@@ -111,3 +111,26 @@ test('从信号进入的非持仓股票可重新选择，不访问持仓刷新�
     '/api/charts/600001/regime', '/api/positions/600002/kline', '/api/charts/600001/regime',
   ]);
 });
+
+test('非持仓日 K 延后到达时先显示日线，再补充同日分钟分析，切回持仓重新校验', async () => {
+  const { requests, field, chart, select } = fixture(null, false);
+  assert.equal(requests[0].path, '/api/charts/600001/kline');
+  assert.match(field('status').textContent, /正在加载/);
+  await requests[0].respond(initial);
+  assert.equal(chart.dataset.kline, JSON.stringify(initial.kline));
+  assert.equal(field('hv20').textContent, '24%');
+  assert.equal(requests[1].path, '/api/charts/600001/regime');
+  await requests[1].respond({ code: '600001', latest_date: initial.latest_date, analysis: dual });
+  assert.equal(field('bandwidth-30m').textContent, '78%');
+  select('600002');
+  const second = { ...initial, kline: [{ close: 20 }] };
+  await requests[2].respond(second);
+  select('600001');
+  assert.equal(chart.dataset.kline, JSON.stringify(initial.kline));
+  select('600002');
+  assert.equal(chart.dataset.kline, JSON.stringify(second.kline));
+  assert.match(field('status').textContent, /正在核对/);
+  assert.equal(requests.at(-1).path, '/api/positions/600002/kline');
+  await requests.at(-1).respond({ ...initial, kline: [{ close: 21 }] });
+  assert.equal(chart.dataset.kline, JSON.stringify([{ close: 21 }]));
+});

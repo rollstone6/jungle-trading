@@ -15,6 +15,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from app.quant.batch import fetch_by_symbol  # noqa: E402
 from app.services.market import fetch_kline_tencent  # noqa: E402
 
 POOL = {
@@ -233,8 +234,9 @@ async def main():
     print("-" * 68)
     all_trades = []
     per_stock = {}
+    daily = await fetch_by_symbol(POOL, lambda code: fetch_kline_tencent(code, days=800, full_date=True))
     for code, name in POOL.items():
-        kl = await fetch_kline_tencent(code, days=800, full_date=True)
+        kl = daily[code]
         if not kl:
             print(f"{name:<6}  无数据")
             continue

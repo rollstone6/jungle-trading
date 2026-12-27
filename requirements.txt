@@ -12,7 +12,8 @@ vnpy==4.0.0
 # ========== 量化实验室 (app/services/quant_pipeline.py) ==========
 duckdb>=1.0
 vectorbt>=1.0
-pandas>=1.5.0,<3.0  # vectorbt 与 zipline 均要求 pandas 2.x（实测 2.3.3 + vectorbt 1.2.0 可用）；下限 1.5.0 来自量化模块
+plotly>=4.12,<7  # VectorBT 1.0 的图表模板依赖 Scattermapbox，Plotly 7 无法导入
+pandas>=1.5.0,<3.0  # 实验室已验证 pandas 2.3.3、VectorBT 1.0.0 和 Plotly 6.5.0
 numpy>=1.21.0
 TA-Lib>=0.4.24
 akshare>=1.10.0

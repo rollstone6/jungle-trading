@@ -21,6 +21,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
+from app.quant.batch import fetch_by_symbol  # noqa: E402
 from app.services.market import fetch_kline_sina_minute, fetch_kline_tencent  # noqa: E402
 
 POOL = {
@@ -232,16 +233,20 @@ async def main():
     print(f"{'股票':<6}{'笔数':>5}{'胜率%':>7}{'均益%':>7}{'累计%':>8}{'回撤%':>7}{'最好%':>7}{'最差%':>7}{'均持K线':>7}")
     print("-" * 66)
     all_t, per = [], {}
-    for code, name in POOL.items():
-        if scale == 120:
-            raw = await fetch_kline_sina_minute(code, scale=60, datalen=1023)
-            mk = resample(raw, 2)
-        elif scale in (15, 30, 60):
-            mk = await fetch_kline_sina_minute(code, scale=scale, datalen=1023)
-        else:
+    if scale not in (15, 30, 60, 120):
+        for name in POOL.values():
             print(f"{name:<6}  不支持周期{scale}")
-            continue
-        dk = await fetch_kline_tencent(code, days=500, full_date=True)
+        return
+
+    async def bars(code):
+        raw = await fetch_kline_sina_minute(code, scale=60 if scale == 120 else scale, datalen=1023)
+        mk = resample(raw, 2) if scale == 120 else raw
+        dk = await fetch_kline_tencent(code, days=500, full_date=True) if mk else []
+        return mk, dk
+
+    batch = await fetch_by_symbol(POOL, bars)
+    for code, name in POOL.items():
+        mk, dk = batch[code]
         if not mk or not dk:
             print(f"{name:<6}  数据缺失")
             continue

@@ -58,7 +58,8 @@ test('资金流读取失败后能重试，缺失数据不显示成零信号', as
     {fetchedAt, universe: 40, valid_count: 40, signal_count: 0, signals: []});
   assert.equal(node('err-banner').hidden, false);
   assert.equal(node('k-signals').textContent, '—');
-  await node('err-retry').click();
+  await Promise.all([node('err-retry').click(), node('err-retry').click()]);
+  assert.equal(requests.length, 2);
   assert.equal(requests.at(-1), '/api/research/moneyflow?refresh=1');
   assert.equal(node('err-banner').hidden, true);
   assert.equal(node('k-signals').textContent, 0);
@@ -78,6 +79,61 @@ test('组合排行分别展示上榜次数与去重后的买卖组合数，过�
   assert.match(node('hot').innerHTML, /电科网安.*4 次上榜<br>买入 1 组 · 卖出 3 组/);
   assert.match(node('hot').innerHTML, /跨榜样本.*5 次上榜<br>买入 1 组 · 卖出 1 组/);
   assert.match(node('tbody').innerHTML, /卖出 电科网安/);
+  const tabs = node('tabs');
+  const tab = {dataset: {i: '1'}, classList: new Set()};
+  const previous = {classList: {remove() { this.removed = true; }}};
+  tabs.querySelector = () => previous;
+  const before = tabs.innerHTML;
+  tabs.click({target: {closest: () => tab}, currentTarget: tabs});
+  assert.equal(tabs.innerHTML, before);
+  assert.ok(tab.classList.has('active') && previous.classList.removed);
+  assert.match(node('tbody').innerHTML, /暂不可用/);
   await node('refresh').click();
   assert.match(node('meta').textContent, /刷新失败.*2026-12-23.*缓存数据/);
+});
+
+test('快速折叠再展开同一基金沿用请求，可在失败后重试', async () => {
+  const html = fs.readFileSync('templates/research_funds.html', 'utf8');
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .find(match => match[1].includes('async function toggleDetail'))[1];
+  const nodes = new Map();
+  function node(id) {
+    if (!nodes.has(id)) nodes.set(id, {
+      dataset: {}, addEventListener(type, action) { this[type] = action; },
+      classList: {add() { this.open = true; }, remove() { this.open = false; }},
+      querySelector() { return null; }, prepend(loader) { this.loader = loader; },
+    });
+    return nodes.get(id);
+  }
+  const calls = [];
+  const detail = node('detail-0');
+  const button = {setAttribute(key, value) { this[key] = value; }};
+  detail.previousElementSibling = {querySelector: () => button};
+  const fund = {code: '161005', ok: true, name: '基金样本'};
+  const holdings = {holdings: [{rank: 1, ratio: 2, name: '样本股票'}]};
+  await vm.runInNewContext(script, {
+    document: {getElementById: node, createElement: () => ({isConnected: true}),
+      querySelector: () => detail.classList.open ? detail : null},
+    fetch: async url => {
+      calls.push(url);
+      const data = [{funds: [fund]}, {}, holdings][calls.length - 1];
+      return {ok: true, json: async () => data};
+    },
+  });
+  const body = node('tbody');
+  const toggle = () => body.click({target: {closest: () => ({dataset: {code: fund.code, idx: '0'}})}});
+  toggle();
+  toggle();
+  assert.equal(button['aria-expanded'], 'false');
+  toggle();
+  assert.equal(button['aria-expanded'], 'true');
+  assert.deepEqual(calls, ['/api/research/funds', '/api/research/funds/holdings?fund_code=161005']);
+  await new Promise(resolve => setImmediate(resolve));
+  const container = node('detail-content-0');
+  assert.match(container.loader.textContent, /加载失败/);
+  toggle();
+  toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  assert.match(container.innerHTML, /样本股票/);
 });

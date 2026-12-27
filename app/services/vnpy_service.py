@@ -1,4 +1,6 @@
 """vnpy 集成服务 - 实盘交易和回测"""
+from __future__ import annotations
+
 from typing import List, Dict
 
 # vnpy imports

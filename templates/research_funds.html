@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基金经理跟踪 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261121f">
+    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         .page { max-width: 1000px; margin: 0 auto; padding: 20px; }
@@ -157,7 +157,10 @@
             ? '刷新失败，显示上次快照' + (d.fetchedAt ? ' · ' + d.fetchedAt : '')
             : '更新于 ' + (d.fetchedAt || '未知时间');
 
+        let inFlight = false;
         async function load(refresh = false) {
+            if (inFlight) return;
+            inFlight = true;
             const btn = document.getElementById('refresh');
             const meta = document.getElementById('meta');
             btn.disabled = true;
@@ -177,7 +180,7 @@
                 meta.textContent = '刷新失败，' + e.message;
                 const cell = document.querySelector('#tbody .loading');
                 if (cell) cell.textContent = '暂无净值数据，请重试。';
-            } finally { btn.disabled = false; }
+            } finally { inFlight = false; btn.disabled = false; }
         }
 
         function render(d) {
@@ -210,25 +213,30 @@
                     </tr>`;
             }).join('');
             document.getElementById('tbody').innerHTML = rows;
-            document.querySelectorAll('.fund-row').forEach(row => {
-                row.addEventListener('click', () => toggleDetail(row.dataset.code, row.dataset.idx));
-            });
         }
 
         async function toggleDetail(code, idx, refresh = false) {
             const detailRow = document.getElementById(`detail-${idx}`);
-            const wasOpen = detailRow.classList.contains('show');
-            document.querySelectorAll('.detail-row.show').forEach(r => r.classList.remove('show'));
-            document.querySelectorAll('.fund-row button').forEach(b => b.setAttribute('aria-expanded', 'false'));
+            const open = document.querySelector('.detail-row.show');
+            const wasOpen = detailRow === open;
+            if (open) {
+                open.classList.remove('show');
+                open.previousElementSibling.querySelector('button').setAttribute('aria-expanded', 'false');
+            }
             expandedFund = wasOpen ? null : code;
             if (wasOpen) return;
             detailRow.classList.add('show');
             detailRow.previousElementSibling.querySelector('button').setAttribute('aria-expanded', 'true');
             const container = document.getElementById(`detail-content-${idx}`);
+            // 短时间内折叠再展开同一行，沿用在途请求。手动刷新会创建新行。
+            if (container.dataset.loading) return;
+            container.dataset.loading = '1';
             const loading = document.createElement('div');
             loading.className = 'loading-detail';
             loading.textContent = '加载持仓数据中…';
-            container.replaceChildren(loading);
+            // 已有结果时保持可见，成功后再替换，避免重复打开时图表闪烁。
+            container.querySelector('.loading-detail')?.remove();
+            container.prepend(loading);
             try {
                 const r = await fetch(`/api/research/funds/holdings?fund_code=${encodeURIComponent(code)}`
                     + (refresh ? '&refresh=1' : ''));
@@ -237,6 +245,8 @@
                 if (loading.isConnected) renderHoldings(container, data);
             } catch (e) {
                 loading.textContent = '加载失败，' + e.message;
+            } finally {
+                delete container.dataset.loading;
             }
         }
 
@@ -290,6 +300,10 @@
             container.innerHTML = html;
         }
 
+        document.getElementById('tbody').addEventListener('click', event => {
+            const row = event.target.closest('.fund-row');
+            if (row) toggleDetail(row.dataset.code, row.dataset.idx);
+        });
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();
     </script>

@@ -4,6 +4,8 @@ import json
 import logging
 import re
 import asyncio
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +14,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-from fastapi import FastAPI, Request, HTTPException, Depends
+from fastapi import FastAPI, Request, HTTPException, Depends, Body
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -150,7 +152,7 @@ app = FastAPI(title="Jungle Genius Trading Desktop")
 # 性能：gzip 压缩。首页 SSR ~285KB、app.js 80KB、styles.css 76KB 均为高重复
 # 文本，压缩后传输量降 ~75%（弱网/手机流量收益明显）。min 1KB 以下不压。
 from starlette.middleware.gzip import GZipMiddleware
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 class _CachedStatic(StaticFiles):
@@ -228,14 +230,14 @@ async def lab_page(_session: None = Depends(require_session)):
 
 @app.get("/api/lab/db")
 async def lab_db(_session: None = Depends(require_session)):
-    info = qp.db_overview()
+    info = await asyncio.to_thread(qp.db_overview)
     info["scheduler"] = _scheduler_status()
     return info
 
 
 @app.get("/api/lab/result")
 async def lab_result(_session: None = Depends(require_session)):
-    data = qp.load_result()
+    data = await asyncio.to_thread(qp.load_result)
     if data is None:
         return {"ready": False}
     return {"ready": True, **data}
@@ -307,8 +309,11 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             selected = positions[0] if positions else None
         bars = _position_bars(conn, selected["code"]) if selected else None
     if selected and bars is None:
-        # 信号中心可带池外标的进入日 K，绝不静默回退到第一只持仓。
-        bars = await _fetch_backtest_klines(selected["code"], "1d")
+        # 命中缓存直接出图。慢行情先发页面，后续请求复用正在进行的同一笔取数。
+        try:
+            bars = await asyncio.wait_for(_fetch_backtest_klines(selected["code"], "1d"), timeout=0.05)
+        except asyncio.TimeoutError:
+            pass
     chart_data = position_kline_payload(bars) if bars is not None else None
     eligible = strategy in {"breakout", "mean_reversion", "ma_cross"}
     return templates.TemplateResponse(
@@ -325,6 +330,13 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             "charts_page": True,
         },
     )
+
+
+@app.get("/api/charts/{code}/kline")
+async def chart_kline(code: str, _session: None = Depends(require_session)):
+    """信号或股票池带入的非持仓标的。与持仓刷新分开，绝不写入持仓。"""
+    _check_chart_code(code)
+    return position_kline_payload(await _fetch_backtest_klines(code, "1d"))
 
 
 @app.get("/api/positions/{code}/kline")
@@ -631,7 +643,9 @@ async def get_strategies(date: str, request: Request, _session: None = Depends(r
 @app.get("/backtest", response_class=HTMLResponse)
 async def backtest_page(request: Request, _session: None = Depends(require_session)):
     """回测页面"""
-    positions = get_all_positions()
+    # 选股器只要名称和代码，避免为每个选项解析 K 线、公告和风控记录。
+    with closing(get_db()) as conn:
+        positions = [dict(p) for p in conn.execute("SELECT code, name FROM positions ORDER BY code")]
     held_codes = {p["code"] for p in positions}
     # 量化股票池：与 app/quant 策略共用 STOCK_LIST，剔除已持仓的避免重复
     seen = set()
@@ -654,8 +668,6 @@ async def backtest_page(request: Request, _session: None = Depends(require_sessi
         "backtest.html",
         {
             "request": request,
-            "positions": positions,
-            "quant_pool": quant_pool,
             "pool_json": pool_json,
         }
     )
@@ -665,6 +677,27 @@ async def backtest_page(request: Request, _session: None = Depends(require_sessi
 
 _KLINE_CACHE: dict = {}  # (code, period) -> (ts, klines)  全量回测时同股多策略复用
 _KLINE_TTL = 600  # 10 分钟
+_KLINE_LIMIT = 192
+_chart_requests: dict[tuple, asyncio.Task] = {}
+
+
+async def _shared_chart_request(key: tuple, produce):
+    """同一个进程和事件循环只执行一次相同的只读请求，不缓存错误或已完成结果。"""
+    loop = asyncio.get_running_loop()
+    key = (loop, *key)
+    task = _chart_requests.get(key)
+    if task is None:
+        task = loop.create_task(produce())
+        _chart_requests[key] = task
+
+        def done(finished):
+            _chart_requests.pop(key, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(done)
+    # 页面推迟加载、切股或断开不会中止其他等待者。
+    return await asyncio.shield(task)
 
 
 async def _fetch_backtest_klines(code: str, period: str) -> list:
@@ -674,11 +707,14 @@ async def _fetch_backtest_klines(code: str, period: str) -> list:
         if code.startswith(p):
             code = code[len(p):]
             break
-    import time as _t
     ck = (code, period)
     hit = _KLINE_CACHE.get(ck)
-    if hit and _t.time() - hit[0] < _KLINE_TTL:
+    if hit and 0 <= time.time() - hit[0] < _KLINE_TTL:
         return hit[1]
+    return await _shared_chart_request(("bars", code, period), lambda: _load_bars(code, period))
+
+
+async def _load_bars(code: str, period: str) -> list:
     if period == "1d":
         from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
         klines = await fetch_kline_tencent(code, days=550, full_date=True)
@@ -697,12 +733,16 @@ async def _fetch_backtest_klines(code: str, period: str) -> list:
 
     if len(klines) < 30:
         raise HTTPException(status_code=404, detail="K线数据不足，至少需要30根")
-    _KLINE_CACHE[ck] = (_t.time(), klines)
+    ck = (code, period)
+    _KLINE_CACHE.pop(ck, None)
+    if len(_KLINE_CACHE) >= _KLINE_LIMIT:
+        _KLINE_CACHE.pop(next(iter(_KLINE_CACHE)))
+    _KLINE_CACHE[ck] = (time.time(), klines)
     return klines
 
 
 @app.get("/api/backtest/strategies")
-async def list_strategies(request: Request, _session: None = Depends(require_session)):
+def list_strategies(request: Request, _session: None = Depends(require_session)):
     """获取可用的回测策略"""
     _, get_strategies = _load_backtest_engine("backtrader")
     strategies = get_strategies()
@@ -796,7 +836,6 @@ async def holdings_regime(_session: None = Depends(require_session)):
 async def regime_latest(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """最新全池分类扫描结果：当天已有缓存直接返回，否则现场扫描并落盘到 data/regime_scan.json"""
     now = datetime.now(SHANGHAI)
-    from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
 
     pool, seen_symbols = [], set()
     for s in STOCK_LIST:
@@ -812,6 +851,14 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
             seen_symbols.add(row["code"])
             pool.append({"symbol": row["code"], "name": row["name"]})
     pconn.close()
+
+    symbols = tuple((s["symbol"], s["name"]) for s in pool)
+    return await _shared_chart_request(
+        ("regime", symbols, bool(refresh)), lambda: _scan_regimes(pool, seen_symbols, now, refresh))
+
+
+async def _scan_regimes(pool, seen_symbols, now, refresh):
+    from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
 
     # 对比整个扫描池，避免已清仓的池外标的遗留在旧快照中。
     cached = None
@@ -1182,8 +1229,26 @@ async def lookup_stock(code: str, request: Request, _session: None = Depends(req
 @app.post("/api/backtest/run")
 async def run_backtest_api(request: Request, _session: None = Depends(require_session)):
     """运行回测"""
-    data = await request.json()
+    return await _backtest_one(await request.json())
 
+
+@app.post("/api/backtest/batch")
+async def backtest_batch(items: list[dict] = Body(min_length=1, max_length=6),
+                         _session: None = Depends(require_session)):
+    """减少多策略回测的网络往返。每批顺序提交，单项失败不丢弃其他结果。"""
+    results = []
+    for item in items:
+        try:
+            results.append(await _backtest_one(item))
+        except HTTPException as exc:
+            results.append({"success": False, "error": exc.detail})
+        except Exception:
+            logger.exception("批次中单项回测失败")
+            results.append({"success": False, "error": "回测失败，请核对参数和行情数据"})
+    return results
+
+
+async def _backtest_one(data: dict):
     code = data.get("code")
     strategy = data.get("strategy", "ma")
     initial_cash = data.get("initial_cash", 100000)
@@ -1197,6 +1262,15 @@ async def run_backtest_api(request: Request, _session: None = Depends(require_se
 
     klines = await _fetch_backtest_klines(code, period)
 
+    # 回测移出事件循环，限制同时运行的引擎数，为行情和图表请求保留容量。
+    return await asyncio.get_running_loop().run_in_executor(
+        _backtest_workers, _run_backtest, klines, code, strategy, initial_cash, engine, commission, period, params)
+
+
+_backtest_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="backtest")
+
+
+def _run_backtest(klines, code, strategy, initial_cash, engine, commission, period, params):
     # 运行回测（引擎模块懒加载，缺装时返回 503；zipline 无策略参数）
     if engine == "quant":
         if period != "1d":
@@ -1336,12 +1410,11 @@ async def quant_chip_api(request: Request, _session: None = Depends(require_sess
 async def quant_chip_detail_api(request: Request, _session: None = Depends(require_session),
                                 symbol: str = ""):
     """单股筹码分布明细（画图用）"""
-    from app.services import quant_jobs
     from app.services.quant_scan import chip_detail
     if not symbol:
         raise HTTPException(status_code=400, detail="缺少股票代码")
     try:
-        return await asyncio.to_thread(chip_detail, symbol)
+        return await _shared_chart_request(("chip", symbol), lambda: asyncio.to_thread(chip_detail, symbol))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

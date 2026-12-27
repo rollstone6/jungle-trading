@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>模拟组合排行榜 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261121f">
+    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         .page { max-width: 1100px; margin: 0 auto; padding: 20px; }
@@ -90,7 +90,10 @@
         let DIMS = [], active = 0;
         const fmt = v => { const x = parseFloat(v); return !Number.isFinite(x) ? '—' : (x >= 0 ? '+' : '') + x.toFixed(2) + '%'; };
         const cls = v => parseFloat(v) >= 0 ? 'up' : 'down';
+        let inFlight = false;
         async function load(refresh = false) {
+            if (inFlight) return;
+            inFlight = true;
             const btn = document.getElementById('refresh');
             btn.disabled = true;
             try {
@@ -98,6 +101,7 @@
                 const d = await r.json();
                 if (!r.ok) throw new Error(d.detail || '加载失败');
                 DIMS = d.dims || [];
+                if (active >= DIMS.length) active = 0;
                 document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${d.fetchedAt} 的缓存数据` : `更新于 ${d.fetchedAt} · 已获取 ${d.available}/${DIMS.length} 个榜单 · 每榜前 ${d.top} 名`;
                 document.getElementById('hot').innerHTML = (d.hot_stocks || []).map(h =>
                     `<div class="hot-item"><div class="n">${esc(h.name)}${h.bj ? '<span class="bj">北交所</span>' : ''}</div><div class="c">${h.count} 次上榜<br>买入 ${h.buy} 组 · 卖出 ${h.sell} 组</div></div>`
@@ -109,18 +113,18 @@
                     document.getElementById('hot').textContent = '暂无有效榜单';
                     document.getElementById('tbody').innerHTML = '<tr><td colspan="9">请稍后重试</td></tr>';
                 }
-            } finally { btn.disabled = false; }
+            } finally { inFlight = false; btn.disabled = false; }
         }
         function renderTabs() {
             document.getElementById('tabs').innerHTML = DIMS.map((d, i) =>
                 `<button class="tab ${i === active ? 'active' : ''}" data-i="${i}" type="button">${d.label}</button>`).join('');
-            document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
-                active = parseInt(t.dataset.i); renderTabs(); renderTable();
-            }));
         }
         function renderTable() {
             const d = DIMS[active];
-            if (!d) return;
+            if (!d) {
+                document.getElementById('tbody').innerHTML = '<tr><td colspan="9" class="loading">暂无数据</td></tr>';
+                return;
+            }
             document.getElementById('tbody').innerHTML = (d.items || []).map(it => `
                 <tr>
                     <td>${esc(it.rank)}</td>
@@ -134,6 +138,14 @@
                     <td>${it.win_rate != null ? esc(it.win_rate) + '%' : '-'}</td>
                 </tr>`).join('') || '<tr><td colspan="9" class="loading">' + esc(d.error || '暂无数据') + '</td></tr>';
         }
+        document.getElementById('tabs').addEventListener('click', event => {
+            const tab = event.target.closest('.tab');
+            if (!tab || Number(tab.dataset.i) === active) return;
+            event.currentTarget.querySelector('.active')?.classList.remove('active');
+            tab.classList.add('active');
+            active = Number(tab.dataset.i);
+            renderTable();
+        });
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();
     </script>

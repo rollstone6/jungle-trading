@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>央行公开市场操作 · 流动性追踪面板 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261125b">
+    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-    <script src="/static/echarts.min.js?v=20261119a"></script>
-    <script src="/static/theme.js?v=20261125b"></script>
+    <script defer src="/static/echarts.min.js?v=20261119a"></script>
+    <script defer src="/static/theme.js?v=20261125g"></script>
     <style>
         body { background: var(--panel-2); }
         .hero {
@@ -191,11 +191,14 @@
     </div>
 
     <script>
-        // echarts/canvas 不认 CSS 变量：从 :root 取涨跌色字面值（单一真源仍是 styles.css token）
-        // 涨跌色运行时读 token（黑夜模式 t_712add03）
-        const RED = () => JTTheme.colors().red;
-        const GREEN = () => JTTheme.colors().green;
-        const fmt = n => n == null ? '-' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+        // 数据请求与延迟加载的图表脚本并行，先显示摘要和表格。
+        let chartsReady = document.readyState !== 'loading';
+        if (!chartsReady) document.addEventListener('DOMContentLoaded', () => {
+            chartsReady = true;
+            if (D) renderCharts(D);
+        }, {once: true});
+        const amounts = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
+        const fmt = n => n == null ? '-' : amounts.format(n);
         // 动态数据统一转义；外链仅允许央行官方 http(s) 主机，出站 noopener/noreferrer
         const esc = s => String(s ?? '').replace(/[&<>"']/g,
             c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -400,24 +403,48 @@
                     <div class="bl-track"><div class="bl-fill" style="width:${Math.max(4, tot / fmax * 100)}%"></div></div></div>`;
             }).join('') || '<div style="font-size:12px;color:var(--muted-2)">未来95天内无可推算到期</div>';
 
-            renderCharts(d);
-            themeCharts();
             renderTables(d);
+            if (chartsReady) renderCharts(d);
+        }
+
+        const chartIds = ['chart-net', 'chart-type', 'chart-future'];
+        let narrowLayout;
+        function netLayout(narrow) {
+            return {
+                legend: narrow
+                    ? { itemGap: 8, itemWidth: 18, itemHeight: 10, textStyle: { fontSize: 10 } }
+                    : { itemGap: 10, itemWidth: 25, itemHeight: 14, textStyle: { fontSize: 12 } },
+                grid: [
+                    { left: 55, right: 55, top: narrow ? 64 : 34, height: '40%' },
+                    { left: 55, right: 55, top: '62%', bottom: 64 },
+                ],
+            };
         }
 
         function renderCharts(d) {
+            if (typeof echarts === 'undefined' || typeof JTTheme === 'undefined') {
+                for (const id of chartIds) document.getElementById(id).textContent = '图表组件加载失败，请重新加载页面。';
+                return;
+            }
             const T = JTTheme.colors();
+            function draw(instance, option) {
+                option.animation = false;
+                option.textStyle = { color: T.text };
+                option.legend.textStyle = { ...option.legend.textStyle, color: T.axis };
+                Object.assign(option.tooltip, { backgroundColor: T.dark ? T.panel2 : 'rgba(255,255,255,0.96)',
+                    borderColor: T.line, textStyle: { color: T.text } });
+                instance.setOption(option);
+            }
             const all = d.daily || [];
             const days = all.map(x => x.date.slice(5));
             const C = { net: null, type: null, future: null };
-            ['chart-net', 'chart-type', 'chart-future'].forEach(id => {
+            chartIds.forEach(id => {
                 const el = document.getElementById(id);
-                // 复用已有实例（resize 重算会再次进入 renderCharts，重复 init 会告警）
                 if (el) C[id.split('-')[1]] = echarts.getInstanceByDom(el) || echarts.init(el);
             });
             const fi = all.findIndex(x => x.future);          // 第一个未来日索引
             const past = fi >= 0 ? all.slice(0, fi) : all;
-            const pastDays = past.map(x => x.date.slice(5));
+            const pastDays = days.slice(0, past.length);
             // 点击图柱/数据点 → 同日期逐笔来源明细（桩环境无 on/off 时跳过）
             if (typeof C.net.off === 'function' && typeof C.net.on === 'function') {
                 C.net.off('click');
@@ -436,18 +463,13 @@
             // t_bc018e7b 响应式布局：窄屏(<700px)图例5项折两行，top 预留 64 容两行；宽屏单行维持 34。
             // 日期标签只在**下格**显示一次（共享轴语义），上格刻度/标签全隐，彻底消除上格45°日期
             // 挤进格间与下格轴名「净投放」叠印的问题；下格 bottom 64 容 45° 日期标签。
-            const netEl = document.getElementById('chart-net');
-            const narrow = !!netEl && netEl.clientWidth < 700;
-            C.net.setOption({
+            narrowLayout = document.getElementById('chart-net').clientWidth < 700;
+            const layout = netLayout(narrowLayout);
+            draw(C.net, {
                 tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-                legend: narrow
-                    ? { data: ['当日投放', '推算到期', '上证指数', '净投放', '累计净投放'], top: 4, itemGap: 8, itemWidth: 18, itemHeight: 10, textStyle: { fontSize: 10 } }
-                    : { data: ['当日投放', '推算到期', '上证指数', '净投放', '累计净投放'], top: 4, itemGap: 10, itemWidth: 25, itemHeight: 14, textStyle: { fontSize: 12 } },
+                legend: { ...layout.legend, data: ['当日投放', '推算到期', '上证指数', '净投放', '累计净投放'], top: 4 },
                 axisPointer: { link: [{ xAxisIndex: 'all' }] },
-                grid: [
-                    { left: 55, right: 55, top: narrow ? 64 : 34, height: '40%' },
-                    { left: 55, right: 55, top: '62%', bottom: 64 },
-                ],
+                grid: layout.grid,
                 xAxis: [
                     { type: 'category', data: days, gridIndex: 0, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { lineStyle: { color: T.lineStrong } } },
                     { type: 'category', data: days, gridIndex: 1, axisLabel: { show: true, rotate: 45, fontSize: 10, color: T.axis }, axisTick: { show: true } },
@@ -460,7 +482,7 @@
                     { type: 'value', name: '净投放', gridIndex: 1, splitLine: { lineStyle: { type: 'dashed', color: T.grid } } },
                 ],
                 series: [
-                    { name: '当日投放', type: 'bar', xAxisIndex: 0, yAxisIndex: 0, data: all.map(x => x.future ? null : x.inflow), itemStyle: { color: RED() } },
+                    { name: '当日投放', type: 'bar', xAxisIndex: 0, yAxisIndex: 0, data: all.map(x => x.future ? null : x.inflow), itemStyle: { color: T.red } },
                     { name: '推算到期', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: maturityPast,
                       lineStyle: { color: T.cyan, width: 2 }, itemStyle: { color: T.cyan }, symbolSize: 4,
                       markArea: { silent: true, data: markAreaFuture } },
@@ -469,14 +491,14 @@
                     { name: '上证指数', type: 'line', xAxisIndex: 0, yAxisIndex: 1, data: all.map(x => x.index),
                       smooth: true, lineStyle: { color: T.warn, width: 2 }, itemStyle: { color: T.warn }, symbolSize: 3 },
                     { name: '净投放', type: 'bar', xAxisIndex: 1, yAxisIndex: 2, data: all.map(x => x.net),
-                      itemStyle: { color: pr => pr.value >= 0 ? RED() : GREEN() } },
+                      itemStyle: { color: pr => pr.value >= 0 ? T.red : T.green } },
                     { name: '累计净投放', type: 'line', xAxisIndex: 1, yAxisIndex: 2, data: all.map(x => x.cum),
                       lineStyle: { type: 'dashed', color: T.accent2 }, itemStyle: { color: T.accent2 }, symbol: 'circle', symbolSize: 3 },
                 ],
             });
 
             // 3. 分类工具（仅过去数据）
-            C.type.setOption({
+            draw(C.type, {
                 tooltip: { trigger: 'axis' },
                 legend: { data: ['逆回购', '买断式逆回购'], top: 4 },
                 grid: { left: 50, right: 20, top: 36, bottom: 60 },
@@ -494,7 +516,7 @@
 
             // 4. 未来到期分布
             const fd = d.future_dist || [];
-            C.future.setOption({
+            draw(C.future, {
                 tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
                 legend: { data: ['逆回购', '买断式逆回购'], top: 4 },
                 grid: { left: 55, right: 20, top: 36, bottom: 30 },
@@ -502,39 +524,31 @@
                 // splitLine 显式吃 T.grid（同 chart-net，0e5639e 漏修的两张之一，QA t_e616d3ea）
                 yAxis: { type: 'value', name: '亿元', splitLine: { lineStyle: { type: 'dashed', color: T.grid } } },
                 series: [
-                    { name: '逆回购', type: 'bar', stack: 't', data: fd.map(x => x.rr), itemStyle: { color: RED() } },
+                    { name: '逆回购', type: 'bar', stack: 't', data: fd.map(x => x.rr), itemStyle: { color: T.red } },
                     { name: '买断式逆回购', type: 'bar', stack: 't', data: fd.map(x => x.bo), itemStyle: { color: T.accent2 } },
                 ],
             });
         }
-        // t_bc018e7b: resize 防抖 200ms 后整图重算（窄/宽屏布局分支依赖 clientWidth，只 c.resize() 不重算），
-        // 监听移到模块级注册一次，防 renderCharts 反复执行导致监听器叠加。
-        let __jtRz = null;
+        // 同一帧内合并调整尺寸，仅在跨越 700px 时更改主图布局，保留原有数据和事件。
+        let resizePending = false;
         window.addEventListener('resize', () => {
-            clearTimeout(__jtRz);
-            __jtRz = setTimeout(() => {
-                if (!D) return;
-                renderCharts(D);
-                themeCharts();
-                ['chart-net', 'chart-type', 'chart-future'].forEach(id => {
+            if (!D || !chartsReady || typeof echarts === 'undefined' || resizePending) return;
+            resizePending = true;
+            requestAnimationFrame(() => {
+                resizePending = false;
+                for (const id of chartIds) {
                     const el = document.getElementById(id);
-                    const inst = el && echarts.getInstanceByDom(el);
-                    if (inst) inst.resize();
-                });
-            }, 200);
-        });
-        function themeCharts() {
-            const T = JTTheme.colors();
-            ['chart-net','chart-type','chart-future'].forEach(id => {
-                const el = document.getElementById(id);
-                const inst = el && echarts.getInstanceByDom(el);
-                if (!inst) return;
-                inst.setOption({ textStyle: { color: T.text },
-                    legend: { textStyle: { color: T.axis } },
-                    tooltip: { backgroundColor: T.dark ? T.panel2 : 'rgba(255,255,255,0.96)', borderColor: T.line, textStyle: { color: T.text } } });
+                    const inst = echarts.getInstanceByDom(el);
+                    if (!inst || (el.clientWidth === inst.getWidth() && el.clientHeight === inst.getHeight())) continue;
+                    if (id === 'chart-net' && narrowLayout !== (el.clientWidth < 700)) {
+                        narrowLayout = el.clientWidth < 700;
+                        inst.setOption(netLayout(narrowLayout), {lazyUpdate: true});
+                    }
+                    inst.resize();
+                }
             });
-        }
-        if (window.JTTheme) JTTheme.onTheme(() => { if (D) { renderCharts(D); themeCharts(); } });
+        });
+        window.addEventListener('jt-theme-change', () => { if (chartsReady && D) renderCharts(D); });
 
         function renderTables(d) {
             const rateMap = {};
@@ -546,7 +560,7 @@
                     else if (o.amount > 0) rateMap[o.date] = '多重价位';
                 }
             });
-            document.getElementById('rr').innerHTML = (d.daily || []).filter(x => !x.future).slice().reverse().map(x =>
+            document.getElementById('rr').innerHTML = (d.daily || []).filter(x => !x.future).reverse().map(x =>
                 `<tr><td><button type="button" class="day-link" onclick="showDay('${esc(x.date)}')" title="查看逐笔来源明细">${esc(x.date)}</button></td>
                 <td class="${x.inflow > 0 ? 'pos-t' : ''}">${x.inflow == null ? '待确认' : x.inflow === 0 ? '零操作' : fmt(x.inflow)}</td>
                 <td>${rateMap[x.date] != null ? rateMap[x.date] : '-'}</td>

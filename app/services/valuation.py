@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
+from threading import Lock
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 # 月频观测允许约两周延迟，超过期限停止沿用，防止旧 PE 伪造连续样本。
 MAX_PE_AGE_DAYS = 45
 CACHE_VERSION = 2
+_source_lock = Lock()
 
 # akshare 支持的指数（乐咕 PE 序列）
 PE_INDEXES = {
@@ -76,8 +79,10 @@ def _observations(raw: pd.DataFrame, column: str) -> pd.DataFrame:
 
 def build_daily(symbol: str) -> pd.DataFrame:
     """按交易日向后查找当时已有的 PE 观测，保留观测日期。"""
-    pe = _observations(_fetch_pe_monthly(symbol), "pe").rename(columns={"date": "pe_date"})
-    px = _observations(_fetch_index_daily(PE_INDEXES[symbol]), "close")
+    # 两个接口都依赖 AkShare，避免冷启动时多个请求并发初始化 V8。
+    with _source_lock:
+        pe = _observations(_fetch_pe_monthly(symbol), "pe").rename(columns={"date": "pe_date"})
+        px = _observations(_fetch_index_daily(PE_INDEXES[symbol]), "close")
     px = px[px["date"] >= pe["pe_date"].iloc[0]]
     if px.empty:
         raise ValueError("指数交易日没有可用的历史 PE 观测")
@@ -97,8 +102,8 @@ def build_daily(symbol: str) -> pd.DataFrame:
     # 滚动 10 年（约 2440 交易日）PE 均值
     df["roll_mean"] = df["pe"].rolling(2440, min_periods=600).mean()
     # 当前 PE 在全部历史中的分位
-    df["percentile"] = df["pe"].expanding(min_periods=120).apply(
-        lambda x: float((x <= x.iloc[-1]).mean()))
+    # 同值取最大排名，等价于截至当日 <= 当前 PE 的比例，避免逐日遍历历史。
+    df["percentile"] = df["pe"].expanding(min_periods=120).rank(method="max", pct=True)
     df["premium"] = df["pe"] / df["roll_mean"] - 1.0
     df.attrs.update(cache_version=CACHE_VERSION, truncated=bool(expired.any()))
     return df
@@ -183,7 +188,10 @@ def _load_df_cached(symbol: str) -> pd.DataFrame:
             temp = Path(f.name)
         try:
             df.to_pickle(temp)
+            saved = temp.stat()
             temp.replace(cp)
+            # 此标记仅附在本次返回值上，不写入磁盘。
+            df.attrs["_published"] = (cp, saved.st_ino, saved.st_mtime_ns, saved.st_size, CACHE_VERSION)
         finally:
             temp.unlink(missing_ok=True)
     except OSError as exc:
@@ -191,13 +199,49 @@ def _load_df_cached(symbol: str) -> pd.DataFrame:
     return df
 
 
+# 同一指数的一次刷新只建立一份日线。只缓存已验证、本地快照未变的参数结果。
+_locks = {symbol: Lock() for symbol in PE_INDEXES}
+_reports = {symbol: OrderedDict() for symbol in PE_INDEXES}
+
+
+def _snapshot_key(symbol):
+    path = _cache_path(symbol)
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if 0 <= datetime.now().timestamp() - stat.st_mtime < CACHE_TTL_HOURS * 3600:
+        return path, stat.st_ino, stat.st_mtime_ns, stat.st_size, CACHE_VERSION
+
+
 async def get_valuation(symbol: str, exit_premium: float = 0.5,
                         reenter_premium: float = 0.1, exit_ratio: float = 1.0,
                         method: str = "premium") -> dict:
-    df = await asyncio.to_thread(_load_df_cached, symbol)
+    return await asyncio.to_thread(_report, symbol, exit_premium, reenter_premium, exit_ratio, method)
+
+
+def _report(symbol, exit_premium, reenter_premium, exit_ratio, method):
+    with _locks[symbol]:
+        stamp = _snapshot_key(symbol)
+        key = (stamp, exit_premium, reenter_premium, exit_ratio, method)
+        cache = _reports[symbol]
+        if stamp and key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        df = _load_df_cached(symbol)
+        result = _render_report(df, symbol, exit_premium, reenter_premium, exit_ratio, method)
+        # 新建数据按临时文件的身份核对。跨进程替换或过期时下次重新验证。
+        source = df.attrs.get("_published", stamp)
+        if source and source == _snapshot_key(symbol):
+            cache[(source, *key[1:])] = result
+            if len(cache) > 4:
+                cache.popitem(last=False)
+        return result
+
+
+def _render_report(df, symbol, exit_premium, reenter_premium, exit_ratio, method):
     snap = snapshot(df)
-    frame, bt, comparison = await asyncio.to_thread(
-        _backtests, df, method, exit_premium, reenter_premium, exit_ratio)
+    frame, bt, comparison = _backtests(df, method, exit_premium, reenter_premium, exit_ratio)
     # Keep actual trading dates in weekly samples and always include event dates.
     weekly = frame.groupby(frame["date"].dt.to_period("W"), sort=False).tail(1)
     event_days = {e["date"] for e in bt["event_marks"]}

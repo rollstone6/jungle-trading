@@ -10,7 +10,7 @@ const template = readFileSync(process.env.PBOC_TEST_TEMPLATE ||
 const script = [...template.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map(match => match[1]).find(source => source.includes('async function load('));
 
-function fixture() {
+function fixture(deferred = false) {
     const elements = new Map();
     const el = id => {
         if (!elements.has(id)) elements.set(id, {
@@ -22,12 +22,22 @@ function fixture() {
     };
     const requests = [];
     const chartData = new Map();
+    const callbacks = {};
+    const frames = [];
+    const updates = [];
+    let resizes = 0, reads = 0;
+    const listen = (key, cb) => { callbacks[key] = cb; };
     const ctx = vm.createContext({
-        document: { getElementById: el },
-        window: { addEventListener() {} },
-        JTTheme: { colors: () => ({}), toRgba: () => '' },
+        document: { getElementById: el, readyState: deferred ? 'loading' : 'complete', addEventListener: listen },
+        window: { addEventListener: listen },
+        requestAnimationFrame: callback => frames.push(callback),
+        JTTheme: { colors() { reads++; return {red: 'red', green: 'green', text: 'text'}; }, toRgba: () => '' },
         echarts: { getInstanceByDom: element => ({
+            getWidth: () => element.width,
+            getHeight: () => element.height,
+            resize() { element.width = element.clientWidth; element.height = element.clientHeight; resizes++; },
             setOption(option) {
+                updates.push(option);
                 if (option.series) chartData.set(element, structuredClone({
                     axes: [option.xAxis].flat().map(axis => axis.data),
                     series: option.series.map(series => series.data),
@@ -47,7 +57,7 @@ function fixture() {
         },
     });
     vm.runInContext(script, ctx);
-    return { el, requests, load: ctx.load, chartData };
+    return { el, requests, load: ctx.load, chartData, callbacks, frames, updates, stats: () => ({resizes, reads}) };
 }
 
 const payload = {
@@ -275,4 +285,41 @@ test('legitimate empty arrays, omitted sections and nullable defaults still rend
             assert.ok([...axes, ...series].every(values => values.length === 0), `${id} must clear old data`);
         }
     }
+});
+
+test('央行表格先显示，三图各绘制一次，窗口变动只在跨断点时更新布局', async () => {
+    assert.match(template, /<script defer src="\/static\/echarts\.min\.js/);
+    const { el, requests, callbacks, frames, updates, stats } = fixture(true);
+    for (const id of chartIds) el(id).clientWidth = 960;
+    assert.equal(requests.length, 1);
+    requests[0].reply(payload);
+    await tick();
+    assert.match(el('kpi').innerHTML, /432/);
+    assert.equal(updates.length, 0);
+    callbacks.DOMContentLoaded();
+    assert.equal(updates.length, 3);
+    for (const option of updates) assert.equal(option.textStyle.color, 'text');
+    const color = updates[0].series.find(s => s.name === '净投放').itemStyle.color;
+    assert.equal(color({value: 1}), 'red');
+    assert.equal(color({value: -1}), 'green');
+    assert.equal(stats().reads, 1);
+    assert.equal(updates[0].grid[0].top, 34);
+
+    for (const id of chartIds) el(id).clientWidth = 840;
+    for (let i = 0; i < 10; i++) callbacks.resize();
+    assert.equal(frames.length, 1);
+    frames.shift()();
+    assert.equal(updates.length, 3);
+    assert.equal(stats().resizes, 3);
+    el('chart-net').clientWidth = 360;
+    callbacks.resize();
+    frames.shift()();
+    assert.equal(updates.length, 4);
+    assert.equal(updates[3].series, undefined);
+    assert.equal(updates[3].grid[0].top, 64);
+    assert.equal(stats().resizes, 4);
+    callbacks['jt-theme-change']();
+    assert.equal(updates.length, 7);
+    assert.equal(stats().reads, 2);
+    assert.equal(requests.length, 1);
 });

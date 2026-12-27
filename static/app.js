@@ -1149,7 +1149,12 @@ function renderKlineChart(el) {
   let max = Math.max(...highs);
 
   // 主图指标线（全序列计算，视窗切片绘制；MA250 等长周期依赖完整历史）
-  const indLines = kIndicatorLines(points, K_SETTINGS.indicator);
+  // 视窗平移和缩放只切片，整段指标只在数据、主题或指标改变时重建。
+  if (!state.lines || state.mode !== K_SETTINGS.indicator) {
+    state.mode = K_SETTINGS.indicator;
+    state.lines = kIndicatorLines(points, state.mode);
+  }
+  const indLines = state.lines;
   const viewLines = indLines.map((l) => ({ ...l, slice: l.values.slice(state.start, state.start + state.visible) }));
   for (const l of viewLines) {
     for (const v of l.slice) {
@@ -1174,7 +1179,7 @@ function renderKlineChart(el) {
     .join("");
 
   // 筹码峰层：灰度横条铺在K线背后（可在设置中关闭）
-  const chips = K_SETTINGS.chips ? calcChipDistribution(points, 40) : { dist: [], max: 0, lo: 0, hi: 0, width: 0, peakPrice: 0, avgCost: 0 };
+  const chips = K_SETTINGS.chips ? (state.chips ??= calcChipDistribution(points, 40)) : { dist: [], max: 0, lo: 0, hi: 0, width: 0, peakPrice: 0, avgCost: 0 };
   let chipLayer = "";
   if (chips.max > 0) {
     const maxBarW = plotW * 0.62;
@@ -1194,8 +1199,8 @@ function renderKlineChart(el) {
   }
 
   // 策略K线形态：状态机染色 + B/S/T 标记（与基本K线互斥）
-  const strat = K_SETTINGS.form === "strategy" ? kStrategyState(points) : null;
-  const crossMarks = K_SETTINGS.bs && !strat ? kCrossSignals(points) : [];
+  const strat = K_SETTINGS.form === "strategy" ? (state.strategy ??= kStrategyState(points)) : null;
+  const crossMarks = K_SETTINGS.bs && !strat ? (state.cross ??= kCrossSignals(points)) : [];
 
   const candles = view
     .map((item, index) => {
@@ -1278,32 +1283,34 @@ function renderKlineChart(el) {
     }
   }
 
-  const selectedIndex = state.selected === null ? -1 : state.selected - state.start;
-  const selected = selectedIndex >= 0 && selectedIndex < view.length ? view[selectedIndex] : last;
-  const selectedLocal = selectedIndex >= 0 && selectedIndex < view.length ? selectedIndex : view.length - 1;
-  const selectedGlobal = state.start + selectedLocal;
-  const previous = points[selectedGlobal - 1];
-  const changePercent = previous && previous.close ? ((selected.close - previous.close) / previous.close) * 100 : null;
-  const changeClass = changePercent === null ? "" : changePercent >= 0 ? "gain" : "loss";
-  const selectedX = pad.left + step * selectedLocal + step / 2;
-  const selectedY = priceY(selected.close, minY, maxY, pad.top, plotH);
   const lastY = priceY(last.close, minY, maxY, pad.top, plotH);
 
-  // 指标读数图例（跟随选中K线）
-  const legend = viewLines
-    .map((l) => {
-      const v = l.slice[selectedLocal];
-      if (v == null || !Number.isFinite(v)) return "";
-      return `<span style="color:${l.color}">${l.name}:${v.toFixed(2)}</span>`;
-    })
-    .join("");
-  // 策略形态状态读数
-  const stratLegend = strat
-    ? `<span class="k-strat-state ${strat.state[selectedGlobal] === 1 ? "st-long" : "st-short"}">${strat.state[selectedGlobal] === 1 ? "策略·多头持有" : "策略·空头观望"}</span>`
-    : "";
+  // 点选只更新读数和十字线，保留当前视窗内的蜡烛、筹码和指标 SVG。
+  function selection() {
+    const selectedIndex = state.selected === null ? -1 : state.selected - state.start;
+    const selected = selectedIndex >= 0 && selectedIndex < view.length ? view[selectedIndex] : last;
+    const selectedLocal = selectedIndex >= 0 && selectedIndex < view.length ? selectedIndex : view.length - 1;
+    const selectedGlobal = state.start + selectedLocal;
+    const previous = points[selectedGlobal - 1];
+    const changePercent = previous && previous.close ? ((selected.close - previous.close) / previous.close) * 100 : null;
+    const changeClass = changePercent === null ? "" : changePercent >= 0 ? "gain" : "loss";
+    const selectedX = pad.left + step * selectedLocal + step / 2;
+    const selectedY = priceY(selected.close, minY, maxY, pad.top, plotH);
 
-  el.innerHTML = `
-    <div class="kline-tip">
+    // 指标读数图例（跟随选中K线）
+    const legend = viewLines
+      .map((l) => {
+        const v = l.slice[selectedLocal];
+        if (v == null || !Number.isFinite(v)) return "";
+        return `<span style="color:${l.color}">${l.name}:${v.toFixed(2)}</span>`;
+      })
+      .join("");
+    // 策略形态状态读数
+    const stratLegend = strat
+      ? `<span class="k-strat-state ${strat.state[selectedGlobal] === 1 ? "st-long" : "st-short"}">${strat.state[selectedGlobal] === 1 ? "策略·多头持有" : "策略·空头观望"}</span>`
+      : "";
+
+    const tip = `
       <strong>${selected.date}</strong>
       <span class="${changeClass}">涨幅 ${fmtPercent(changePercent)}</span>
       <span>开 ${fmtPrice(selected.open)}</span>
@@ -1311,8 +1318,28 @@ function renderKlineChart(el) {
       <span>高 ${fmtPrice(selected.high)}</span>
       <span>低 ${fmtPrice(selected.low)}</span>
       ${chips.max > 0 ? `<span class="k-chip-hint">峰 ${chips.peakPrice.toFixed(2)} · 均 ${chips.avgCost.toFixed(2)}</span>` : ""}
-    </div>
-    ${legend || stratLegend ? `<div class="k-legend">${stratLegend}${legend}</div>` : ""}
+    `;
+    return { tip, legend: stratLegend + legend, selectedX, selectedY };
+  }
+
+  state.updateSelection = () => {
+    const { tip, legend, selectedX, selectedY } = selection();
+    const legendNode = el.querySelector(".k-legend");
+    if (Boolean(legend) !== Boolean(legendNode)) return renderKlineChart(el);
+    el.querySelector(".kline-tip").innerHTML = tip;
+    if (legendNode) legendNode.innerHTML = legend;
+    const line = el.querySelector(".k-select");
+    line.setAttribute("x1", selectedX.toFixed(1));
+    line.setAttribute("x2", selectedX.toFixed(1));
+    const dot = el.querySelector(".k-selected-dot");
+    dot.setAttribute("cx", selectedX.toFixed(1));
+    dot.setAttribute("cy", selectedY.toFixed(1));
+  };
+
+  const { tip, legend, selectedX, selectedY } = selection();
+  el.innerHTML = `
+    <div class="kline-tip">${tip}</div>
+    ${legend ? `<div class="k-legend">${legend}</div>` : ""}
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="近期K线图（含主图指标与信号）">
       <rect x="0" y="0" width="${width}" height="${height}" class="k-bg"/>
       ${grid}
@@ -1341,13 +1368,23 @@ function pointerCenterRatio(el, a, b) {
   return clamp((x - geom.pad.left) / Math.max(geom.plotW, 1), 0, 1);
 }
 
+function scheduleKlineRender(el) {
+  const state = ensureKlineState(el);
+  if (state.pendingFrame) return;
+  state.pendingFrame = true;
+  requestAnimationFrame(() => {
+    state.pendingFrame = false;
+    if (state === el._klineState) renderKlineChart(el);
+  });
+}
+
 function setKlineVisibleAround(el, visible, ratio) {
   const state = ensureKlineState(el);
   const oldVisible = state.visible;
   const center = state.start + oldVisible * ratio;
   state.visible = clamp(visible, Math.min(5, state.points.length), state.points.length);
   state.start = clamp(Math.round(center - state.visible * ratio), 0, Math.max(0, state.points.length - state.visible));
-  renderKlineChart(el);
+  scheduleKlineRender(el);
 }
 
 function selectKlineAt(el, clientX) {
@@ -1356,8 +1393,10 @@ function selectKlineAt(el, clientX) {
   const rect = el.getBoundingClientRect();
   const x = clientX - rect.left;
   const local = clamp(Math.floor(((x - geom.pad.left) / Math.max(geom.plotW, 1)) * geom.visible), 0, geom.visible - 1);
-  state.selected = clamp(state.start + local, 0, state.points.length - 1);
-  renderKlineChart(el);
+  const selected = clamp(state.start + local, 0, state.points.length - 1);
+  if (state.selected === selected) return;
+  state.selected = selected;
+  if (!state.pendingFrame) state.updateSelection();
 }
 
 function bindKlineInteraction(el) {
@@ -1407,7 +1446,7 @@ function bindKlineInteraction(el) {
     const nextStart = clamp(state.drag.start + delta, 0, Math.max(0, state.points.length - state.visible));
     if (nextStart !== state.start) {
       state.start = nextStart;
-      renderKlineChart(el);
+      scheduleKlineRender(el);
     }
   });
 
@@ -1494,6 +1533,8 @@ function bindPositionChart() {
   const search = document.getElementById("chart-search");
   const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
   const initialCode = [...stock.options].find(option => option.defaultSelected).value;
+  // 只在当前页面保留最近查看的图表，切回持仓先显示上次快照并立即校验。
+  const recent = new Map();
   let request;
 
   async function showStock(cached) {
@@ -1503,9 +1544,8 @@ function bindPositionChart() {
     const option = stock.selectedOptions[0];
     const code = option.value;
     const held = option.hasAttribute("data-held");
-    const endpoint = `/api/positions/${encodeURIComponent(code)}/kline`;
-    // 信号中心和股票池带入的非持仓标的只有首屏数据，不能调用持仓刷新接口。
-    let data = held ? cached : initial;
+    const endpoint = `/api/${held ? "positions" : "charts"}/${encodeURIComponent(code)}/kline`;
+    let data = cached || recent.get(code) || (!held ? initial : null);
 
     function display(message = "") {
       const latest = data?.latest_date ? `最新交易日 ${data.latest_date}` : "暂无日 K 数据";
@@ -1528,8 +1568,8 @@ function bindPositionChart() {
     }
 
     try {
-      if (!data) {
-        display("正在加载");
+      if (!data || (held && !cached)) {
+        display(data ? "正在核对缓存" : "正在加载");
         data = await load(endpoint);
         if (controller.signal.aborted) return;
       }
@@ -1550,6 +1590,9 @@ function bindPositionChart() {
       }
     }
 
+    recent.delete(code);
+    recent.set(code, data);
+    if (recent.size > 8) recent.delete(recent.keys().next().value);
     if (!data.analysis) return;
     // 只补齐同一标的、同一交易日的双周期结果。分钟源失败时保留图中日线。
     let analysis = data.analysis;
@@ -1587,7 +1630,7 @@ function bindPositionChart() {
   stock.addEventListener("change", changeStock);
   document.getElementById("chart-settings").addEventListener("click", openKlineSettings);
   bindKlineInteraction(chart);
-  window.addEventListener("resize", () => renderKlineChart(chart));
+  window.addEventListener("resize", () => scheduleKlineRender(chart));
 
   const linkedCode = window.location.hash.replace(/^#kcard-/, "");
   if (linkedCode && [...stock.options].some(option => option.value === linkedCode)) {
@@ -2004,5 +2047,8 @@ bindAutoRefresh();
 // ===== 黑夜模式（t_712add03）：主题切换 → 重建色板 + 重绘已渲染图表 =====
 window.addEventListener("jt-theme-change", () => {
   refreshPalette();
+  document.querySelectorAll(".mini-kline").forEach(el => {
+    if (el._klineState) delete el._klineState.lines;
+  });
   rerenderAllKlines();
 });

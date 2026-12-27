@@ -70,8 +70,19 @@ def run_signal_backtest(klines, code: str, strategy: str,
     first_close = float(frame["close"].iloc[0])
     last_close = float(frame["close"].iloc[-1])
     benchmark_return = (last_close / first_close - 1) * 100 if first_close else 0.0
+    # 与统一回测图保持相同的蜡烛序和成交标记。信号日可能早于成交日，
+    # 未成交信号不应出现在图中。保留旧接口的收盘价和基准曲线。
+    fills = []
+    for trade in result["trades"].itertuples(index=False):
+        fills.append({"dt": trade.entry_date.strftime("%Y-%m-%d"),
+                      "type": "buy", "price": trade.entry_price})
+        fills.append({"dt": trade.exit_date.strftime("%Y-%m-%d"),
+                      "type": "sell", "price": trade.exit_price,
+                      "settlement": trade.exit_reason == "回测结束"})
     chart = {
         "dates": dates,
+        "ohlc": frame[["open", "close", "low", "high"]].to_numpy(dtype=float).round(4).tolist(),
+        "signals": fills,
         "values": frame["close"].astype(float).round(4).tolist(),
         "equity": equity["equity"].astype(float).round(2).tolist(),
         "benchmark": (frame["close"] / first_close * initial_cash).round(2).tolist(),

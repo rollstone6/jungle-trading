@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const html = fs.readFileSync('templates/quant.html', 'utf8');
-const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .find(match => match[1].includes('function pollScan'))[1];
+const source = fs.readFileSync('static/quant-page.js', 'utf8');
+assert.match(html, /<script defer src="\/static\/quant-page\.js\?v=[^"]+"><\/script>/);
 new vm.Script(source); // Check the full page script even though the scheduler is tested in isolation.
 function section(start, end) {
   const i = source.indexOf(start), j = source.indexOf(end, i);
@@ -21,6 +21,7 @@ function fixture() {
   };
   const requests = [], timers = [], frames = [], rendered = [], charts = [];
   const ctx = {
+    window: {echarts:{}}, prepareSentChart() {},
     document: {getElementById: node}, active: true, console,
     setTimeout(fn, ms) { timers.push({fn, ms}); return fn; },
     clearTimeout(fn) { const i = timers.findIndex(t => t.fn === fn); if (i >= 0) timers.splice(i, 1); },

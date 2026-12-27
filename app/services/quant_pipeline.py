@@ -14,6 +14,8 @@ import json
 import math
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 
 from typing import TYPE_CHECKING
 
@@ -72,11 +74,26 @@ def adaptive_params(vol: float | None, er: float | None) -> tuple[int, int, str]
     return 10, 30, "低波动→基准"
 
 
+_schema_lock = Lock()
+
+
 def _conn() -> duckdb.DuckDBPyConnection:
     import duckdb
 
     DB_PATH.parent.mkdir(exist_ok=True)
-    con = duckdb.connect(str(DB_PATH))
+    # 空库首次使用时，统计请求和后台作业可能同时建表。
+    # DuckDB 并发 CREATE IF NOT EXISTS 仍会产生目录写冲突。
+    with _schema_lock:
+        con = duckdb.connect(str(DB_PATH))
+        try:
+            _ensure_schema(con)
+        except Exception:
+            con.close()
+            raise
+    return con
+
+
+def _ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""
         CREATE TABLE IF NOT EXISTS kline_daily (
             code      VARCHAR NOT NULL,
@@ -106,7 +123,6 @@ def _conn() -> duckdb.DuckDBPyConnection:
             detail VARCHAR
         )""")
     con.execute("CREATE SEQUENCE IF NOT EXISTS seq_bt_runs START 1")
-    return con
 
 
 def log_job(task: str, status: str, detail: str = "") -> None:
@@ -316,6 +332,24 @@ async def run_pipeline(fast: int | None = None, slow: int | None = None,
     （高波动趋势 5/15、高波动震荡 10/30、中波动 8/24、低波动 10/30）；
     否则用传入的 fast/slow（缺省 10/30）。
     """
+    # DuckDB 连接、VectorBT 首次加载和回测全在同一工作线程完成。
+    # 调用方持有 _lab_lock，取消请求也要等工作线程退出后才能释放锁。
+    loop = asyncio.get_running_loop()
+    worker = loop.run_in_executor(None, _run_pipeline, fast, slow, trigger, adaptive)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.wait([worker])
+            except asyncio.CancelledError:
+                continue
+        if not worker.cancelled():
+            worker.exception()  # 工作线程已记错误日志，向调用方保留取消状态
+        raise
+
+
+def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bool) -> dict:
     universe = [{"symbol": s["symbol"], "name": s["name"]} for s in STOCK_LIST]
     if not adaptive:
         fast = int(fast or DEFAULT_FAST)
@@ -323,7 +357,7 @@ async def run_pipeline(fast: int | None = None, slow: int | None = None,
     log_job("pipeline", "start",
             f"{trigger} adaptive={adaptive} fast={fast or '-'} slow={slow or '-'}")
     try:
-        stats = await ingest(universe)
+        stats = asyncio.run(ingest(universe))
         results, failed = [], []
         for s in universe:
             df = load_kline_df(s["symbol"])
@@ -362,12 +396,24 @@ async def run_pipeline(fast: int | None = None, slow: int | None = None,
             "stocks": results,
             "failed": failed,
         }
-        RESULT_PATH.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        _publish_result(payload)
         log_job("pipeline", "ok", f"run_id={run_id} ok={len(results)} fail={len(failed)}")
         return payload
     except Exception as exc:
         log_job("pipeline", "error", f"{type(exc).__name__}: {exc}")
         raise
+
+
+def _publish_result(payload: dict) -> None:
+    """图表可并发读取上次完整快照，写完新快照后再原子替换。"""
+    tmp = NamedTemporaryFile(dir=RESULT_PATH.parent, delete=False, mode="w", encoding="utf-8")
+    path = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(json.dumps(payload, ensure_ascii=False))
+        path.replace(RESULT_PATH)
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def load_result() -> dict | None:

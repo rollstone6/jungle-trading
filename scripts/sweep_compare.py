@@ -17,9 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from app.quant.config import STOCK_LIST  # noqa: E402
-from app.services.market import (  # noqa: E402
-    fetch_kline_sina_minute, fetch_kline_tencent,
-)
+from app.quant.batch import fetch_sweep  # noqa: E402
 from app.services.backtest import run_backtest  # noqa: E402
 
 STRATEGIES = ["boll", "boll_macd", "ma_macd", "rsi_boll", "macd_vol", "kdj", "kdj_macd"]
@@ -35,34 +33,14 @@ STRAT_LABELS = {
 COMMISSION = 0.0001  # 万一，接近真实券商成本
 
 
-def fetch(scale: str, code: str):
-    if scale == "1d":
-        return fetch_kline_tencent(code, days=550, full_date=True)
-    return fetch_kline_sina_minute(code, scale=int(scale[:-1]))
-
-
 def main():
     scale = sys.argv[1] if len(sys.argv) > 1 else "60m"
     if scale not in ("1d", "60m", "30m", "15m"):
         print(f"不支持周期: {scale}")
         sys.exit(1)
 
-    seen, pool = set(), []
-    for s in STOCK_LIST:
-        if s["symbol"] not in seen:
-            seen.add(s["symbol"])
-            pool.append(s)
+    pool, klines_map = asyncio.run(fetch_sweep(STOCK_LIST, scale))
 
-    async def fetch_all():
-        out = {}
-        for s in pool:
-            try:
-                out[s["symbol"]] = await fetch(scale, s["symbol"])
-            except Exception:
-                out[s["symbol"]] = []
-        return out
-
-    klines_map = asyncio.run(fetch_all())
 
     per = {name: [] for name in STRATEGIES}
     failures = []
