@@ -576,7 +576,8 @@ def run_backtest(
         }
     
     # 添加数据
-    data = bt.feeds.PandasData(dataname=df)
+    # kline_to_dataframe 已固定列顺序为 OHLCV，按行读取，省去逐字段 iloc。
+    data = bt.feeds.PandasDirectData(dataname=df, openinterest=-1)
     cerebro.adddata(data)
     
     # 选择策略

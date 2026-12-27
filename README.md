@@ -250,9 +250,11 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 | GET | `/api/reports/strategies?date=YYYY-MM-DD` | 获取 AI 策略报告 |
 | GET | `/backtest` | 回测页面 |
 | GET | `/api/backtest/strategies` | 列出可用回测策略 |
-| POST | `/api/backtest/run` | 运行回测 |
+| POST | `/api/backtest/run` | 运行单个回测。页面优先用此接口展示第一项结果 |
+| POST | `/api/backtest/batch` | 请求体为 1 至 6 个单次回测参数对象组成的数组。按输入顺序返回，单项错误保留在对应位置 |
 | GET | `/charts?code=600001` | 查看指定股票的日 K 图和走势与波动分析 |
 | GET | `/api/positions/{code}/kline` | 持仓日 K 和日线分析，可用 `refresh=1` 检查更新 |
+| GET | `/api/charts/{code}/kline` | 从信号进入时按需补载日 K 与日线分析，复用 10 分钟行情缓存，不写入持仓 |
 | GET | `/api/charts/{code}/regime` | 当前标的的日 K 与 30 分钟联合分析，分钟行情缓存 10 分钟 |
 | GET | `/api/regime/holdings` | 仅更新持仓清单的走势分类和筛选 |
 | GET | `/regime` | 兼容旧链接，跳转至 `/charts#position-regime` 并展开扫描 |

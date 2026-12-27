@@ -125,9 +125,9 @@ def chip_path(df: pd.DataFrame, float_shares: float | None = None,
     amp60 = np.where(ll > 0, hh / ll - 1.0, np.nan)
 
     for i in range(n):
-        _triangle_row(lows[i], highs[i], prices, tri)
-        t = to[i]
         if vols[i] > 0:
+            _triangle_row(lows[i], highs[i], prices, tri)
+            t = to[i]
             chip *= (1.0 - t)
             chip += tri * t
         if i < warmup:
@@ -140,9 +140,7 @@ def chip_path(df: pd.DataFrame, float_shares: float | None = None,
         # --- 条件1：90%集中度（对称分位 5%~95% 价格带宽 / 中位价）---
         np.cumsum(dist, out=cumsum[1:])
         cumsum[0] = 0.0
-        idx_lo = np.searchsorted(cumsum, 0.05)
-        idx_hi = np.searchsorted(cumsum, 0.95)
-        idx_mid = np.searchsorted(cumsum, 0.5)
+        idx_lo, idx_hi, idx_mid = cumsum.searchsorted((0.05, 0.95, 0.5))
         idx_lo = min(idx_lo, ng - 1)
         idx_hi = min(idx_hi, ng - 1)
         mid = prices[min(idx_mid, ng - 1)]
@@ -154,15 +152,14 @@ def chip_path(df: pd.DataFrame, float_shares: float | None = None,
         if seg_start is None:
             peak_ratio[i], second_ratio[i] = 100.0, 0.0
             continue
-        ratios = _segment_ratios(dist, seg_start)
+        ratios = _segment_ratios(cumsum, seg_start)
         if len(ratios) == 1:
             peak_ratio[i], second_ratio[i] = ratios[0], 0.0
         else:
             rs = np.sort(ratios)[::-1]
             peak_ratio[i] = rs[0]
             # 次峰：与主峰分开的最大其余段；<2% 的碎段忽略（噪声）
-            others = [r for r in rs[1:] if r >= 2.0]
-            second_ratio[i] = (others[0] / rs[0]) if others else 0.0
+            second_ratio[i] = rs[1] / rs[0] if rs[1] >= 2.0 else 0.0
 
     return dict(
         conc_90=conc90, peak_ratio=peak_ratio, second_ratio=second_ratio,
@@ -171,52 +168,25 @@ def chip_path(df: pd.DataFrame, float_shares: float | None = None,
 
 
 def _valley_segment_starts(dist: np.ndarray) -> np.ndarray | None:
-    """找所有局部极小位置作为分段起点（严格大于两侧的视为峰间谷）。
-
-    返回每段起始索引数组（含0与ng）。全零分布返回 None。
-    """
+    """按谷底分段，返回含首尾的有序边界。全零分布返回 None。"""
     ng = len(dist)
     if not dist.any():
         return None
-    d = np.concatenate(([dist[0]], dist, [dist[-1]]))  # 边界填充
-    # 局部极小：d[i] <= d[i-1] and d[i] < d[i+1]（左平台右下降，避免重复）
-    is_min = (d[1:-1] <= d[:-2]) & (d[1:-1] < d[2:])
-    valleys = np.where(is_min)[0]
-    # 只保留"深度足够"的谷：谷底 < 两侧邻近峰的较小者的 60%，否则视作噪声平台
-    if len(valleys) == 0:
-        return np.array([0])
-    keep = [0]
-    for v in valleys:
-        if v <= 0 or v >= ng - 1:
-            continue
-        if dist[v] > dist[v - 1]:
-            continue
-        keep.append(v)
-    keep = np.unique(np.array(keep + [ng]))
-    # 相邻起点间距太小的段（<3格）合并
-    if len(keep) > 2:
-        merged = [keep[0]]
-        for k in keep[1:]:
-            if k - merged[-1] >= 3:
-                merged.append(k)
-        if merged[-1] != ng:
-            merged[-1] = ng if ng - merged[-1] >= 3 or len(merged) == 1 else merged[-2]
-            merged.append(ng)
-        keep = np.unique(np.array(merged))
-    return keep
+    # 谷底只取平台右端。flatnonzero 已按索引升序排列，无需两次 unique。
+    valleys = np.flatnonzero((dist[1:-1] <= dist[:-2]) & (dist[1:-1] < dist[2:])) + 1
+    bounds = [0]
+    for v in valleys.tolist():
+        # 与前一段间距不足 3 格时合并。尾段不足 3 格同样并入前段。
+        if v - bounds[-1] >= 3 and ng - v >= 3:
+            bounds.append(v)
+    bounds.append(ng)
+    return np.asarray(bounds)
 
 
-def _segment_ratios(dist: np.ndarray, bounds: np.ndarray) -> np.ndarray:
-    """每个 [bounds[i], bounds[i+1]) 段的筹码占比（%）。"""
-    cs = np.cumsum(dist)
-    starts = np.clip(bounds[:-1] - 1, 0, None)
-    ends = bounds[1:] - 1
-    left = np.where(bounds[:-1] == 0, 0.0, cs[starts])
-    right = cs[np.clip(ends, 0, len(dist) - 1)]
-    seg = right - left
-    # 首段含 index0
-    seg[0] += dist[0] if bounds[0] == 0 else 0.0
-    return np.clip(seg, 0, None) * 100.0
+def _segment_ratios(cumsum: np.ndarray, bounds: np.ndarray) -> np.ndarray:
+    """前缀和从 0 开始，差分已含各段首格，含第一段的第 0 格。"""
+    seg = np.diff(cumsum[bounds])
+    return np.clip(seg, 0.0, 1.0) * 100.0
 
 
 def signal_days(path: dict, rules: dict | None = None,

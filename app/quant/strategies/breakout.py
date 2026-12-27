@@ -72,10 +72,18 @@ class BreakoutPullbackEngine(StrategyBase):
             'pass_pullback': 0,
         }
 
-        start_idx = self.cfg.box_bars + 10
-        for i in range(start_idx, len(df)):
-            today_data = df.iloc[i]
+        # 同一个突破日在多个回踩日中会被重复检查。每个箱体只计算一次，
+        # 向后移一根，确保箱体止于突破前一根。与原切片一样跳过缺值。
+        window = self.cfg.box_bars
+        upper = df['high'].rolling(window, min_periods=1).max().shift().to_numpy()
+        lower = df['low'].rolling(window, min_periods=1).min().shift().to_numpy()
+        obv_peak = df['obv'].rolling(window, min_periods=1).max().shift().to_numpy()
+        closes = df['close'].to_numpy()
+        volumes = df['volume'].to_numpy()
+        vol_ma = df['vol_ma30'].to_numpy()
 
+        start_idx = window + 10
+        for i in range(start_idx, len(df)):
             for t_back in range(self.cfg.stand_bars, 9):
                 breakout_idx = i - t_back
                 if breakout_idx < self.cfg.box_bars:
@@ -83,56 +91,38 @@ class BreakoutPullbackEngine(StrategyBase):
 
                 stats['total_candidates'] += 1
 
-                # 箱体切片
-                box_data = df.iloc[
-                    breakout_idx - self.cfg.box_bars: breakout_idx
-                ]
-                box_high = box_data['high'].max()
-                box_low = box_data['low'].min()
+                box_high = upper[breakout_idx]
+                box_low = lower[breakout_idx]
                 box_width = (box_high - box_low) / box_low * 100
 
                 if box_width > self.cfg.max_box_width:
                     continue
                 stats['pass_box_width'] += 1
 
-                breakout_row = df.iloc[breakout_idx]
-
                 # --- 条件一：价格突破 ---
                 if self.cfg.use_price_filter:
-                    price_ok = (
-                        breakout_row['close']
-                        >= box_high * (1 + self.cfg.breakout_pct)
-                    )
-                    stand_slice = df.iloc[
-                        breakout_idx + 1:
-                        breakout_idx + 1 + self.cfg.stand_bars
-                    ]['close']
-                    if len(stand_slice) > 0:
-                        above_count = (stand_slice > box_high).sum()
-                        stand_ok = above_count >= len(stand_slice) // 2
-                    else:
-                        stand_ok = False
-                    if not (price_ok and stand_ok):
+                    price_ok = closes[breakout_idx] >= box_high * (1 + self.cfg.breakout_pct)
+                    if not price_ok:
+                        continue
+                    stand_slice = closes[breakout_idx + 1:breakout_idx + 1 + self.cfg.stand_bars]
+                    if not len(stand_slice) or (stand_slice > box_high).sum() < len(stand_slice) // 2:
                         continue
                 stats['pass_price'] += 1
 
                 # --- 条件二：量能放量 ---
                 if self.cfg.use_volume_filter:
-                    vol_ok = (
-                        breakout_row['volume']
-                        >= breakout_row['vol_ma30'] * self.cfg.vol_ratio
-                    )
+                    vol_ok = volumes[breakout_idx] >= vol_ma[breakout_idx] * self.cfg.vol_ratio
                     if not vol_ok:
                         continue
                 stats['pass_volume'] += 1
 
                 # --- 条件三：OBV 量能潮 ---
+                today_data = df.iloc[i]
                 obv_alert = ""  # OBV破位警报
                 if self.cfg.use_obv_filter:
                     # 1. 突破日OBV创箱体期新高
-                    obv_new_high = (
-                        breakout_row['obv'] >= box_data['obv'].max()
-                    )
+                    breakout_row = df.iloc[breakout_idx]
+                    obv_new_high = breakout_row['obv'] >= obv_peak[breakout_idx]
                     # 2. OBV回撤检查
                     obv_pullback = (
                         (breakout_row['obv'] - today_data['obv'])

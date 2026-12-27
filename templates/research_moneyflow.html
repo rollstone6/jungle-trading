@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>资金流向背离监测 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261121f">
+    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         .page { max-width: 1100px; margin: 0 auto; padding: 20px; }
@@ -89,7 +89,10 @@
     </div>
     <script>
         const esc = value => String(value ?? '').replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
+        let inFlight = false;
         async function load(refresh = false) {
+            if (inFlight) return;
+            inFlight = true;
             const btn = document.getElementById('refresh');
             btn.disabled = true;
             try {
@@ -111,7 +114,7 @@
                 document.getElementById('err-retry').addEventListener('click', () => load(true));
                 document.getElementById('signals').innerHTML = '<tr><td colspan="9" class="loading">数据未就绪</td></tr>';
                 document.getElementById('top').innerHTML = '<tr><td colspan="6" class="loading">数据未就绪</td></tr>';
-            } finally { btn.disabled = false; }
+            } finally { inFlight = false; btn.disabled = false; }
         }
         function render(d) {
             document.getElementById('k-universe').textContent = d.valid_count ?? '-';

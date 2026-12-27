@@ -32,15 +32,26 @@ test('real inline script switches method, rejects late responses, shows exact ma
       addEventListener(type, cb) { this.listeners[type] = cb; }});
     return nodes.get(id);
   }
-  const requests = [], rendered = [];
-  vm.runInNewContext(source, {URLSearchParams, document: {getElementById: node}, window: {addEventListener() {}},
-    echarts: {init: () => ({setOption: opt => rendered.push(opt), resize() {}})}, JTTheme: {colors: () => ({})},
-    fetch: request => new Promise(resolve => requests.push({q: new URL(request, 'http://test.local').searchParams,
+  const requests = [], rendered = [], frames = [];
+  const callbacks = {};
+  const listen = (type, fn) => { callbacks[type] = fn; };
+  let resizes = 0;
+  node('pe-chart').clientWidth = 880;
+  assert.match(html, /<script defer src="\/static\/echarts\.min\.js/);
+  vm.runInNewContext(source, {URLSearchParams, AbortController,
+    document: {getElementById: node, readyState: 'loading', addEventListener: listen},
+    window: {addEventListener: listen}, requestAnimationFrame: cb => frames.push(cb),
+    echarts: {init: () => ({setOption: opt => rendered.push(opt), getWidth: () => 880,
+      getHeight: () => 450, resize() { resizes++; }})}, JTTheme: {colors: () => ({})},
+    fetch: (request, {signal}) => new Promise(resolve => requests.push({signal, q: new URL(request, 'http://test.local').searchParams,
       reply: (data, ok = true) => resolve({ok, status: ok ? 200 : 502, json: async () => data})}))});
   assert.equal(requests[0].q.get('method'), 'premium');
   node('sel-method').value = 'rank_rebound';
   void node('sel-method').listeners.change();
+  assert.ok(requests[0].signal.aborted);
   assert.equal(requests[1].q.get('method'), 'rank_rebound');
+  void node('sel-method').listeners.change();
+  assert.equal(requests.length, 2, '相同的进行中请求只发一次');
   const snapshot = {...payloads.rank_rebound.snapshot, pe_date: '2024-01-31',
     coverage_start: '2011-06-01', max_pe_age_days: 45, truncated: true};
   requests[1].reply({...payloads.rank_rebound, snapshot});
@@ -52,6 +63,10 @@ test('real inline script switches method, rejects late responses, shows exact ma
   assert.match(node('evt-tbody').innerHTML, /站上 MA60/);
   assert.match(node('evt-tbody').innerHTML, /100% → 0%/);
   assert.equal((node('strategy-tbody').innerHTML.match(/<tr/g) || []).length, 5);
+  assert.equal(rendered.length, 0);
+  callbacks.DOMContentLoaded();
+  assert.equal(resizes, 0);
+  assert.equal(rendered[0].xAxis.splitNumber, 8);
   const marks = rendered[0].series.filter(s => s.type === 'scatter').flatMap(s => s.data);
   assert.equal(marks.length, candidate.event_marks.length);
   for (const m of marks) {
@@ -68,4 +83,14 @@ test('real inline script switches method, rejects late responses, shows exact ma
   assert.match(node('err-banner').textContent, /测试超时.*保留上次结果/);
   assert.equal(node('btn-run').disabled, false);
   assert.equal(rendered.length, 1);
+  node('pe-chart').clientWidth = 380;
+  for (let i = 0; i < 15; i++) callbacks.resize();
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(resizes, 1);
+  assert.equal(rendered[1].xAxis.splitNumber, 4);
+  assert.equal(rendered[1].series, undefined);
+  callbacks['jt-theme-change']();
+  assert.equal(rendered[2].series.length, 4);
+  assert.equal(requests.length, 3);
 });

@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
+from app.quant.batch import fetch_by_symbol  # noqa: E402
 from app.services.market import fetch_kline_tencent  # noqa: E402
 from app.services.regime import classify_regime  # noqa: E402
 from martin_pullback_backtest import run_stock, stats  # noqa: E402
@@ -73,8 +74,8 @@ def agg(rows, label):
 
 async def main():
     res = []
-    for code, name in POOL.items():
-        r = await one(code, name)
+    batch = await fetch_by_symbol(POOL, lambda code: one(code, POOL[code]))
+    for r in batch.values():
         if r:
             res.append(r)
             s = r["st"]

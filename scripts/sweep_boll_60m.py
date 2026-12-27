@@ -9,28 +9,13 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from app.quant.config import STOCK_LIST  # noqa: E402
-from app.services.market import fetch_kline_sina_minute  # noqa: E402
+from app.quant.batch import fetch_sweep  # noqa: E402
 from app.services.backtest import run_backtest  # noqa: E402
 
 
 def main():
-    # 去重保序
-    seen, pool = set(), []
-    for s in STOCK_LIST:
-        if s["symbol"] not in seen:
-            seen.add(s["symbol"])
-            pool.append(s)
+    pool, klines_map = asyncio.run(fetch_sweep(STOCK_LIST, "60m"))
 
-    async def fetch_all():
-        out = {}
-        for s in pool:
-            try:
-                out[s["symbol"]] = await fetch_kline_sina_minute(s["symbol"], scale=60)
-            except Exception:
-                out[s["symbol"]] = []
-        return out
-
-    klines_map = asyncio.run(fetch_all())
 
     results, failures = [], []
     for s in pool:

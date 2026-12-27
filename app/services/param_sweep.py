@@ -18,7 +18,7 @@ from datetime import datetime
 
 from app.services import quant_scan as qs
 
-#: 参数网格：fast × slow（fast < slow），12 组合
+#: 参数网格：fast × slow（fast < slow）
 FAST_PERIODS = [3, 5, 10, 20]
 SLOW_PERIODS = [10, 20, 30, 60]
 GRID = [(f, s) for f in FAST_PERIODS for s in SLOW_PERIODS if f < s]
@@ -88,7 +88,7 @@ def _score(avg_return: float, avg_dd: float, win_rate: float) -> float:
 
 def _preconvert(klines: list[dict]):
     """每股一次性把 K 线转成 backtrader DataFrame（日期解析只做1次，
-    而非每参数组合重复解析——300股×12组合下这是主要耗时）。"""
+    避免每个参数组合重复解析）。"""
     from app.services.backtest import kline_to_dataframe
     return kline_to_dataframe(klines)
 
@@ -96,20 +96,20 @@ def _preconvert(klines: list[dict]):
 def _run_bt_df(df, f: int, sl: int) -> dict:
     """复用已转换 DataFrame 跑单组参数（绕过 run_backtest 的重复转换）。"""
     import backtrader as bt
-    from app.services.backtest import MAStrategy, ChartRecorder
+    from app.services.backtest import MAStrategy
 
-    cerebro = bt.Cerebro()
-    cerebro.adddata(bt.feeds.PandasData(dataname=df))
+    # 参数扫描只消费收益、回撤和已平仓交易统计，不生成图表和观察器。
+    # PandasDirectData 按列位置读取 itertuples，避免逐根逐列执行 iloc。
+    cerebro = bt.Cerebro(stdstats=False)
+    cerebro.adddata(bt.feeds.PandasDirectData(
+        dataname=df, openinterest=-1,
+        **{field: df.columns.get_loc(field) + 1 for field in ("open", "high", "low", "close", "volume")},
+    ))
     cerebro.addstrategy(MAStrategy, fast_period=f, slow_period=sl)
     cerebro.broker.setcash(100000.0)
     cerebro.broker.setcommission(commission=0.001)
-    # P1-7（审计 t_edf48869）：同 backtest.py——SharpeRatio 显式 timeframe=Days + annualize=True
-    cerebro.addanalyzer(bt.analyzers.SharpeRatio, _name='sharpe',
-                        timeframe=bt.TimeFrame.Days, annualize=True)
     cerebro.addanalyzer(bt.analyzers.DrawDown, _name='drawdown')
     cerebro.addanalyzer(bt.analyzers.TradeAnalyzer, _name='trades')
-    cerebro.addanalyzer(bt.analyzers.Returns, _name='returns')
-    cerebro.addanalyzer(ChartRecorder, _name='chart')
     start_value = cerebro.broker.getvalue()
     strat = cerebro.run()[0]
     final_value = cerebro.broker.getvalue()
