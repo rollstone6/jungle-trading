@@ -31,14 +31,14 @@ function fixture() {
   report('report-date-control').dataset = {
     currentDate: '2026-10-13', availableDates: '2026-10-13,2026-10-12',
   };
-  const row = {dataset: {code:'600001'}, querySelector: () => null, parentElement:{querySelector: () => null}};
+  const held = [{value: '600001'}];
   node('regime-pool').hidden = true;
   const ctx = vm.createContext({
     document: {
       getElementById: node, querySelector: node, createElement: () => ({
         get innerHTML() { return this.textContent; },
       }),
-      querySelectorAll: s => s.startsWith('.holdings-row') ? [row] : [],
+      querySelectorAll: s => s === '#chart-stock option[data-held]' ? held : [],
       dispatchEvent() {}, addEventListener() {},
     },
     Event: class {}, PALETTE: {regimeGrad: {}}, showToast() {}, console: {error() {}},
@@ -52,8 +52,8 @@ function fixture() {
     section('function apiUrl(', '\n}') + '\n}\n' +
     section('function pad(', '\n}') + '\n}\n' +
     section('function bindReportDatePicker()', '\nbindReportDatePicker();') +
-    section('async function loadPositionRegime(', '\nloadPositionRegime();'), ctx);
-  return {ctx, node, row, report, requests};
+    section('async function loadPositionRegime(', '\nbindRegimeScan();'), ctx);
+  return {ctx, node, held, report, requests};
 }
 
 function scan(label, second, stale = false) {
@@ -63,8 +63,25 @@ function scan(label, second, stale = false) {
   }))};
 }
 
+test('日 K 页仅在展开扫描或从旧链接进入时请求全池，空仓可直接浏览股票池', async () => {
+  const {ctx, node, held, requests} = fixture();
+  ctx.bindRegimeScan();
+  assert.equal(requests.length, 0);
+  held.length = 0;
+  ctx.window.location.hash = '#position-regime';
+  node('regime-pool').hidden = false;
+  ctx.bindRegimeScan();
+  assert.equal(node('position-regime').open, true);
+  assert.equal(requests.length, 1);
+  requests[0].respond(scan('甲', '乙'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(node('regime-panel-list').innerHTML, /暂无持仓/);
+  assert.match(node('regime-pool').innerHTML, /甲.*乙/s);
+  assert.doesNotMatch(node('regime-pool').innerHTML, /看持仓/);
+});
+
 test('重新扫描使用正确参数，刷新展开和收起的股票池并阻止并发重入', async () => {
-  const {ctx, node, row, requests} = fixture();
+  const {ctx, node, requests} = fixture();
   const start = ctx.loadPositionRegime();
   assert.equal(requests[0].url, 'https://example.com/api/regime/latest');
   requests[0].respond(scan('中性', '甲'));
@@ -78,7 +95,11 @@ test('重新扫描使用正确参数，刷新展开和收起的股票池并阻�
   assert.equal(requests[1].url, 'https://example.com/api/regime/latest?refresh=1');
   requests[1].respond(scan('区间型', '乙'));
   await next;
-  assert.equal(row.dataset.regime, '区间型');
+  const list = node('regime-panel-list').innerHTML;
+  assert.match(list, /区间型/);
+  assert.match(list, /href="\/#pos-600001"/);
+  assert.match(pool.innerHTML, /href="\/charts\?code=600002"/);
+  assert.doesNotMatch(pool.innerHTML, /看持仓/);
   assert.match(pool.innerHTML, /乙/);
   assert.doesNotMatch(pool.innerHTML, /甲/);
   node('regime-pool-btn').click();

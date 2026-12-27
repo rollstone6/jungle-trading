@@ -136,6 +136,12 @@
         .chart-toolbar input {
             max-width: 100%;
             min-height: 40px;
+            padding: 4px 10px;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            color: var(--text);
+            background-color: var(--panel);
+            font-size: 14px;
         }
         .chart-status { margin: 8px 0; color: var(--muted); font-size: 13px; }
 
@@ -150,13 +156,48 @@
         }
 
 
-        /* 持仓走势分类面板 */
-        .regime-panel {
-            margin-top: 16px;
+        {% if charts_page %}
+        /* 与当前日 K 共用一张卡片，缩放和十字线只作用于图表。 */
+        .chart-regime, .regime-panel {
+            margin-top: 12px;
             background: var(--panel);
-            border: 2px solid var(--line);
-            border-radius: 12px;
+            border: 1px solid var(--line);
+            border-radius: 10px;
             padding: 14px 16px;
+        }
+        .chart-regime-head {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px 10px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .chart-regime-head h3 { margin: 0; font-size: 15px; }
+        .chart-regime-symbol { margin-left: auto; overflow-wrap: anywhere; }
+        .chart-regime-caption { margin: 6px 0 0; font-size: 13px; color: var(--muted-2); }
+        .chart-regime-metrics {
+            margin: 12px 0 0;
+            display: grid;
+            grid-template-columns: repeat(8, minmax(0, 1fr));
+            gap: 12px 8px;
+        }
+        .chart-regime-metrics dt { color: var(--muted-2); font-size: 12px; }
+        .chart-regime-metrics dd { font-size: 16px; font-weight: 650; margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+        .chart-regime-note { margin: 10px 0 0; font-size: 13px; color: var(--accent); text-wrap: pretty; }
+        .chart-regime-note.warning { color: var(--tint-amber-fg); }
+        .regime-panel summary { font-size: 15px; font-weight: 600; cursor: pointer; }
+        .regime-panel[open] summary { margin-bottom: 12px; }
+        @media (max-width: 840px) {
+            .chart-regime-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
+        @media (max-width: 540px) {
+            .chart-toolbar input { flex-basis: 100%; }
+            .chart-toolbar select { flex: 1; min-width: 0; }
+            .chart-regime, .regime-panel { padding: 12px; }
+            .chart-regime-symbol { flex-basis: 100%; }
+            .chart-regime-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .chart-regime-metrics dd { font-size: 14px; }
         }
         /* 波动率观察（合并卡复用：走势 × 波动 面板内 vol-chip 白底卡） */
         .vol-chip {
@@ -312,25 +353,9 @@
         }
         .rv-combined.warn { background: var(--tint-amber-bg); color: var(--amber); border: 1px solid rgba(var(--warn-rgb), 0.55); }
         .rv-combined.info { background: var(--tint-violet-bg); color: var(--accent); border: 1px solid rgba(99, 102, 241, 0.4); }
-        .regime-panel-header {
-            display: flex;
-            align-items: baseline;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 10px;
-        }
-        .regime-panel-header h3 {
-            margin: 0;
-            font-size: 15px;
-        }
-        .regime-panel-header small {
-            color: var(--muted-2);
-            font-weight: normal;
-            font-size: 11px;
-            margin-left: 6px;
-        }
         .regime-panel-time {
+            margin-left: 6px;
+            font-weight: 400;
             font-size: 12px;
             color: var(--muted-2);
         }
@@ -395,26 +420,7 @@
         }
         .regime-alerts .ra-row.up { border-color: rgba(var(--red-rgb), 0.3); background: var(--tint-red-bg); }
         .regime-alerts .ra-row.down { border-color: rgba(var(--green-rgb), 0.3); background: var(--tint-green-bg); }
-        .regime-pool-toggle {
-            grid-column: 1 / -1;
-            text-align: center;
-            font-size: 12px;
-            color: var(--accent);
-            background: var(--tint-violet-bg);
-            border: 1px dashed rgba(var(--accent-rgb), 0.35);
-            border-radius: 8px;
-            padding: 6px;
-            cursor: pointer;
-        }
-        .regime-pool-toggle:hover { background: var(--tint-violet-bg); }
-        @media (max-width: 480px) {
-            .regime-panel-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-        @media (max-width: 380px) {
-            .regime-panel-list { grid-template-columns: 1fr; }
-        }
-        
-
+        {% endif %}
 
         /* 区块卡片包裹 */
         .report-section,
@@ -579,7 +585,7 @@
             {% if chart_strategy %}
             <div class="signal-context" role="note">
                 <strong>来自信号：{{ {"breakout": "突破回踩", "mean_reversion": "均值回归", "ma_cross": "双均线交叉", "accumulation": "筹码吸筹"}[chart_strategy] }}</strong>
-                <span>信号日期 {{ chart_signal_date or "—" }} · 当前图表数据至 {{ chart_data.latest_date or "—" }}</span>
+                <span>信号日期 {{ chart_signal_date or "—" }} · 当前图表数据至 <span id="signal-chart-date">{{ chart_data.latest_date or "—" }}</span></span>
                 {% if chart_backtest_eligible %}
                 <a href="/backtest?code={{ selected_position.code }}&name={{ selected_position.name|urlencode }}&strategy={{ chart_strategy }}&date={{ chart_signal_date|urlencode }}">同标的、同规则进入回测</a>
                 {% else %}
@@ -592,7 +598,7 @@
                 <label for="chart-stock">股票</label>
                 <select id="chart-stock">
                     {% for pos in positions %}
-                    <option value="{{ pos.code }}"{% if pos.code == selected_position.code %} selected{% endif %}>{{ pos.name }} · {{ pos.code }}</option>
+                    <option data-name="{{ pos.name }}"{% if pos.code in holding_codes %} data-held{% endif %} value="{{ pos.code }}"{% if pos.code == selected_position.code %} selected{% endif %}>{{ pos.name }} · {{ pos.code }}</option>
                     {% endfor %}
                 </select>
                 <button type="button" class="k-gear" id="chart-settings" aria-haspopup="dialog">图表设置</button>
@@ -602,11 +608,44 @@
                     {% if chart_data.latest_date %}最新交易日 {{ chart_data.latest_date }}{% else %}暂无日 K 数据{% endif %}
                 </p>
                 <div class="mini-kline" id="position-kline"></div>
+                <section class="chart-regime" aria-labelledby="chart-regime-heading">
+                    <div class="chart-regime-head">
+                        <h3 id="chart-regime-heading">走势 × 波动</h3>
+                        <span class="rv-badge" id="chart-regime-label" hidden></span>
+                        <span id="chart-regime-state"></span>
+                        <span class="chart-regime-symbol" id="chart-regime-symbol"></span>
+                    </div>
+                    <p class="chart-regime-caption" id="chart-regime-status" role="status"></p>
+                    <div id="chart-regime-data" hidden>
+                        <dl class="chart-regime-metrics">
+                            <div><dt>HV20 年化</dt><dd id="chart-hv20"></dd></div>
+                            <div><dt>HV60 年化</dt><dd id="chart-hv60"></dd></div>
+                            <div><dt>一年分位</dt><dd id="chart-pctile"></dd></div>
+                            <div><dt>ATR14 / 现价</dt><dd id="chart-atr"></dd></div>
+                            <div><dt>轨外比例</dt><dd id="chart-outside"></dd></div>
+                            <div><dt>日 K 带宽分位</dt><dd id="chart-bandwidth"></dd></div>
+                            <div><dt>30 分带宽分位</dt><dd id="chart-bandwidth-30m"></dd></div>
+                            <div><dt>偏离 MA20</dt><dd id="chart-ma-dev"></dd></div>
+                        </dl>
+                        <p class="chart-regime-note" id="chart-combined" hidden></p>
+                        <p class="chart-regime-note warning" id="chart-alert" hidden></p>
+                    </div>
+                </section>
             </article>
             <script id="position-kline-data" type="application/json">{{ chart_data|tojson }}</script>
             {% else %}
-            <p class="kline-empty">当前没有持仓。</p>
+            <p class="kline-empty">当前没有持仓，可从股票池选择标的查看日 K 图。</p>
             {% endif %}
+            <details class="regime-panel" id="position-regime"{% if not selected_position %} open{% endif %}>
+                <summary>持仓与股票池扫描 <span class="regime-panel-time" id="regime-panel-time"></span></summary>
+                <div class="regime-countbar" id="regime-countbar"></div>
+                <div class="regime-alerts" id="regime-alerts"></div>
+                <div class="regime-panel-list" id="regime-panel-list">
+                    <div class="etf-loading">正在计算走势与波动…</div>
+                </div>
+                <div class="regime-pool" id="regime-pool"{% if holding_codes %} hidden{% endif %}></div>
+                <p class="vol-note">扫描使用独立行情快照，时间可能与图表不同。HV20 和 HV60 为最近 20 和 60 个交易日对数收益率的年化标准差。分位按最近一年可用的 HV20 排名计算。HV20 达到 HV60 的 1.25 倍为扩张，降至 0.75 倍为收敛。ATR14 除以现价表示日均波幅。</p>
+            </details>
         </section>
         {% else %}
         {% if data_gaps|selectattr('cost_missing')|list %}
@@ -664,20 +703,6 @@
 
         {% include "_holdings_list.html" %}
 
-            <!-- 走势 × 波动 合并面板（日线+30分钟双周期分类 × HV20/HV60 波动状态 · 股票池+持仓） -->
-            <div class="regime-panel" id="position-regime">
-                <div class="regime-panel-header">
-                    <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z M16.2 7.8l-2.9 6.3-6.3 2.9 2.9-6.3 6.3-2.9Z"/></svg> 走势 × 波动 <small>双周期分类 · HV20/HV60 年化 · 一年分位 · ATR14</small></h3>
-                    <span class="regime-panel-time" id="regime-panel-time">加载中...</span>
-                </div>
-                <div class="regime-countbar" id="regime-countbar"></div>
-                <div class="regime-alerts" id="regime-alerts"></div>
-                <div class="regime-panel-list" id="regime-panel-list">
-                    <div class="etf-loading">正在计算分类...</div>
-                </div>
-                <div class="regime-pool" id="regime-pool" hidden></div>
-                <div class="vol-note">解读规则：挤压待变 + 波动收敛或扩张（或分位≤25%）→ 变盘窗口（挤压形态无论波动收敛/放大均提示变盘）；趋势型 + 扩张 → 趋势加速；区间型 + 收敛 → 窄幅蓄势；其余组合不强行解读。口径：HV=对数收益标准差×√252 年化；分位=HV20 在近一年滚动值中的排名；扩张/收敛=HV20 相对 HV60 ≥1.25× / ≤0.75×；ATR14=Wilder 真实波幅/现价。高波动≠必跌，提示的是振幅与回撤风险。</div>
-            </div>
         <!-- AI策略报告 -->
         {% if current_date %}
         <section class="report-section">
@@ -765,7 +790,7 @@
 
     <script src="/static/theme.js?v=20261125g"></script>
     {% if not charts_page %}<script src="/static/holdings.js?v=20261225a"></script>{% endif %}
-    <script src="/static/app.js?v=20261225a"></script>
+    <script src="/static/app.js?v=20261227a"></script>
 <script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

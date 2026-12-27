@@ -50,8 +50,7 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   const body = new Element();
   doc.activeElement = body;
   search.focus = () => { doc.activeElement = search; search.focused = true; };
-  const regimeList = new Element();
-  const ids = new Map([['regime-panel-list', regimeList]]);
+  const ids = new Map();
   const presets = [
     ['600006', '主仓', '中性', '3', '2'],
     ['600002', '同仓甲', '趋势型', '2', '1'],
@@ -133,11 +132,11 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   });
   vm.runInContext(fs.readFileSync('static/holdings.js', 'utf8'), context);
   const app = fs.readFileSync('static/app.js', 'utf8');
-  vm.runInContext(app.slice(app.indexOf('async function loadPositionRegime'), app.indexOf('\nloadPositionRegime();')), context);
+  vm.runInContext(app.slice(app.indexOf('async function loadHoldingBadges'), app.indexOf('\nloadHoldingBadges();')), context);
   return {
     rows, search, sort, buttons, clear, root, doc, win, empty, count, headers, fetches, location, localStorage,
     refresh(regimeByCode) {
-      const refresh = context.loadPositionRegime();
+      const refresh = context.loadHoldingBadges();
       assert.ok(pending, 'existing regime loader must request its API');
       pending({ ok: true, json: async () => ({ stocks: Object.entries(regimeByCode).map(([code, label]) => ({
         code, label, label_daily: label, label_30m: '中性', regime: 'ranging', ma_dev_pct: 0,
@@ -221,7 +220,7 @@ test('real asynchronous trend refresh preserves search, active filter and open d
   assert.equal(hi.toggle.getAttribute('aria-expanded'), 'true');
   f.search.value = '60000'; f.search.fire('input');
   await f.refresh({ '600001': '区间型', '600002': '区间型' });
-  assert.deepEqual(f.fetches, ['/api/regime/latest']);
+  assert.deepEqual(f.fetches, ['/api/regime/holdings']);
   assert.equal(f.search.value, '60000');
   assert.equal(f.buttons[1].getAttribute('aria-pressed'), 'true');
   assert.equal(f.buttons[1].querySelector('small').textContent, '0');
@@ -237,7 +236,7 @@ test('real asynchronous trend refresh preserves search, active filter and open d
   hi.toggle.fire('click');
   assert.equal(hi.detail.hidden, true);
   assert.equal(hi.toggle.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(f.fetches, ['/api/regime/latest']);
+  assert.deepEqual(f.fetches, ['/api/regime/holdings']);
 });
 
 test('risk anchor reveals and focuses the requested stock, clearing only conflicting filters', () => {
@@ -285,7 +284,7 @@ test('risk target survives a late classification change until the user changes s
   assert.equal(tr.classList.contains('holdings-located'), false);
   await f.refresh({ '600001': '区间型' });
   assert.deepEqual(f.visible(), ['600002'], 'the old hash must not re-pin on refresh');
-  assert.deepEqual(f.fetches, Array(3).fill('/api/regime/latest'));
+  assert.deepEqual(f.fetches, Array(3).fill('/api/regime/holdings'));
 });
 
 test('initial hash location survives classification change; clicking a trend filter releases it', async () => {
@@ -295,7 +294,7 @@ test('initial hash location survives classification change; clicking a trend fil
   assert.equal(f.doc.activeElement, f.rows[3].tr);
   f.buttons[1].fire('click');
   assert.deepEqual(f.visible(), ['600002']);
-  assert.deepEqual(f.fetches, ['/api/regime/latest']);
+  assert.deepEqual(f.fetches, ['/api/regime/holdings']);
 });
 
 function editorFixture(search = '') {

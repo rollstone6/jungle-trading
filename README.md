@@ -22,7 +22,7 @@
 - ⚠️ **风控系统** —— 自动计算仓位风险、风险复查提示、单票风险等级
 - 🤖 **AI 策略报告** —— 读取 `reports/` 下的 Markdown 报告并在页面展示
 - 🔬 **三套回测引擎** —— Backtrader（`app/services/backtest.py`）、Zipline（`zipline_backtest.py`）、vnpy（`vnpy_service.py`），经 `/backtest` 页面和 API 调用（懒加载，缺装返回 503）
-- 📊 **走势分类扫描**（`/regime`）—— 布林带带宽量化分类（挤压/趋势/区间/中性），日线+30分钟双周期共振
+- 📊 **日 K 图 · 走势 × 波动**（`/charts`）随选股显示日线与 30 分钟分类、HV20/HV60、波动率分位、ATR14 和预警。日线不足 30 根时显示数据不足。分钟行情缺失时保留日线分析。展开图表下的“持仓与股票池扫描”可查看全池分类并跳转到对应日 K。
 - 📡 **量化信号中心**（`/quant`）—— app/quant 全能力 Web 化：策略信号扫描（突破回踩/均值回归/主力吸筹/双均线交叉）、趋势过滤（强趋势/超卖）、箱体检测、筹码分布（独立 tab，池/全市场集中度扫描+单股分布图）、大盘点金、量化实验室
 - 🔬 **研究中心**（`/research`）—— 基金经理跟踪 / 东财模拟组合排行 / 资金流向背离 / 央行流动性仪表板 / 估值分析
 
@@ -251,7 +251,11 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 | GET | `/backtest` | 回测页面 |
 | GET | `/api/backtest/strategies` | 列出可用回测策略 |
 | POST | `/api/backtest/run` | 运行回测 |
-| GET | `/regime` | 走势分类扫描页 |
+| GET | `/charts?code=600001` | 查看指定股票的日 K 图和走势与波动分析 |
+| GET | `/api/positions/{code}/kline` | 持仓日 K 和日线分析，可用 `refresh=1` 检查更新 |
+| GET | `/api/charts/{code}/regime` | 当前标的的日 K 与 30 分钟联合分析，分钟行情缓存 10 分钟 |
+| GET | `/api/regime/holdings` | 仅更新持仓清单的走势分类和筛选 |
+| GET | `/regime` | 兼容旧链接，跳转至 `/charts#position-regime` 并展开扫描 |
 | GET | `/api/regime/latest?refresh=1` | 全池走势分类（盘中缓存 15 分钟，收盘后重新获取。缓存文件为 `data/regime_scan.json`） |
 | GET | `/research` | 研究中心入口（基金/排行/资金流/央行/估值 5 子页） |
 | GET | `/api/research/{funds\|rankings\|moneyflow\|pboc\|valuation}?refresh=1` | 研究数据接口（当日缓存；央行旧版本缓存自动失效） |
