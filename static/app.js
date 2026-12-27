@@ -6,17 +6,14 @@
 function buildPalette() {
   const cs = getComputedStyle(document.documentElement);
   const t = (name, fallback) => (cs.getPropertyValue(name).trim() || fallback);
-  const grad = (a, b) => `linear-gradient(135deg,${a},${b})`;
   const dark = document.documentElement.getAttribute("data-theme") === "dark";
   const p = {
     ink: t("--text", "#111827"),          // K线主图深色线（MA5/EMA12）——暗底自动翻亮
     purple: t("--accent-2", "#8b5cf6"),   // MA10/牛熊线
     gold: dark ? "#e3b341" : "#a16207",   // MA120
-    slate: t("--muted-2", "#64748b"),     // MA250/中性渐变起色
-    slateLight: t("--muted", "#94a3b8"),  // 中性渐变止色
-    redBright: t("--red", "#ef4444"),     // 轨道上沿/squeeze 渐变（涨=红语义）
+    slate: t("--muted-2", "#64748b"),     // MA250
+    redBright: t("--red", "#ef4444"),     // 轨道上沿（涨=红语义）
     greenBright: t("--green", "#22c55e"), // 轨道下沿（跌=绿语义）
-    emerald: t("--green", "#10b981"), sky: t("--cyan", "#0ea5e9"), indigo: t("--accent", "#6366f1"), // trending/ranging 渐变
     white: "#fff",
     gain: t("--gain", "#d92d20"),
     loss: t("--loss", "#0a7d57"),
@@ -27,12 +24,10 @@ function buildPalette() {
     panel: t("--panel", "#ffffff"),
     text: t("--text", "#121826"),
   };
-  // t_915d5714 P2：徽章渐变改读 --rg-* 单一真源（暗色端点已降亮保白字≥4.5:1，亮色与原值字面一致）
+  // 徽章使用 CSS 渐变，切换主题时无需重新请求行情。
   p.regimeGrad = {
-    squeeze: t("--rg-squeeze-grad", grad(p.warn, p.redBright)),
-    trending: t("--rg-trending-grad", grad(p.emerald, p.sky)),
-    ranging: t("--rg-ranging-grad", grad(p.info, p.indigo)),
-    neutral: t("--rg-neutral-grad", grad(p.slate, p.slateLight)),
+    squeeze: "var(--rg-squeeze-grad)", trending: "var(--rg-trending-grad)",
+    ranging: "var(--rg-ranging-grad)", neutral: "var(--rg-neutral-grad)",
   };
   return p;
 }
@@ -1451,6 +1446,46 @@ function bindKlineInteraction(el) {
   );
 }
 
+function renderChartRegime(option, data, pending = false) {
+  const field = id => document.getElementById("chart-" + id);
+  const info = data?.analysis;
+  const badge = field("regime-label");
+  field("regime-symbol").textContent = option.textContent.trim();
+  badge.hidden = !info;
+  field("regime-data").hidden = !info;
+  field("regime-state").textContent = "";
+  if (!info) {
+    field("regime-status").textContent = !data ? "正在加载…" :
+      data.kline.length < 30 ? "日 K 不足 30 根，暂无法分析" : "日 K 数据不完整，暂无法分析";
+    return;
+  }
+
+  const vol = info.vol;
+  const pct = value => Number.isFinite(value) ? value + "%" : "—";
+  const rank = value => Number.isFinite(value) ? pct(Math.round(value * 100)) : "—";
+  badge.textContent = info.label;
+  badge.style.background = PALETTE.regimeGrad[info.regime];
+  field("regime-state").textContent = vol.hv60 == null ? "" : `波动${vol.state}`;
+  const minutes = pending ? "加载中…" : info.label_30m;
+  field("regime-status").textContent =
+    `日 K ${info.label_daily} · 30 分钟 ${minutes} · 日线截至 ${data.latest_date || "—"}`;
+  field("hv20").textContent = pct(vol.hv20);
+  field("hv60").textContent = pct(vol.hv60);
+  field("pctile").textContent = pct(vol.pctile);
+  field("atr").textContent = pct(vol.atr_pct);
+  field("outside").textContent = rank(info.outside_ratio);
+  field("bandwidth").textContent = rank(info.bandwidth_pct);
+  field("bandwidth-30m").textContent = rank(info.bandwidth_pct_30m);
+  field("ma-dev").textContent = (info.ma_dev_pct > 0 ? "+" : "") + pct(info.ma_dev_pct);
+
+  const combined = field("combined");
+  combined.hidden = !info.combined;
+  combined.textContent = info.combined ? `${info.combined.label} · ${info.combined.title}` : "";
+  const alert = field("alert");
+  alert.textContent = [info.alert?.[1], vol.alert_text].filter(Boolean).join(" · ");
+  alert.hidden = !alert.textContent;
+}
+
 function bindPositionChart() {
   const stock = document.getElementById("chart-stock");
   if (!stock) return;
@@ -1458,51 +1493,73 @@ function bindPositionChart() {
   const status = document.getElementById("chart-status");
   const search = document.getElementById("chart-search");
   const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
+  const initialCode = [...stock.options].find(option => option.defaultSelected).value;
   let request;
 
-  function display(data, message = "") {
-    const latest = data.latest_date ? `最新交易日 ${data.latest_date}` : "暂无日 K 数据";
-    status.textContent = message ? `${latest} · ${message}` : latest;
-    const serialized = JSON.stringify(data.kline);
-    if (chart.dataset.kline !== serialized) {
-      chart.dataset.kline = serialized;
-      delete chart._klineState;
-      renderKlineChart(chart);
-    }
-  }
-
-  async function showStock(code, cached) {
+  async function showStock(cached) {
     request?.abort();
     const controller = new AbortController();
     request = controller;
+    const option = stock.selectedOptions[0];
+    const code = option.value;
+    const held = option.hasAttribute("data-held");
     const endpoint = `/api/positions/${encodeURIComponent(code)}/kline`;
-    let data = cached ?? { kline: [], latest_date: "" };
+    // 信号中心和股票池带入的非持仓标的只有首屏数据，不能调用持仓刷新接口。
+    let data = held ? cached : initial;
 
-    if (cached) {
-      display(data);
-    } else {
-      display(data, "正在加载");
+    function display(message = "") {
+      const latest = data?.latest_date ? `最新交易日 ${data.latest_date}` : "暂无日 K 数据";
+      status.textContent = !data ? message : [latest, message].filter(Boolean).join(" · ");
+      const signalDate = document.getElementById("signal-chart-date");
+      if (signalDate) signalDate.textContent = data?.latest_date || "—";
+      const serialized = JSON.stringify(data?.kline || []);
+      if (chart.dataset.kline !== serialized) {
+        chart.dataset.kline = serialized;
+        delete chart._klineState;
+        renderKlineChart(chart);
+      }
+      renderChartRegime(option, data, true);
     }
 
     async function load(path) {
       const response = await fetch(apiUrl(path), { signal: controller.signal });
-      if (!response.ok) throw new Error("日 K 数据请求失败");
+      if (!response.ok) throw new Error("行情请求失败");
       return response.json();
     }
 
     try {
-      if (!cached) data = await load(endpoint);
-      if (controller.signal.aborted) return;
-      display(data, data.needs_refresh ? "正在检查更新" : "");
-      if (!data.needs_refresh) return;
-
-      const updated = await load(`${endpoint}?refresh=1`);
-      if (controller.signal.aborted) return;
-      const message = updated.checked ? "" : "暂未获取到更新";
-      display(updated, message);
+      if (!data) {
+        display("正在加载");
+        data = await load(endpoint);
+        if (controller.signal.aborted) return;
+      }
+      if (held && data.needs_refresh) {
+        display("正在检查更新");
+        data = await load(`${endpoint}?refresh=1`);
+        if (controller.signal.aborted) return;
+        display(data.checked ? "" : "暂未获取到更新");
+      } else {
+        display();
+      }
     } catch (error) {
-      if (!controller.signal.aborted) display(data, "加载失败，请稍后重试");
+      if (controller.signal.aborted) return;
+      display("加载失败，请稍后重试");
+      if (!data) {
+        document.getElementById("chart-regime-status").textContent = "暂无分析数据";
+        return;
+      }
     }
+
+    if (!data.analysis) return;
+    // 只补齐同一标的、同一交易日的双周期结果。分钟源失败时保留图中日线。
+    let analysis = data.analysis;
+    try {
+      const result = await load(`/api/charts/${encodeURIComponent(code)}/regime`);
+      if (result.code === code && result.latest_date === data.latest_date && result.analysis) {
+        analysis = result.analysis;
+      }
+    } catch (_) { /* 日线分析已显示 */ }
+    if (!controller.signal.aborted) renderChartRegime(option, { ...data, analysis });
   }
 
   function filterStocks() {
@@ -1512,27 +1569,32 @@ function bindPositionChart() {
     }
   }
 
-  search.addEventListener("input", filterStocks);
-  stock.addEventListener("change", () => {
+  function changeStock() {
     search.value = "";
     filterStocks();
     const url = new URL(window.location.href);
     url.hash = "";
     url.searchParams.set("code", stock.value);
+    for (const key of ["name", "strategy", "date"]) url.searchParams.delete(key);
+    const option = stock.selectedOptions[0];
+    if (!option.hasAttribute("data-held")) url.searchParams.set("name", option.dataset.name);
+    document.querySelector(".signal-context")?.remove();
     window.history.replaceState(null, "", url);
-    showStock(stock.value);
-  });
+    showStock();
+  }
+
+  search.addEventListener("input", filterStocks);
+  stock.addEventListener("change", changeStock);
   document.getElementById("chart-settings").addEventListener("click", openKlineSettings);
   bindKlineInteraction(chart);
   window.addEventListener("resize", () => renderKlineChart(chart));
 
   const linkedCode = window.location.hash.replace(/^#kcard-/, "");
-  if (linkedCode && linkedCode !== stock.value && [...stock.options].some((option) => option.value === linkedCode)) {
+  if (linkedCode && [...stock.options].some(option => option.value === linkedCode)) {
     stock.value = linkedCode;
-    showStock(linkedCode);
-  } else {
-    showStock(stock.value, initial);
   }
+  if (stock.value === initialCode) showStock(initial);
+  else changeStock();
 }
 
 bindPositionChart();
@@ -1699,10 +1761,38 @@ function formatMoney(value) {
 bindETFTabs();
 loadETFFlow();
 
-// === 持仓走势分类（日线+30分钟双周期共振） ===
+// 持仓页只同步徽章和筛选，不加载股票池。
+async function loadHoldingBadges() {
+    const cards = document.querySelectorAll('.holdings-row[data-code]');
+    if (!cards.length) return;
+    try {
+        const response = await fetch(apiUrl('/api/regime/holdings'));
+        if (!response.ok) return;
+        const { stocks } = await response.json();
+        const byCode = Object.fromEntries(stocks.map(s => [s.code, s]));
+        cards.forEach(card => {
+            const s = byCode[card.dataset.code];
+            if (!s) return;
+            const badge = card.querySelector('.regime-badge');
+            const sub = card.parentElement.querySelector('.regime-sub');
+            if (badge) {
+                badge.textContent = s.label;
+                badge.dataset.fallback = s.label;
+                const grad = PALETTE.regimeGrad[s.regime] || PALETTE.regimeGrad.neutral;
+                badge.style.background = grad;
+                badge.style.color = PALETTE.white;
+            }
+            if (sub) sub.textContent = `${s.label} · 日 K ${s.label_daily || '-'} / 30 分 ${s.label_30m || '-'}`;
+            card.dataset.regime = s.label;   // 双周期结果同步给筛选条
+        });
+        document.dispatchEvent(new Event('jt-holdings-regime'));
+    } catch (_) { /* 保留首屏日线分类 */ }
+}
+
+loadHoldingBadges();
+
 async function loadPositionRegime(refresh = false) {
-    const cards = Array.from(document.querySelectorAll('.holdings-row[data-code]'));
-    const posCodes = cards.map(c => c.dataset.code);
+    const posCodes = Array.from(document.querySelectorAll('#chart-stock option[data-held]'), o => o.value);
     const listEl = document.getElementById('regime-panel-list');
     if (!listEl || listEl.dataset.scanning === '1') return;
     const timeEl = document.getElementById('regime-panel-time');
@@ -1745,10 +1835,13 @@ async function loadPositionRegime(refresh = false) {
             document.getElementById('regime-rescan-btn').addEventListener('click', () => loadPositionRegime(true));
             const poolButton = document.getElementById('regime-pool-btn');
             poolButton.disabled = !data.stocks.some(s => !posCodes.includes(s.code));
+            poolButton.setAttribute('aria-controls', 'regime-pool');
+            poolButton.setAttribute('aria-expanded', String(!poolEl.hidden));
             poolButton.addEventListener('click', () => {
                 if (!poolEl) return;
                 const show = poolEl.hidden;
                 poolEl.hidden = !show;
+                poolButton.setAttribute('aria-expanded', String(show));
                 if (show && !poolEl.dataset.rendered) renderPool();
             });
         }
@@ -1770,23 +1863,11 @@ async function loadPositionRegime(refresh = false) {
         }
 
         // chip 渲染器（持仓与股票池共用）：走势分类 × 波动率观察 合并卡
-        // 组合解读规则与后端 app/services/volatility.py::combined_read 同口径
-        function combinedRead(s) {
-            const v = s.vol;
-            if (!v || v.hv20 == null) return null;
-            const st = v.state_cls, pct = v.pctile;
-            if (s.regime === 'squeeze') {
-                if (st === 'squeeze') return { label: '变盘窗口', cls: 'warn', title: '形态挤压 + 波动收敛，双信号共振，变盘概率上升' };
-                if (st === 'expand') return { label: '变盘窗口', cls: 'warn', title: '形态挤压但波动已放大，方向即将选择，注意振幅' };
-                if (pct != null && pct <= 25) return { label: '变盘窗口', cls: 'warn', title: `形态挤压 + 波动处一年低位（${pct}%分位），留意变盘窗口` };
-                return null;
-            }
-            if (s.regime === 'trending' && st === 'expand') return { label: '趋势加速', cls: 'info', title: '趋势延续且波动放大，顺势但注意回撤幅度' };
-            if (s.regime === 'ranging' && st === 'squeeze') return { label: '窄幅蓄势', cls: 'info', title: '区间震荡且波动收敛，等待方向' };
-            return null;
+        function esc(value) {
+            const el = document.createElement('div');
+            el.textContent = String(value ?? '');
+            return el.innerHTML.replaceAll('"', '&quot;');
         }
-
-        function esc(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML; }
 
         function chipHtml(s, al, isHeld, code) {
             if (!s) return `<div class="vol-chip"><div class="vc-top"><span class="vc-name">${esc(code)} · 暂无分类数据</span></div></div>`;
@@ -1794,13 +1875,13 @@ async function loadPositionRegime(refresh = false) {
             const hasVol = v.hv20 != null;
             const grad = PALETTE.regimeGrad[s.regime] || PALETTE.regimeGrad.neutral;
             const alertHtml = al ? `<div class="rc-alert"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8Z"/></svg> ${esc(al.text || '带宽张开预警')}</div>` : '';
-            const cb = s.combined || combinedRead(s);
+            const cb = s.combined;
             const cbHtml = cb ? `<span class="rv-combined ${esc(cb.cls)}" title="${esc(cb.title)}">${esc(cb.label)}</span>` : '';
             const posTag = isHeld ? '<span class="rv-pos-tag">持仓</span>' : '';
             const volBlock = hasVol ? `
                     <div class="vc-hv">
                         <strong>${v.hv20}%</strong>
-                        <small>HV20 年化${v.hv60 ? ' · HV60 ' + v.hv60 + '%' : ''}</small>
+                        <small>HV20 年化${v.hv60 != null ? ' · HV60 ' + v.hv60 + '%' : ''}</small>
                         <span class="vc-state">${esc(v.state)}</span>
                     </div>
                     ${v.pctile != null ? `<div class="vc-barwrap" title="当前 HV20 在近一年滚动值中的分位：${v.pctile}%">
@@ -1815,10 +1896,13 @@ async function loadPositionRegime(refresh = false) {
                     </div>
                     <div class="rv-tf">日K ${esc(s.label_daily || '-')} · 30分 ${esc(s.label_30m)}</div>
                     ${volBlock}
-                    <div class="rv-ev">轨外${(s.outside_ratio*100).toFixed(0)}% · 带宽分位${(s.bandwidth_pct*100).toFixed(0)}% · 偏离MA20 ${s.ma_dev_pct > 0 ? '+' : ''}${s.ma_dev_pct.toFixed(1)}%</div>
-                    ${v.atr_pct ? `<div class="vc-foot"><span title="ATR14 / 现价：日均真实波幅，可对照止损距离">日均波幅 ${v.atr_pct}%</span></div>` : ''}
+                    <div class="rv-ev">轨外${(s.outside_ratio*100).toFixed(0)}% · 带宽分位${(s.bandwidth_pct*100).toFixed(0)}% · 偏离MA20 ${s.ma_dev_pct > 0 ? '+' : ''}${Number(s.ma_dev_pct).toFixed(1)}%</div>
+                    ${v.atr_pct != null ? `<div class="vc-foot"><span title="ATR14 / 现价：日均真实波幅，可对照止损距离">日均波幅 ${v.atr_pct}%</span></div>` : ''}
                     ${alertHtml}
-                    <div class="rv-bottom">${cbHtml}${isHeld ? `<a href="#pos-${esc(s.code)}" class="vc-link">看持仓 ↗</a>` : ''}</div>
+                    <div class="rv-bottom">${cbHtml}
+                        <a href="/charts?code=${encodeURIComponent(s.code)}" class="vc-link">看日 K ↗</a>
+                        ${isHeld ? `<a href="/#pos-${encodeURIComponent(s.code)}" class="vc-link">看持仓 ↗</a>` : ''}
+                    </div>
                 </div>`;
         }
 
@@ -1831,14 +1915,18 @@ async function loadPositionRegime(refresh = false) {
                 return ra - rb;
             })
             .map(({ code, s }) => chipHtml(s, alertByCode[code], true, code));
-        listEl.innerHTML = posChips.join('') || '<div class="etf-loading">暂无持仓，可查看股票池。</div>';
+        listEl.innerHTML = posChips.join('') || '<div class="etf-loading">暂无持仓，可直接查看股票池。</div>';
 
         // 1.5) 股票池其余票（默认折叠，点开渲染）
         function renderPool() {
             if (!poolEl) return;
             const others = (data.stocks || []).filter(s => !posCodes.includes(s.code))
                 .sort((a, b) => (ORDER[a.regime] ?? 9) - (ORDER[b.regime] ?? 9));
-            if (!others.length) { poolEl.hidden = true; return; }
+            if (!others.length) {
+                poolEl.hidden = true;
+                document.getElementById('regime-pool-btn').setAttribute('aria-expanded', 'false');
+                return;
+            }
             poolEl.classList.add('regime-panel-list');
             poolEl.innerHTML = others.map(s => chipHtml(s, alertByCode[s.code], false)).join('');
             poolEl.dataset.rendered = '1';
@@ -1849,24 +1937,7 @@ async function loadPositionRegime(refresh = false) {
             poolEl.innerHTML = '';
             if (!poolEl.hidden) renderPool();
         }
-        // 2) 清单徽章与详情同步到双周期；筛选项和搜索词由清单保留。
-        cards.forEach(card => {
-            const s = byCode[card.dataset.code];
-            if (!s) return;
-            const badge = card.querySelector('.regime-badge');
-            const sub = card.parentElement.querySelector('.regime-sub');
-            if (badge) {
-                badge.textContent = s.label;
-                badge.dataset.fallback = s.label;
-                const grad = PALETTE.regimeGrad[s.regime] || PALETTE.regimeGrad.neutral;
-                badge.style.background = grad;
-                badge.style.color = PALETTE.white;
-            }
-            if (sub) sub.textContent = `${s.label} · 日 K ${s.label_daily || '-'} / 30 分 ${s.label_30m || '-'}`;
-            card.dataset.regime = s.label;   // 双周期结果同步给筛选条
-        });
         listEl.dataset.updated = '1';
-        document.dispatchEvent(new Event('jt-holdings-regime'));
     } catch (err) {
         console.error('加载走势分类失败:', err);
         if (timeEl) timeEl.textContent = listEl.dataset.updated ? '刷新失败，保留上次结果' : '扫描失败';
@@ -1877,10 +1948,6 @@ async function loadPositionRegime(refresh = false) {
                 document.getElementById('regime-rescan-btn').addEventListener('click', () => loadPositionRegime(true));
             }
         }
-        // 回退：保留 SSR 渲染的日线徽章
-        document.querySelectorAll('.regime-badge[data-fallback]').forEach(b => {
-            if (!b.textContent.trim()) b.textContent = b.dataset.fallback;
-        });
     } finally {
         delete listEl.dataset.scanning;
         if (rescan) {
@@ -1890,7 +1957,23 @@ async function loadPositionRegime(refresh = false) {
     }
 }
 
-loadPositionRegime();
+function bindRegimeScan() {
+    const panel = document.getElementById('position-regime');
+    const linked = window.location.hash === '#position-regime';
+    if (!panel) {
+        if (linked) window.location.replace('/charts#position-regime');
+        return;
+    }
+    const list = document.getElementById('regime-panel-list');
+    function loadIfOpen() {
+        if (panel.open && !list.dataset.updated) loadPositionRegime();
+    }
+    if (linked) panel.open = true;
+    panel.addEventListener('toggle', loadIfOpen);
+    loadIfOpen();
+}
+
+bindRegimeScan();
 
 function isCnTradingRefreshWindow() {
   const now = new Date();
@@ -1922,5 +2005,4 @@ bindAutoRefresh();
 window.addEventListener("jt-theme-change", () => {
   refreshPalette();
   rerenderAllKlines();
-  if (typeof loadPositionRegime === "function") { try { loadPositionRegime(); } catch (e) {} }
 });

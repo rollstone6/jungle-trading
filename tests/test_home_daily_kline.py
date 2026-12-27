@@ -664,3 +664,116 @@ def test_chart_page_loads_cache_then_refreshes_selected_holding(home):
     asyncio.run(run())
     assert home.daily_calls == {STOCK: 1}
     assert home.writes() == [STOCK]
+
+
+def test_chart_regime_uses_displayed_bars_and_shares_minutes_with_badges(home, monkeypatch, tmp_path):
+    from app.services import market
+    from app.services.regime import classify_regime
+    from app.services.volatility import calc_volatility
+
+    home.seed(last=LATEST, short=False)
+    home.upstream[STOCK] = bars_ending(LATEST)
+    minutes = bars_ending(LATEST, count=160, price=33)
+    calls = []
+
+    async def minute(code, scale):
+        calls.append((code, scale))
+        return minutes
+
+    monkeypatch.setattr(market, "fetch_kline_sina_minute", minute)
+    monkeypatch.setattr(home.main, "_KLINE_CACHE", {})
+    monkeypatch.setattr(home.main, "REGIME_CACHE_FILE", tmp_path / "scan.json")
+    monkeypatch.setattr(home.main, "STOCK_LIST", [])
+
+    async def run():
+        path = f"/api/charts/{STOCK}/regime"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=home.main.app),
+                                     base_url="http://127.0.0.1", trust_env=False) as client:
+            assert (await client.get(path)).status_code == 403
+            assert (await client.get("/api/regime/holdings")).status_code == 403
+            await sign_in(client, home.main)
+            assert (await client.get("/api/charts/123/regime")).status_code == 400
+            assert (await client.get("/regime")).headers["location"] == "/charts#position-regime"
+            page = await client.get("/charts")
+            assert page.text.count('id="chart-regime-heading"') == 1
+            assert 'id="position-regime">' in page.text
+            home_page = await client.get("/")
+            assert home_page.status_code == 200
+            assert 'id="position-regime"' not in home_page.text
+            assert 'id="chart-regime-heading"' not in home_page.text
+            assert f'data-held value="{STOCK}" selected' in page.text
+            initial = await client.get(f"/api/positions/{STOCK}/kline")
+            daily = initial.json()["analysis"]
+            assert daily["vol"] == calc_volatility(home.upstream[STOCK])
+            assert daily["label"] == classify_regime(home.upstream[STOCK])["label"]
+            assert daily["regime_30m"] == "unknown"
+            assert not calls and not home.daily_calls
+
+            result = (await client.get(path)).json()
+            assert set(result) == {"code", "latest_date", "analysis"}
+            assert (result["code"], result["latest_date"]) == (STOCK, LATEST.isoformat())
+            info = result["analysis"]
+            assert info["vol"] == daily["vol"]
+            assert info["regime_30m"] == classify_regime(minutes)["regime"]
+            badges = (await client.get("/api/regime/holdings")).json()
+            fields = ("regime", "label", "label_daily", "label_30m")
+            assert badges == {"stocks": [{"code": STOCK, **{k: info[k] for k in fields}}]}
+            assert calls == [(STOCK, 30)] and not home.daily_calls
+
+            pool = (await client.get("/api/regime/latest")).json()
+            stock, = pool["stocks"]
+            assert stock == {"code": STOCK, "name": "样本",
+                             **{k: v for k, v in info.items() if k != "alert"}}
+
+    asyncio.run(run())
+    assert not home.writes()
+
+
+def test_nonholding_chart_reuses_daily_and_handles_missing_minutes(home, monkeypatch):
+    from app.services import market
+    from app.services.volatility import calc_volatility
+
+    home.upstream[ETF] = bars_ending(LATEST)
+    calls = []
+
+    async def missing(code, scale):
+        calls.append((code, scale))
+        raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(market, "fetch_kline_sina_minute", missing)
+    monkeypatch.setattr(home.main, "_KLINE_CACHE", {})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=home.main.app),
+                                     base_url="http://127.0.0.1", trust_env=False) as client:
+            await sign_in(client, home.main)
+            empty = await client.get("/charts")
+            assert 'id="position-regime" open' in empty.text
+            assert 'id="regime-pool" hidden' not in empty.text
+            assert (await client.get("/api/regime/holdings")).json() == {"stocks": []}
+            home.seed(last=None)
+            assert (await client.get("/api/regime/holdings")).json() == {"stocks": []}
+            assert (await client.get(f"/api/charts/{STOCK}/regime")).json()["analysis"] is None
+            assert (await client.get(f"/api/positions/{ETF}/kline")).status_code == 404
+            page = await client.get("/charts", params={"code": ETF})
+            assert f'data-held value="{STOCK}"' in page.text
+            assert f'data-held value="{ETF}"' not in page.text
+            assert not calls
+            result = (await client.get(f"/api/charts/{ETF}/regime")).json()
+            assert result["code"] == ETF
+            info = result["analysis"]
+            assert info["vol"] == calc_volatility(home.upstream[ETF])
+            assert info["label"] == info["label_daily"] and info["label_30m"] == "无数据"
+
+    asyncio.run(run())
+    assert calls == [(ETF, 30)] and home.daily_calls == {ETF: 1}
+    assert not home.writes()
+
+
+def test_chart_preserves_short_and_incomplete_daily_history(home):
+    bars = bars_ending(LATEST, count=30)
+    assert home.main.position_kline_payload(bars)["analysis"]
+    assert home.main.position_kline_payload(bars[:-1])["analysis"] is None
+    bars[4].pop("low")
+    data = home.main.position_kline_payload(bars)
+    assert data["kline"] == bars and data["analysis"] is None

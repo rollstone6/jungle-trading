@@ -30,7 +30,7 @@ from app.services.portfolio import (
     calc_risk, get_summary, calc_volatility_watch
 )
 from app.services.reports import get_available_dates, get_report
-from app.services.volatility import calc_volatility, combined_read
+from app.services.regime import analyze_regime
 # 量化策略统一股票池（与 app/quant 各策略共用同一份）
 from app.quant.config import STOCK_LIST
 
@@ -265,13 +265,24 @@ async def lab_run(request: Request, _session: None = Depends(require_session)):
 
 
 # --- Pages ---
-def position_kline_payload(klines: list[dict]) -> dict:
+def _check_chart_code(code: str) -> None:
+    if not re.fullmatch(r"[0-9]{6}", code):
+        raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
+
+
+def _position_bars(conn, code: str) -> list[dict] | None:
+    row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
+    return json.loads(row["kline_data"] or "[]") if row else None
+
+
+def position_kline_payload(klines: list[dict], minutes: list[dict] | None = None) -> dict:
     now = datetime.now(SHANGHAI)
     day = cached_day(klines, now)
     raw = str(klines[-1].get("date") or "") if klines else ""
     latest_date = day.isoformat() if day else raw if len(raw) == 5 else ""
     return {
         "kline": klines,
+        "analysis": analyze_regime(klines, minutes),
         "latest_date": latest_date,
         "needs_refresh": day is None or day < latest_completed_weekday(now),
     }
@@ -281,12 +292,12 @@ def position_kline_payload(klines: list[dict]) -> dict:
 async def position_charts(request: Request, code: str = "", name: str = "",
                           strategy: str = "", date: str = "",
                           _session: None = Depends(require_session)):
-    import re as _re
-    if code and not _re.fullmatch(r"\d{6}", code):
-        raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
+    if code:
+        _check_chart_code(code)
     with closing(get_db()) as conn:
         positions = [dict(p) for p in conn.execute(
             "SELECT code, name FROM positions ORDER BY code").fetchall()]
+        holding_codes = [p["code"] for p in positions]
         selected = next((p for p in positions if p["code"] == code), None)
         if selected is None and code:
             pool_name = next((s["name"] for s in STOCK_LIST if s["symbol"] == code), code)
@@ -294,26 +305,22 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             positions.append(selected)
         elif selected is None:
             selected = positions[0] if positions else None
-        row = conn.execute(
-            "SELECT kline_data FROM positions WHERE code=?", (selected["code"],),
-        ).fetchone() if selected else None
-    if selected and row:
-        chart_data = position_kline_payload(json.loads(row["kline_data"] or "[]"))
-    elif selected:
+        bars = _position_bars(conn, selected["code"]) if selected else None
+    if selected and bars is None:
         # 信号中心可带池外标的进入日 K，绝不静默回退到第一只持仓。
-        chart_data = position_kline_payload(await _fetch_backtest_klines(selected["code"], "1d"))
-    else:
-        chart_data = None
+        bars = await _fetch_backtest_klines(selected["code"], "1d")
+    chart_data = position_kline_payload(bars) if bars is not None else None
     eligible = strategy in {"breakout", "mean_reversion", "ma_cross"}
     return templates.TemplateResponse(
         request,
         "index.html",
         {
             "positions": positions,
+            "holding_codes": holding_codes,
             "selected_position": selected,
             "chart_data": chart_data,
             "chart_strategy": strategy if eligible or strategy == "accumulation" else "",
-            "chart_signal_date": date if _re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
+            "chart_signal_date": date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
             "chart_backtest_eligible": eligible,
             "charts_page": True,
         },
@@ -323,11 +330,11 @@ async def position_charts(request: Request, code: str = "", name: str = "",
 @app.get("/api/positions/{code}/kline")
 async def position_kline(code: str, refresh: bool = False, _session: None = Depends(require_session)):
     with closing(get_db()) as conn:
-        row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
-    if row is None:
+        bars = _position_bars(conn, code)
+    if bars is None:
         raise HTTPException(status_code=404, detail="该股票不在持仓中。")
 
-    position = {"code": code, "kline": json.loads(row["kline_data"] or "[]")}
+    position = {"code": code, "kline": bars}
     payload = position_kline_payload(position["kline"])
     if not refresh or not payload["needs_refresh"]:
         return payload
@@ -672,19 +679,16 @@ async def _fetch_backtest_klines(code: str, period: str) -> list:
     hit = _KLINE_CACHE.get(ck)
     if hit and _t.time() - hit[0] < _KLINE_TTL:
         return hit[1]
-    conn = get_db()
-    row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
-    conn.close()
-
     if period == "1d":
         from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
         klines = await fetch_kline_tencent(code, days=550, full_date=True)
         if len(klines) < 30:
             # 腾讯 WAF 拦截/异常时回退新浪日线源（scale=240）
             klines = await fetch_kline_sina_minute(code, scale=240, datalen=550)
-        if len(klines) < 30 and row and row["kline_data"]:
+        if len(klines) < 30:
             # 两个实时源都失败时回退到持仓缓存
-            klines = json.loads(row["kline_data"])
+            with closing(get_db()) as conn:
+                klines = _position_bars(conn, code) or []
     elif period in ("60m", "30m", "15m"):
         from app.services.market import fetch_kline_sina_minute
         klines = await fetch_kline_sina_minute(code, scale=int(period[:-1]))
@@ -743,15 +747,54 @@ REGIME_CACHE_FILE = BASE_DIR / "data" / "regime_scan.json"
 
 @app.get("/regime", response_class=HTMLResponse)
 async def regime_page(request: Request, _session: None = Depends(require_session)):
-    """走势分类已并入首页面板（302 兼容旧链接/收藏）"""
-    return RedirectResponse(url="/#position-regime")
+    """兼容指向旧走势分类页的收藏。"""
+    return RedirectResponse(url="/charts#position-regime")
+
+
+async def _chart_analysis(code: str, bars: list[dict]) -> dict:
+    # 不等待分钟行情即可渲染日 K，首屏后按需补齐单只标的的双周期分类。
+    minutes = None
+    if len(bars) >= 30:
+        try:
+            minutes = await _fetch_backtest_klines(code, "30m")
+        except Exception as exc:
+            logger.info("30 分钟行情暂不可用，保留日线分类 (%s)", type(exc).__name__)
+    payload = position_kline_payload(bars, minutes)
+    return {"code": code, "latest_date": payload["latest_date"], "analysis": payload["analysis"]}
+
+
+@app.get("/api/charts/{code}/regime")
+async def chart_regime(code: str, _session: None = Depends(require_session)):
+    _check_chart_code(code)
+    with closing(get_db()) as conn:
+        bars = _position_bars(conn, code)
+    if bars is None:
+        bars = await _fetch_backtest_klines(code, "1d")
+    return await _chart_analysis(code, bars)
+
+
+@app.get("/api/regime/holdings")
+async def holdings_regime(_session: None = Depends(require_session)):
+    """首页只更新持仓徽章，避免入口页面触发全池扫描。"""
+    with closing(get_db()) as conn:
+        rows = conn.execute("SELECT code, kline_data FROM positions ORDER BY code").fetchall()
+    slots = asyncio.Semaphore(6)
+
+    async def badge(row):
+        async with slots:
+            data = await _chart_analysis(row["code"], json.loads(row["kline_data"] or "[]"))
+            info = data["analysis"]
+            if info:
+                keys = ("regime", "label", "label_daily", "label_30m")
+                return {"code": row["code"], **{key: info[key] for key in keys}}
+
+    badges = await asyncio.gather(*(badge(row) for row in rows))
+    return {"stocks": [item for item in badges if item]}
 
 
 @app.get("/api/regime/latest")
 async def regime_latest(request: Request, _session: None = Depends(require_session), refresh: int = 0):
     """最新全池分类扫描结果：当天已有缓存直接返回，否则现场扫描并落盘到 data/regime_scan.json"""
-    from app.services.regime import classify_regime, combine_timeframes, REGIME_LABEL
-
     now = datetime.now(SHANGHAI)
     from app.services.market import fetch_kline_tencent, fetch_kline_sina_minute
 
@@ -804,28 +847,12 @@ async def regime_latest(request: Request, _session: None = Depends(require_sessi
             return None
         if not isinstance(kl_m, list):
             kl_m = []
-        if len(kl_d) < 30:
+        analysis = analyze_regime(kl_d, kl_m)
+        if analysis is None:
             return None
-        info_d = classify_regime(kl_d)
-        info_m = classify_regime(kl_m) if len(kl_m) >= 30 else None
-        regime = combine_timeframes(info_d, info_m)
-        # 波动率 × 走势 合并面板：与持仓卡 calc_volatility_watch 同口径（共享真源
-        # app/services/volatility.py），旧缓存无 vol 字段视为过期自动重扫。
-        vol = calc_volatility(kl_d)
         return {
-            "code": s["symbol"], "name": s["name"],
-            "regime": regime, "label": REGIME_LABEL[regime],
-            "regime_daily": info_d["regime"], "label_daily": info_d["label"],
-            "regime_30m": info_m["regime"] if info_m else "unknown",
-            "label_30m": info_m["label"] if info_m else "无数据",
-            "outside_ratio": info_d["outside_ratio"],
-            "bandwidth_pct": info_d["bandwidth_pct"],
-            "bandwidth_pct_30m": info_m["bandwidth_pct"] if info_m else None,
-            "ma_dev_pct": info_d["ma_dev_pct"],
-            "vol": vol,
-            "combined": combined_read(regime, vol),
-            "alert": info_d.get("alert"),
-            "as_of": kl_d[-1]["date"],
+            "code": s["symbol"], "name": s["name"], "as_of": kl_d[-1]["date"],
+            **analysis,
         }
 
     results = await asyncio.gather(*[scan_one(s) for s in pool])

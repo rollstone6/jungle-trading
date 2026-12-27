@@ -14,7 +14,11 @@
 - bullish_align  均线多头排列 = MA5 > MA10 > MA20 且收盘价 > MA5
 - ma_dev_pct     偏离度       = (收盘价 / MA20 - 1) * 100
 """
+from math import isfinite
+
 import pandas as pd
+
+from app.services.volatility import calc_volatility, combined_read
 
 REGIME_LABEL = {
     "squeeze": "挤压待变",
@@ -109,6 +113,40 @@ def combine_timeframes(daily: dict, intraday: dict | None) -> str:
     if d == "neutral" and intraday.get("regime") == "ranging":
         return "ranging"
     return "neutral"
+
+
+def _valid_prices(bars: list[dict] | None, fields: tuple[str, ...]) -> bool:
+    """旧日线缓存可能缺高低价，分钟源也会用 0 填充缺失报价。"""
+    if not bars or len(bars) < 30:
+        return False
+    try:
+        return all(0 < (value := float(bar[key])) and isfinite(value)
+                   for bar in bars for key in fields)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def analyze_regime(daily: list[dict], intraday: list[dict] | None = None) -> dict | None:
+    """日 K 图、持仓徽章和股票池共用同一口径，分钟数据不可用时保留日线判断。"""
+    if not _valid_prices(daily, ("close", "high", "low")):
+        return None
+    info_d = classify_regime(daily)
+    info_m = classify_regime(intraday) if _valid_prices(intraday, ("close",)) else None
+    regime = combine_timeframes(info_d, info_m)
+    vol = calc_volatility(daily)
+    return {
+        "regime": regime, "label": REGIME_LABEL[regime],
+        "regime_daily": info_d["regime"], "label_daily": info_d["label"],
+        "regime_30m": info_m["regime"] if info_m else "unknown",
+        "label_30m": info_m["label"] if info_m else "无数据",
+        "outside_ratio": info_d["outside_ratio"],
+        "bandwidth_pct": info_d["bandwidth_pct"],
+        "bandwidth_pct_30m": info_m["bandwidth_pct"] if info_m else None,
+        "ma_dev_pct": info_d["ma_dev_pct"],
+        "vol": vol,
+        "combined": combined_read(regime, vol),
+        "alert": info_d.get("alert"),
+    }
 
 
 REGIME_ADVICE = {    "squeeze": {
