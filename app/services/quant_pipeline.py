@@ -15,6 +15,7 @@ import math
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 
 from typing import TYPE_CHECKING
 
@@ -73,11 +74,26 @@ def adaptive_params(vol: float | None, er: float | None) -> tuple[int, int, str]
     return 10, 30, "低波动→基准"
 
 
+_schema_lock = Lock()
+
+
 def _conn() -> duckdb.DuckDBPyConnection:
     import duckdb
 
     DB_PATH.parent.mkdir(exist_ok=True)
-    con = duckdb.connect(str(DB_PATH))
+    # 空库首次使用时，统计请求和后台作业可能同时建表。
+    # DuckDB 并发 CREATE IF NOT EXISTS 仍会产生目录写冲突。
+    with _schema_lock:
+        con = duckdb.connect(str(DB_PATH))
+        try:
+            _ensure_schema(con)
+        except Exception:
+            con.close()
+            raise
+    return con
+
+
+def _ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""
         CREATE TABLE IF NOT EXISTS kline_daily (
             code      VARCHAR NOT NULL,
@@ -107,7 +123,6 @@ def _conn() -> duckdb.DuckDBPyConnection:
             detail VARCHAR
         )""")
     con.execute("CREATE SEQUENCE IF NOT EXISTS seq_bt_runs START 1")
-    return con
 
 
 def log_job(task: str, status: str, detail: str = "") -> None:

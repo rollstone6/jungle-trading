@@ -830,7 +830,9 @@ function buildBtChartOption(ch) {
     });
     const sells = ch.signals.filter(s => s.type !== 'buy').map(s => {
         const i = idxByDate[s.dt]; const high = i != null ? ch.ohlc[i][3] : s.price;
-        return { value: [s.dt, high + pad], price: s.price };
+        const point = { value: [s.dt, high + pad], price: s.price };
+        if (s.settlement) Object.assign(point, { symbol: 'diamond', itemStyle: { color: T.muted } });
+        return point;
     });
     return {
         animation: false,
@@ -847,7 +849,8 @@ function buildBtChartOption(ch) {
                 if (eq != null) html += `<br/>账户：¥${Number(eq).toLocaleString()}`;
                 (sigByDate[dt] || []).forEach(s => {
                     const buy = s.type === 'buy';
-                    html += `<br/><span style="color:${buy ? RED : GREEN};font-weight:700">${buy ? '▲ 买入' : '▼ 卖出'} @ ${s.price}</span>`;
+                    const action = s.settlement ? '◆ 期末结算' : buy ? '▲ 买入' : '▼ 卖出';
+                    html += `<br/><span style="color:${s.settlement ? T.muted : buy ? RED : GREEN};font-weight:700">${action} @ ${s.price}</span>`;
                 });
                 return html;
             }

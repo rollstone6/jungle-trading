@@ -39,12 +39,14 @@ def test_ma_evidence_uses_real_trigger_values():
 
 
 def test_same_rule_backtest_reports_samples_benchmark_fees_and_no_oos(monkeypatch):
+    signal_index = 10
+
     class FakeEngine:
         def __init__(self, config):
             assert config.signal_timeframe == "1d"
 
         def scan_signals(self, frame, symbol=""):
-            return SignalFrame([Signal(date=pd.Timestamp(frame.iloc[10]["date"]),
+            return SignalFrame([Signal(date=pd.Timestamp(frame.iloc[signal_index]["date"]),
                                        symbol=symbol, close=11,
                                        strategy_name="fake")])
 
@@ -66,6 +68,13 @@ def test_same_rule_backtest_reports_samples_benchmark_fees_and_no_oos(monkeypatc
                                    "price": round(bars()[11]["open"] * 1.0005, 4)}
     assert chart["signals"][1]["type"] == "sell"
     assert chart["signals"][1]["dt"] > chart["signals"][0]["dt"]
+    assert not chart["signals"][1]["settlement"]
+
+    # 临近窗口末尾时只能在最后一根 K 入场。收盘结算与正常卖点分别显示。
+    signal_index = -2
+    last = signal_backtest.run_signal_backtest(bars(), "600001", "breakout")["chart"]["signals"]
+    assert last[0]["dt"] == last[1]["dt"] == bars()[-1]["date"]
+    assert last[1]["settlement"]
 
 
 def test_signal_chart_has_candles_but_no_fills_when_no_trade_is_executed(monkeypatch):

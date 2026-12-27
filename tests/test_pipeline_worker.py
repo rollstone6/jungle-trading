@@ -2,6 +2,7 @@
 import asyncio
 import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -106,3 +107,20 @@ def test_pipeline_publish_failure_preserves_previous_snapshot_and_logs_error(mon
     assert qp.load_result() == {"run_id": 41}
     assert list(tmp_path.iterdir()) == [qp.RESULT_PATH]
     assert logs == ["start", "error"]
+
+
+def test_cold_database_overview_and_jobs_can_open_together(monkeypatch, tmp_path):
+    pytest.importorskip("duckdb")
+    monkeypatch.setattr(qp, "DB_PATH", tmp_path / "cold.duckdb")
+    start = threading.Barrier(4, timeout=5)
+
+    def open_lab(index):
+        start.wait()
+        if index % 2:
+            qp.log_job("pipeline", "start", str(index))
+        else:
+            assert qp.db_overview()["kline_rows"] == 0
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(open_lab, range(4)))
+    assert {row["detail"] for row in qp.db_overview()["jobs"]} == {"1", "3"}

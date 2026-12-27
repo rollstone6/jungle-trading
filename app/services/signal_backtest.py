@@ -77,7 +77,8 @@ def run_signal_backtest(klines, code: str, strategy: str,
         fills.append({"dt": trade.entry_date.strftime("%Y-%m-%d"),
                       "type": "buy", "price": trade.entry_price})
         fills.append({"dt": trade.exit_date.strftime("%Y-%m-%d"),
-                      "type": "sell", "price": trade.exit_price})
+                      "type": "sell", "price": trade.exit_price,
+                      "settlement": trade.exit_reason == "回测结束"})
     chart = {
         "dates": dates,
         "ohlc": frame[["open", "close", "low", "high"]].to_numpy(dtype=float).round(4).tolist(),

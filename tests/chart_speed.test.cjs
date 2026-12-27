@@ -134,3 +134,17 @@ test('日 K 选点只更新读数，连续缩放每帧只绘制一次，换股�
   frames.shift()();
   assert.equal(renders, 2);
 });
+
+test('同源回测末日结算与正常卖点分别显示', () => {
+  const {buildBtChartOption} = functions('backtest-page.js', 'function buildBtChartOption(',
+    'let drawnChart', 'buildBtChartOption', { JTTheme: { colors: () => ({}) } });
+  const option = buildBtChartOption({
+    dates: ['2026-12-24', '2026-12-25'], equity: [100, 102],
+    ohlc: [[10, 10, 9, 11], [10, 11, 9, 12]],
+    signals: [{dt: '2026-12-24', type: 'sell', price: 10},
+              {dt: '2026-12-25', type: 'sell', price: 11, settlement: true}],
+  });
+  assert.match(option.tooltip.formatter([{dataIndex: 0}]), /卖出/);
+  assert.match(option.tooltip.formatter([{dataIndex: 1}]), /期末结算/);
+  assert.equal(option.series.find(s => s.name === '卖出').data[1].symbol, 'diamond');
+});
