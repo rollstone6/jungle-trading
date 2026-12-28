@@ -152,7 +152,7 @@ jungle-trading/
 |---|---|---|---|
 | `deploy_guard.py` | 发布前检查、快进更新、匿名检查登录入口 | 是（Git 远端或指定站点） | `python scripts/deploy_guard.py check --repo .` |
 | `run.py` | 启动 uvicorn Web 服务（端口 8090，--reload） | 否（启动本身；服务运行时拉行情） | `python scripts/run.py` |
-| `refresh.py` | 定时刷新全部持仓行情+公告，写 SQLite（首次自动建库建表） | 是（腾讯实时/百度K线+腾讯降级/东财公告） | `python scripts/refresh.py` |
+| `refresh.py` | 刷新持仓有效报价与确认收盘的日 K，保留较新的本地行情。未收到有效报价时返回非零退出码 | 是（腾讯行情及日 K） | `python scripts/refresh.py` |
 | `refresh_etf.py` | 定时刷新 ETF 申购净流入（份额法，沪深交易所官方数据），写 `data/etf_flow.json`、`data/etf_share_snap.json` | 是（akshare/httpx 交易所接口） | `python scripts/refresh_etf.py` |
 | `test_ma_cross.py` | ma_cross 离线单元自检（合成数据，断言齐全，ALL OK 退出码 0） | 否 | `python scripts/test_ma_cross.py` |
 | `multi_backtest.py` | 多策略同股票池同口径横向对比回测（T+1、无未来函数），输出 `reports/multi_backtest_<date>.json` | 是（腾讯日K） | `python scripts/multi_backtest.py [策略名…]`（BT_DAYS 可调） |
@@ -165,7 +165,7 @@ jungle-trading/
 | `chip_peak_sanity.py` | 单股筹码峰 sanity check（新浪日K+流通股本+峰切割） | 是（新浪） | `python scripts/chip_peak_sanity.py` |
 | `chip_scan_market.py` | 全A股筹码 5 条件流式扫描（低内存版，断点续跑；股票池文件经 CHIP_UNIV 指定，默认 /tmp） | 是（新浪） | `python scripts/chip_scan_market.py [workers]` |
 | `chip_download_klines.py` | 全量池日K下载器（旧版，已被 chip_scan_market 替代；全量留内存曾致 OOM，勿用于大池） | 是（新浪） | `python scripts/chip_download_klines.py` |
-| `quant_pipeline.py` | 量化管线 CLI：ingest 只更新行情库 / run 完整闭环（DuckDB+VectorBT） | 是（级联取数） | `python scripts/quant_pipeline.py [ingest\|run] [fast slow]` |
+| `quant_pipeline.py` | 量化管线 CLI。ingest 只更新行情库，run 默认自适应，传入 fast slow 时使用固定参数 | 是（级联取数） | `python scripts/quant_pipeline.py [ingest\|run] [fast slow]` |
 | `build_breadth_seed.py` | 将研究所得 breadth_daily.csv 转成情绪广度种子缓存，避免重复拉取长历史 | 是（akshare 拉一次成分股列表） | `python scripts/build_breadth_seed.py <breadth_daily.csv路径>` |
 | `data_maintenance.py` | data/ 文件体检、过期缓存备份清理与白名单快照提交辅助；默认 dry-run | 否 | `python scripts/data_maintenance.py [--apply] [--commit-snapshots]` |
 | `pboc_bo_live_check.py` | 在线核查央行买断式逆回购公告列表、正文解析与已知锚点，失败非零退出 | 是（央行官网） | `python scripts/pboc_bo_live_check.py` |
@@ -252,7 +252,8 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 | GET | `/` | 管理员工作台，成员跳转到研究中心 |
 | GET | `/?update=1` | 维护模式（更新持仓） |
 | GET | `/api/positions/edit-data` | 登录后打开编辑器时按需读取持仓和账户数据 |
-| POST | `/api/positions/manual` | 手动更新持仓 |
+| POST | `/api/positions/manual` | 保存整份持仓，须带上编辑接口返回的 `revision`，缺少或过期返回 409 |
+| POST | `/api/lab/run` | 手动运行量化任务。使用 JSON 对象，模式为 `adaptive` 或 `fixed`，整数周期需满足 2 ≤ fast < slow ≤ 250 |
 | GET | `/api/reports/strategies?date=YYYY-MM-DD` | 获取 AI 策略报告 |
 | GET | `/backtest` | 回测页面 |
 | GET | `/api/backtest/strategies` | 列出可用回测策略 |
@@ -305,7 +306,7 @@ python3 scripts/data_maintenance.py
 python3 scripts/data_maintenance.py --apply
 
 # 快照提交辅助：白名单快照（etf_flow.json / etf_share_snap.json）有 diff 时
-# 单独 chore(data) 提交；只 git add 白名单路径，绝不 push
+# 使用 git commit --only 单独提交有变化的白名单快照，保留其他暂存文件，不执行推送
 python3 scripts/data_maintenance.py --apply --commit-snapshots
 ```
 
@@ -333,6 +334,10 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 - **单策略回测冒烟（走网络）**：`python -m app.quant.backtesting.runner --strategy <名> --start-date 20240101`，走 quant/data 级联取数，结果写 `backtest_results/`。
 
 ## 维护说明
+
+新版持仓编辑器在保存时校验账户和持仓版本。报价变化不会造成冲突。升级前已打开的编辑器请刷新后重新打开。其他客户端先 GET `/api/positions/edit-data`，提交完整清单时原样带上 `revision`。若收到 409，请重新读取最新内容并核对差异，避免用旧清单覆盖其他窗口的更新。
+
+量化实验室只统计本次取得行情并完成回测的标的。部分失败可在 `failed` 字段核对，全部失败时保留上次结果。回测按信号当天收盘价模拟成交，自适应模式用样本末段选择参数，结果可能偏乐观。日 K 筹码图按每日成交量估算，量化筹码分析另计换手衰减。
 
 - **更新持仓**：访问维护模式 → 点「更新持仓」→ 输入代码/数量/成本价
 - **添加 AI 报告**：在 `reports/` 下创建 `YYYYMMDD_ai_report.md`，页面自动识别

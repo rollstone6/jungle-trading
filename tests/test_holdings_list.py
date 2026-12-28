@@ -171,7 +171,7 @@ def test_new_changes_require_a_quote_from_today(holdings, monkeypatch):
 
     async def quotes(codes):
         return {
-            '600001': {'latest_price': 10, 'change_pct': -3, 'quote_time': today + '101500'},
+            '600001': {'latest_price': 10, 'change_pct': -3, 'quote_time': today + '150100'},
             '600007': {'latest_price': 10, 'change_pct': 4, 'quote_time': '20010102150000'},
         }
 
@@ -179,6 +179,8 @@ def test_new_changes_require_a_quote_from_today(holdings, monkeypatch):
     html = render(holdings)
     section = html.split('id="triage-changes-title"', 1)[1].split('</section>', 1)[0]
     assert '低仓高风险' in section and '大仓乙' not in section
+    assert holdings.row("600007")["latest_price"] == 10.001
+    assert holdings.row("600007")["quote_time"] == "2026-12-03 15:00:00"
 
 
 def test_ssr_delivers_collapsed_details_and_existing_edit_entry(holdings):

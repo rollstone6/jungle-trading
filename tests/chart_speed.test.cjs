@@ -148,3 +148,37 @@ test('同源回测末日结算与正常卖点分别显示', () => {
   assert.match(option.tooltip.formatter([{dataIndex: 1}]), /期末结算/);
   assert.equal(option.series.find(s => s.name === '卖出').data[1].symbol, 'diamond');
 });
+
+test('日 K 筹码逐日归一化，宽窄振幅与一字板不改变各自成交量', () => {
+  const { calcChipDistribution } = functions('app.js', 'function priceY(', 'function renderChartRegime(',
+    'calcChipDistribution', { PALETTE: {}, localStorage: { getItem() { return null; } } });
+  const bar = (low, high, volume) => ({ low, high, close: (low + high) / 2, volume });
+  const bars = [bar(10, 12, 100), bar(13.9, 14.1, 100), bar(15, 15, 100),
+    bar(1, 50, 0), bar(1, 60, -2)];
+  const sum = values => values.reduce((a, b) => a + b, 0);
+  const { dist, lo, hi } = calcChipDistribution(bars, 40);
+  assert.equal(lo, 10);
+  assert.equal(hi, 15);
+  assert.ok(Math.abs(sum(dist.slice(0, 16)) - 100) < 1e-8);
+  assert.ok(Math.abs(sum(dist.slice(31, 33)) - 100) < 1e-8);
+  assert.equal(dist[39], 100);
+  assert.ok(Math.abs(sum(dist) - 300) < 1e-8);
+  const flat = calcChipDistribution(Array(5).fill(bar(10, 10, 25)), 40);
+  assert.equal(flat.avgCost, 10);
+  assert.equal(flat.max, 125);
+  assert.equal(calcChipDistribution(Array(5).fill(bar(10, 10, 0)), 40).max, 0);
+});
+
+test('日 K 缺失报价不会变成零价，三位报价保留精度，首日无前收不显示零涨幅', () => {
+  const { renderKlineChart } = functions('app.js', 'function priceY(', 'function renderChartRegime(',
+    'renderKlineChart', { PALETTE: {}, localStorage: { getItem() { return null; } } });
+  const valid = { date: '2026-12-24', open: .360, close: .361, high: .365, low: .358, volume: 100 };
+  const el = { clientWidth: 760, dataset: { kline: JSON.stringify([null, { ...valid, low: null }, valid]) } };
+  renderKlineChart(el);
+  assert.equal(el._klineState.points.length, 1);
+  assert.match(el.innerHTML, /涨幅 --/);
+  assert.match(el.innerHTML, /开 0\.360/);
+  assert.match(el.innerHTML, /收 0\.361/);
+  assert.match(el.innerHTML, /class="k-last-label">0\.361/);
+  assert.doesNotMatch(el.innerHTML, /NaN|Infinity/);
+});

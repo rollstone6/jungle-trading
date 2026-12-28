@@ -18,6 +18,14 @@ import httpx
 logger = logging.getLogger(__name__)
 
 
+def _finite_number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _safe_f(v, default: float = 0.0) -> float:
     """安全转 float：None/''/'-'/非法字符串返回 default。
 
@@ -25,10 +33,8 @@ def _safe_f(v, default: float = 0.0) -> float:
     '-' 为真值不兜底，直接抛 ValueError（moneyflow API 502 根因）。
     正常数字（数值类型或合法数字串）解析结果与 float() 逐值一致。
     """
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return default
+    number = _finite_number(v)
+    return default if number is None else number
 
 
 UA = {
@@ -46,14 +52,6 @@ TRACK_FUNDS = [
 ]
 
 
-def _fund_number(value) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
-
-
 async def fetch_fund_nav() -> dict:
     """仅在最新披露日的有效日增长率之间比较，缺失保留为空。"""
     async def one(client: httpx.AsyncClient, fund: dict) -> dict:
@@ -66,15 +64,15 @@ async def fetch_fund_nav() -> dict:
             resp = await client.get(url, headers=headers)
             resp.raise_for_status()
             d = resp.json()["Data"]["LSJZList"][0]
-            nav = _fund_number(d.get("DWJZ"))
+            nav = _finite_number(d.get("DWJZ"))
             if nav is None or nav <= 0:
                 raise ValueError("缺有效净值")
             return {
                 **fund,
                 "nav": nav,
-                "acc_nav": _fund_number(d.get("LJJZ")),
+                "acc_nav": _finite_number(d.get("LJJZ")),
                 "nav_date": datetime.strptime(d["FSRQ"], "%Y-%m-%d").date().isoformat(),
-                "chg": _fund_number(d.get("JZZZL")),
+                "chg": _finite_number(d.get("JZZZL")),
                 "ok": True,
             }
         except (httpx.HTTPError, KeyError, IndexError, TypeError, AttributeError, ValueError):
@@ -125,9 +123,9 @@ def parse_fund_holdings_html(html: str) -> list[dict]:
             rank, code, name = int(cells[0]), cells[1], cells[2]
             if rank > 10:
                 continue
-            ratio = _fund_number(cells[-3].rstrip('%'))
-            shares = _fund_number(cells[-2].replace(',', ''))
-            mv = _fund_number(cells[-1].replace(',', ''))
+            ratio = _finite_number(cells[-3].rstrip('%'))
+            shares = _finite_number(cells[-2].replace(',', ''))
+            mv = _finite_number(cells[-1].replace(',', ''))
             if (rank < 1 or not code or not name or ratio is None or not 0 <= ratio <= 100
                     or shares is None or shares < 0 or mv is None or mv < 0):
                 raise ValueError("基金持仓数据无效")
@@ -300,24 +298,25 @@ async def _sina_flow_fetch(client: httpx.AsyncClient) -> list[dict]:
             if not isinstance(data, list):
                 continue
             for r in data:
+                if not isinstance(r, dict):
+                    continue
                 sym = str(r.get("symbol") or "")
                 if not sym or sym in seen:
                     continue
-                seen.add(sym)
                 # 只保留 A 股股票（东财原口径无 ETF/基金）：60/00/30/68 开头
                 if not sym[2:4] in ("60", "00", "30", "68"):
                     continue
-                try:
-                    amount = float(r.get("amount") or 0)
-                    net = float(r.get("netamount") or 0)
-                    r0 = float(r.get("r0_net") or 0)
-                    chg = float(r.get("changeratio") or 0) * 100
-                except (TypeError, ValueError):
+                amount = _finite_number(r.get("amount"))
+                net = _finite_number(r.get("netamount"))
+                change = _finite_number(r.get("changeratio"))
+                if amount is None or amount <= 0 or net is None or change is None:
                     continue
+                # 仅在取得可用记录后去重，前一切片缺字段时仍可用下一切片补齐。
+                seen.add(sym)
                 rows.append({
                     "f12": sym[2:], "f14": r.get("name", ""), "f2": r.get("trade"),
-                    "f3": round(chg, 2),
-                    "f62": net, "f6": amount, "f66": r0,
+                    "f3": round(change * 100, 2),
+                    "f62": net, "f6": amount, "f66": r.get("r0_net"),
                     "f72": None,  # 新浪未单列大单，不能把大单和中单合计当大单。
                     "_sina": True,
                 })
@@ -342,7 +341,8 @@ async def fetch_money_flow() -> dict:
             for host in PUSH2_HOSTS:
                 try:
                     data = (await client.get(f"https://{host}{MONEY_FLOW_PATH}", headers=headers)).json()
-                    rows = (data.get("data") or {}).get("diff") or []
+                    raw = (data.get("data") or {}).get("diff") or []
+                    rows = [r for r in raw if isinstance(r, dict) and r.get("f12")]
                     if rows:
                         host_ok = True
                         total = (data["data"].get("total") or 0)
@@ -356,7 +356,7 @@ async def fetch_money_flow() -> dict:
             elif total and len(rows) < total:
                 # 按净流入降序，只需取到非正值。受限或超时都保留实际覆盖范围。
                 deadline = time.monotonic() + 6
-                seen = {r.get("f12") for r in rows}
+                seen = {str(r["f12"]) for r in rows}
                 for page in range(2, 61):
                     if len(rows) >= total or _safe_f(rows[-1].get("f62"), 1) <= 0:
                         break
@@ -370,9 +370,12 @@ async def fetch_money_flow() -> dict:
                         batch = (response.json().get("data") or {}).get("diff") or []
                         before = len(rows)
                         for row in batch:
-                            if row.get("f12") not in seen:
+                            if not isinstance(row, dict) or not row.get("f12"):
+                                continue
+                            code = str(row["f12"])
+                            if code not in seen:
                                 rows.append(row)
-                                seen.add(row.get("f12"))
+                                seen.add(code)
                         if before == len(rows):
                             break
                     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, AttributeError, TypeError):
@@ -386,23 +389,27 @@ async def fetch_money_flow() -> dict:
     src = "新浪财经" if rows and rows[0].get("_sina") else "东方财富"
     for r in rows:
         code, name = str(r.get("f12") or ""), str(r.get("f14") or "")
-        try:
-            chg = float(r.get("f3"))
-            inflow = float(r.get("f62"))        # 主力净流入（元）
-            turnover = float(r.get("f6"))     # 成交额（元）
-        except (TypeError, ValueError):
+        chg = _finite_number(r.get("f3"))
+        inflow = _finite_number(r.get("f62"))    # 主力净流入（元）
+        turnover = _finite_number(r.get("f6"))   # 成交额（元）
+        if not code or chg is None or inflow is None or turnover is None or turnover <= 0:
             continue
-        if not code or turnover <= 0 or not all(math.isfinite(v) for v in (chg, inflow, turnover)):
+        rate = inflow / turnover * 100
+        if not math.isfinite(rate):
             continue
         valid_count += 1
-        rate = inflow / turnover * 100
+        super_net = _finite_number(r.get("f66"))
+        large_net = _finite_number(r.get("f72"))
         rec = {
-            "code": code, "name": name, "price": r.get("f2"),
+            "code": code, "name": name, "price": _finite_number(r.get("f2")),
             "chg": chg, "main_inflow_wan": round(inflow / 10000, 1),
             "inflow_rate": round(rate, 2),
             "turnover_yi": round(turnover / 1e8, 2),
-            "super_inflow_wan": round(_safe_f(r.get("f66")) / 10000, 1),
-            "large_inflow_wan": None if r.get("_sina") else round(_safe_f(r.get("f72")) / 10000, 1),
+            # 保留旧版数值字段的零值兜底，页面依据有效标记区分未披露与真实零值。
+            "super_inflow_known": super_net is not None,
+            "large_inflow_known": large_net is not None,
+            "super_inflow_wan": round((super_net or 0) / 10000, 1),
+            "large_inflow_wan": None if r.get("_sina") else round((large_net or 0) / 10000, 1),
         }
         if inflow > 0:
             inflow_top.append(rec)

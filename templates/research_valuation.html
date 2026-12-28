@@ -140,10 +140,10 @@ function showErr(m){ const b=$('err-banner'); b.textContent=m; b.style.display='
 function pctCls(v){ return v > 0 ? 'gain' : (v < 0 ? 'loss' : ''); }
 function row(k,v,cls){ return `<div class="row"><span>${k}</span><b class="${cls||''}">${v}</b></div>`; }
 
-function renderKpi(s){
+function renderKpi(s, symbol){
     const limit = s.max_pe_age_days ? `每条月度 PE 最多沿用 ${s.max_pe_age_days} 个自然日。` : '';
     const gap = s.truncated ? `历史数据有缺口，均值和回测自 ${s.coverage_start} 起重新预热。` : '';
-    $('valuation-coverage').textContent = `指数收盘截至 ${s.date}。${limit}${gap}`;
+    $('valuation-coverage').textContent = `${symbol} 收盘截至 ${s.date}。${limit}${gap}`;
     const hot = s.premium_pct > 30, cold = s.premium_pct < -15;
     const cls = hot ? 'hot' : (cold ? 'cold' : '');
     $('kpi-row').innerHTML = `
@@ -216,14 +216,23 @@ async function load(){
     const request = { url, controller: new AbortController() };
     pendingLoad = request;
     $('err-banner').style.display = 'none';
+    $('valuation-coverage').textContent = `正在加载 ${idx}…`
+        + (VAL_LAST ? ` 仍显示 ${VAL_LAST.symbol} 的上次结果（${VAL_LAST.backtest.label}）。` : '');
     $('btn-run').disabled = true;
     try {
         const r = await fetch(url, { signal: request.controller.signal });
         if (pendingLoad !== request) return;
-        if (!r.ok) { const e = await r.json().catch(()=>({detail:r.status})); throw new Error(e.detail || r.status); }
+        if (!r.ok) {
+            const e = await r.json().catch(() => ({}));
+            throw new Error(r.status === 422 ? '请完整填写三个数值参数。' : (e.detail || r.status));
+        }
         const data = await r.json();
         if (pendingLoad !== request) return;
-        renderKpi(data.snapshot);
+        if ((data.symbol && data.symbol !== idx) || data.backtest?.method !== q.get('method')) {
+            throw new Error('返回的指数或策略不匹配');
+        }
+        data.symbol = data.symbol || idx;
+        renderKpi(data.snapshot, data.symbol);
         renderCmp(data.backtest, data.comparison);
         if (chartsReady) renderChart(data);
         VAL_LAST = data;
@@ -231,7 +240,11 @@ async function load(){
         if (pendingLoad !== request) return;
         const retained = VAL_LAST ? `。当前保留上次结果（${VAL_LAST.symbol || ''} · ${VAL_LAST.backtest.label}）` : '';
         showErr('加载失败，' + e.message + retained);
-        if (!VAL_LAST) {
+        if (VAL_LAST) {
+            renderKpi(VAL_LAST.snapshot, VAL_LAST.symbol);
+            renderCmp(VAL_LAST.backtest, VAL_LAST.comparison);
+        } else {
+            $('valuation-coverage').textContent = '';
             $('kpi-row').textContent = '估值数据暂不可用，请稍后重试。';
             $('evt-tbody').innerHTML = '<tr><td colspan="5">暂无可用回测数据</td></tr>';
         }

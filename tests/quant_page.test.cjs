@@ -50,7 +50,7 @@ function fixture(tab) {
     }},
     fetch(url, opts) {
       return new Promise((resolve, reject) => requests.push({
-        url, signal: opts?.signal, reject, reply(data) { resolve({ok:true, json: async () => data}); },
+        url, body: opts?.body, signal: opts?.signal, reject, reply(data) { resolve({ok:true, json: async () => data}); },
       }));
     },
   };
@@ -151,4 +151,24 @@ test('实验室图表不等待行情库，隐藏时暂缓绘制，同一股票�
   assert.equal(series.length, 4);
   assert.equal(series[3][0].value, 22);
   assert.ok(!node('lab-err-text').textContent);
+});
+
+test('实验室固定模式拒绝小数周期，自适应忽略手动输入并显示失败数量', async () => {
+  const {node, requests} = fixture('lab');
+  node('lab-inp-fast').value = '2.8';
+  node('lab-inp-slow').value = '20';
+  await node('lab-btn-run').click();
+  assert.equal(requests.length, 2);
+  assert.match(node('lab-err-text').textContent, /整数/);
+  node('lab-inp-adaptive').checked = true;
+  const pending = node('lab-btn-run').click();
+  assert.equal(requests[2].url, '/api/lab/run');
+  assert.deepEqual(JSON.parse(requests[2].body), {mode:'adaptive'});
+  requests[2].reply({run_id:2, stocks:1, failed:['600001']});
+  await tick();
+  assert.match(node('lab-run-hint').textContent, /1 只失败/);
+  requests[3].reply({ready:false});
+  requests[4].reject(new Error('offline'));
+  await pending;
+  assert.equal(node('lab-btn-run').disabled, false);
 });

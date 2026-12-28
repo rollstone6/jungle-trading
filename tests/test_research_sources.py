@@ -1,5 +1,6 @@
 """Offline checks for the research feed contracts and cache handoff."""
 import asyncio
+import json
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -55,6 +56,43 @@ def test_sina_uses_decliners_and_does_not_invent_a_large_order_value(monkeypatch
     assert data['universe'] == data['signal_count'] == 1
     assert data['source'] == '新浪财经' and data['signals'][0]['large_inflow_wan'] is None
     assert data['signals'][0]['chg'] == -2
+
+
+def test_flow_keeps_finite_data_and_distinguishes_zero_from_missing(monkeypatch):
+    common = dict(f14='样本', f3=-2, f6=100_000_000, f62=2_000_000)
+    rows = [None, dict(common, f12='600101', f2='NaN', f66='NaN', f72='Infinity'),
+            dict(common, f12='600102', f2=10, f66=0, f72='0'),
+            dict(common, f12='600103', f3='NaN'),
+            dict(common, f12='600104', f62=1e308, f6=1e-9)]
+    mock_feed(monkeypatch, lambda _: httpx.Response(200, json={'data': {'diff': rows}}))
+    monkeypatch.setattr(rs, '_push2_breaker_until', 0.)
+    data = asyncio.run(rs.fetch_money_flow())
+    json.dumps(data, allow_nan=False)
+    assert data['valid_count'] == data['signal_count'] == 2
+    missing, zero = data['signals']
+    assert missing['price'] is None
+    assert not missing['super_inflow_known'] and not missing['large_inflow_known']
+    assert zero['super_inflow_known'] and zero['large_inflow_known']
+    assert zero['super_inflow_wan'] == zero['large_inflow_wan'] == 0
+
+
+def test_sina_missing_required_values_do_not_mask_valid_duplicates(monkeypatch):
+    def handler(req):
+        sample = dict(amount=100_000_000, name='样本')
+        rows = [None, dict(sample, symbol='sh600101', netamount=2_000_000),
+                dict(sample, symbol='sh600102', changeratio=-.02)]
+        if req.url.params['sort'] == 'changeratio':
+            rows.append(dict(sample, symbol='sh600101', netamount=2_000_000,
+                             changeratio=-.02, r0_net='-'))
+        return httpx.Response(200, json=rows)
+
+    mock_feed(monkeypatch, handler)
+    monkeypatch.setattr(rs, '_push2_breaker_until', float('inf'))
+    data = asyncio.run(rs.fetch_money_flow())
+    assert data['valid_count'] == data['signal_count'] == 1
+    assert data['signals'][0]['code'] == '600101'
+    assert data['signals'][0]['chg'] == -2
+    assert data['signals'][0]['super_inflow_known'] is False
 
 
 def test_ranking_distinguishes_trades_from_appearances(monkeypatch):
