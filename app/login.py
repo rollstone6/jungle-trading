@@ -17,13 +17,28 @@ COOKIE = "jungle_session"
 MANAGE = "/admin/invitations"
 
 
+def _matches_origin(request, origin):
+    try:
+        source = urlsplit(origin)
+        host = urlsplit("//" + request.headers.get("host", ""))
+        # 浏览器的 Origin 会省略默认端口，代理转发的 Host 可能保留它。
+        default = {"https": 443, "http": 80}.get(source.scheme)
+        if default is None or (request.url.scheme == "https" and source.scheme != "https"):
+            return False
+        if any(p.username is not None or p.path or p.query or p.fragment for p in (source, host)):
+            return False
+        return (
+            source.hostname is not None and source.hostname == host.hostname
+            and (source.port if source.port is not None else default)
+            == (host.port if host.port is not None else default)
+        )
+    except ValueError:
+        return False
+
+
 def same_site(request):
     origin = request.headers.get("origin")
-    try:
-        wrong_host = origin and urlsplit(origin).netloc != request.headers.get("host")
-    except ValueError:
-        wrong_host = True
-    if request.headers.get("sec-fetch-site") == "cross-site" or wrong_host:
+    if request.headers.get("sec-fetch-site") == "cross-site" or (origin and not _matches_origin(request, origin)):
         raise HTTPException(403, "请求来源无效")
 
 
@@ -51,7 +66,10 @@ def install_login(app, templates, get_password):
     @app.middleware("http")
     async def private_pages(request, call_next):
         response = await call_next(request)
-        if not request.url.path.startswith("/static/"):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        if request.url.path in {"/robots.txt", "/robot.txt"}:
+            response.headers["Cache-Control"] = "public, max-age=3600"
+        elif not request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "private, no-store"
             response.headers["X-Frame-Options"] = "DENY"
             response.headers.setdefault("Referrer-Policy", "no-referrer" if "pwd" in request.query_params else "same-origin")
@@ -84,15 +102,19 @@ def install_login(app, templates, get_password):
     def page(request, template, error="", status=200, **fields):
         return templates.TemplateResponse(request, template, {"error": error, **fields}, status_code=status)
 
-    @app.get("/register", include_in_schema=False)
-    @app.get("/login", include_in_schema=False)
+    @app.api_route("/register", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/register/", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/login", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/login/", methods=["GET", "HEAD"], include_in_schema=False)
     def entry(request: Request):
-        if request.query_params:
-            return RedirectResponse(request.url.path, 303, headers={"Referrer-Policy": "no-referrer"})
+        path = request.scope["route"].path
+        if request.query_params or path.endswith("/"):
+            # 只返回站内路径，清除旧链接中的查询参数，不依赖代理推断的协议。
+            return RedirectResponse(path.rstrip("/"), 303, headers={"Referrer-Policy": "no-referrer"})
         target = identity(request)
         if target:
             return RedirectResponse(target, 303)
-        return page(request, "register.html" if request.url.path.endswith("/register") else "login.html")
+        return page(request, "register.html" if path.endswith("/register") else "login.html")
 
     def start_session(request, token):
         response = RedirectResponse("/research" if token.startswith("m.") else "/", 303,
@@ -107,6 +129,7 @@ def install_login(app, templates, get_password):
         return JSONResponse({"detail": "当前登录请求较多，请稍后再试。"}, status_code=429,
                             headers={"Retry-After": "2"})
 
+    @app.post("/login/", include_in_schema=False)
     @app.post("/login", include_in_schema=False)
     async def login(request: Request):
         form = await read_form(request)
@@ -124,6 +147,7 @@ def install_login(app, templates, get_password):
             return page(request, "login.html", "用户名或密码错误，请重试。", 401, username=name)
         return start_session(request, token)
 
+    @app.post("/register/", include_in_schema=False)
     @app.post("/register", include_in_schema=False)
     async def register(request: Request):
         form = await read_form(request)
@@ -157,7 +181,8 @@ def install_login(app, templates, get_password):
 
     @app.exception_handler(LoginRequired)
     async def unauthorized(request, exc):
-        if request.method == "GET" and not request.url.path.startswith("/api/"):
+        if (request.method in ("GET", "HEAD") and not request.url.path.startswith("/api/")
+                and request.url.path != "/openapi.json"):
             return RedirectResponse("/login", 303, headers={"Referrer-Policy": "no-referrer"})
         return JSONResponse({"detail": "请先登录。"}, status_code=403,
                             media_type="application/json; charset=utf-8")
@@ -165,14 +190,14 @@ def install_login(app, templates, get_password):
     def require_research(request: Request):
         if not identity(request):
             raise LoginRequired()
-        if request.method == "GET" and "pwd" in request.query_params and not request.url.path.startswith("/api/"):
+        if request.method in ("GET", "HEAD") and "pwd" in request.query_params and not request.url.path.startswith("/api/"):
             raise LegacyLink()
         if request.method not in ("GET", "HEAD"):
             same_site(request)
 
     def require_owner(request: Request, _session=Depends(require_research)):
         if request.state.is_member:
-            if request.method == "GET" and request.url.path == "/":
+            if request.method in ("GET", "HEAD") and request.url.path == "/":
                 raise HTTPException(303, headers={"Location": "/research"})
             raise HTTPException(403, "仅管理员可以访问。")
 

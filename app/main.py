@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from fastapi import FastAPI, Request, HTTPException, Depends, Body
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -148,7 +148,7 @@ if not SITE_PASSWORD:
     )
 BASE_DIR = Path(__file__).parent.parent
 
-app = FastAPI(title="Jungle Genius Trading Desktop")
+app = FastAPI(title="Jungle Genius Trading Desktop", openapi_url=None)
 # 性能：gzip 压缩。首页 SSR ~285KB、app.js 80KB、styles.css 76KB 均为高重复
 # 文本，压缩后传输量降 ~75%（弱网/手机流量收益明显）。min 1KB 以下不压。
 from starlette.middleware.gzip import GZipMiddleware
@@ -169,17 +169,32 @@ app.mount("/static", _CachedStatic(directory=str(BASE_DIR / "static")), name="st
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
-@app.get("/favicon.ico", include_in_schema=False)
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
 async def favicon():
     """浏览器自动请求的根路径 icon（免登录），SVG 直接回喂。"""
-    from fastapi.responses import Response
     data = (BASE_DIR / "static" / "favicon.svg").read_bytes()
     return Response(content=data, media_type="image/svg+xml")
 
 
-from app.login import install_login
+from app.login import MANAGE, install_login
+from app.site import install_site_routes
 
 require_session, require_research = install_login(app, templates, lambda: SITE_PASSWORD)
+install_site_routes(app, require_session)
+
+
+@app.head("/", include_in_schema=False)
+@app.head("/charts", include_in_schema=False)
+@app.head("/backtest", include_in_schema=False)
+@app.head(MANAGE, include_in_schema=False)
+async def owner_page_head(request: Request, _session: None = Depends(require_session)):
+    """只核验权限和参数，避免探活时刷新行情、更新持仓或读取账户数据。"""
+    if request.url.path == "/charts" and (code := request.query_params.get("code")):
+        _check_chart_code(code)
+    response = Response(media_type="text/html")
+    # 动态页面未渲染，不能把空响应长度声明成实际 GET 的长度。
+    del response.headers["content-length"]
+    return response
 
 
 # --- Let's Encrypt 验证路由（无需密码） ---
@@ -223,6 +238,7 @@ async def startup():
 
 
 # --- 量化实验室（DuckDB + VectorBT + APScheduler 闭环，2026-11-08 并入信号中心 tab） ---
+@app.head("/lab", include_in_schema=False)
 @app.get("/lab", include_in_schema=False)
 async def lab_page(_session: None = Depends(require_session)):
     return RedirectResponse(url="/quant")
@@ -785,6 +801,7 @@ async def classify_api(request: Request, _session: None = Depends(require_sessio
 REGIME_CACHE_FILE = BASE_DIR / "data" / "regime_scan.json"
 
 
+@app.head("/regime", include_in_schema=False)
 @app.get("/regime", response_class=HTMLResponse)
 async def regime_page(request: Request, _session: None = Depends(require_session)):
     """兼容指向旧走势分类页的收藏。"""
@@ -953,6 +970,7 @@ RESEARCH_CACHE_DIR = BASE_DIR / "data"
 _research_inflight = {}
 
 
+@app.head("/research", include_in_schema=False)
 @app.get("/research", response_class=HTMLResponse)
 async def research_hub(request: Request, _session: None = Depends(require_research)):
     """研究中心入口页"""
@@ -961,6 +979,7 @@ async def research_hub(request: Request, _session: None = Depends(require_resear
     )
 
 
+@app.head("/research/funds", include_in_schema=False)
 @app.get("/research/funds", response_class=HTMLResponse)
 async def research_funds_page(request: Request, _session: None = Depends(require_research)):
     """基金经理跟踪页"""
@@ -997,6 +1016,7 @@ async def research_fund_holdings_api(request: Request, _session: None = Depends(
     return await _research_produce(f"holdings_{fund_code}", 360, refresh, produce, member=request.state.is_member)
 
 
+@app.head("/research/rankings", include_in_schema=False)
 @app.get("/research/rankings", response_class=HTMLResponse)
 async def research_rankings_page(request: Request, _session: None = Depends(require_research)):
     """东财模拟组合排行榜页"""
@@ -1019,6 +1039,7 @@ async def research_rankings_api(request: Request, _session: None = Depends(requi
                                    member=request.state.is_member)
 
 
+@app.head("/research/moneyflow", include_in_schema=False)
 @app.get("/research/moneyflow", response_class=HTMLResponse)
 async def research_moneyflow_page(request: Request, _session: None = Depends(require_research)):
     """资金流向背离监测页"""
@@ -1038,6 +1059,7 @@ async def research_moneyflow_api(request: Request, _session: None = Depends(requ
     return await _research_produce("moneyflow", 5, refresh, produce, member=request.state.is_member)
 
 
+@app.head("/research/pboc", include_in_schema=False)
 @app.get("/research/pboc", response_class=HTMLResponse)
 async def research_pboc_page(request: Request, _session: None = Depends(require_research)):
     """央行流动性仪表板页"""
@@ -1046,6 +1068,7 @@ async def research_pboc_page(request: Request, _session: None = Depends(require_
     )
 
 
+@app.head("/research/valuation", include_in_schema=False)
 @app.get("/research/valuation", response_class=HTMLResponse)
 async def research_valuation_page(request: Request, _session: None = Depends(require_research)):
     """指数估值均值回归页"""
@@ -1325,6 +1348,7 @@ async def backtest_sweep_api(request: Request, _session: None = Depends(require_
 
 # === 量化信号中心（app/quant 四大能力 Web 化：策略信号/趋势过滤/箱体/筹码） ===
 
+@app.head("/quant", include_in_schema=False)
 @app.get("/quant", response_class=HTMLResponse)
 async def quant_hub(request: Request, _session: None = Depends(require_session)):
     """量化信号中心入口页"""
