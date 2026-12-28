@@ -235,10 +235,16 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 
 ## API 一览
 
+登录、注册和所有业务页面支持 `HEAD`，与 `GET` 使用相同的访问权限和跳转规则。首页的 `HEAD` 不刷新持仓或行情。登录和注册入口支持末尾斜线，表单可以直接提交到两种路径。
+
+根目录的 `robots.txt` 指示守规爬虫跳过全站，兼容地址 `/robot.txt` 返回相同规则。页面附带 `X-Robots-Tag: noindex, nofollow`。被禁止抓取的网址可能仍出现在搜索结果中。私有内容继续由登录、权限校验和限流保护。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET / POST | `/login` | 登录表单和提交 |
-| GET / POST | `/register` | 受邀注册 |
+| GET / HEAD | `/robots.txt`、`/robot.txt` | 公开的爬虫规则 |
+| GET / HEAD | `/docs`、`/docs/oauth2-redirect`、`/redoc`、`/openapi.json` | 管理员接口文档与 OpenAPI 描述 |
+| GET / HEAD / POST | `/login` | 登录表单和提交 |
+| GET / HEAD / POST | `/register` | 受邀注册 |
 | POST | `/logout` | 注销当前会话 |
 | GET / POST | `/admin/invitations` | 管理员查看或生成邀请码 |
 | POST | `/admin/invitations/{id}/revoke` | 撤销未使用的邀请 |
