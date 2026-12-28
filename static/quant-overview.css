@@ -103,6 +103,52 @@
 .overview-pages { margin-top: 14px; justify-content: center; }
 .overview-pages button { min-width: 72px; }
 
+.shift-badge {
+  display: inline-block;
+  margin: 3px 0 0 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--tint-blue-fg);
+  background: var(--tint-blue-bg);
+  font-size: 11px;
+  font-weight: 600;
+}
+.overview-name .shift-badge { margin-left: 0; }
+.chip-shift {
+  grid-column: 1 / -1;
+  color: var(--text-mid);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  font-variant-numeric: tabular-nums;
+}
+#chip-detail { scroll-margin-top: 64px; margin-bottom: 14px; }
+#chip-detail-shift:not(:empty) { margin: 10px 0; }
+.chip-shift p { margin: 4px 0; font-size: 12px; }
+.shift-compare { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.shift-compare b { color: var(--text); white-space: nowrap; }
+.shift-compare span { white-space: nowrap; }
+#chip-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-mid);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+#chip-symbol {
+  width: 136px;
+  padding: 8px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
 @media (max-width: 740px) {
   .overview-setup { padding: 10px; }
   .overview-tools, .overview-filters {

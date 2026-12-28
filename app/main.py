@@ -93,7 +93,7 @@ async def _quant_warm_job():
             outs.append(f"{key}:{p.get('total')}")
         for key, fn in (("trend_strong_pool", lambda: qs.scan_trend("strong", True, False)),
                         ("box_pool", lambda: qs.scan_box(True, False)),
-                        ("chip_pool", lambda: qs.scan_chip(True, False))):
+                        ("chip_v2_pool", lambda: qs.scan_chip(True, False))):
             p = fn()
             quant_jobs.prime(key, p)
             outs.append(f"{key}:{p.get('total', p.get('passedCount', len(p.get('stocks', []))))}")
@@ -1404,13 +1404,20 @@ async def quant_signals_api(request: Request, _session: None = Depends(require_s
 
 @app.get("/api/quant/sentiment")
 async def quant_sentiment_api(request: Request, _session: None = Depends(require_session),
-                              refresh: int = 0, poll: int = 0):
-    """首次请求可返回带日期的预览，轮询只返回状态或最新结果。"""
+                              refresh: int = 0, poll: int = 0, preview: int = 0):
+    """冷启动可单独请求无信号的指数预览。轮询至多异步等待 4 秒，不阻塞其他页面。"""
     from app.services import quant_jobs
-    from app.services.market_sentiment import CACHE_KEY, compute_sentiment_cached, snapshot_fresh
-    return await quant_jobs.run_snapshot(
+    from app.services.market_sentiment import CACHE_KEY, compute_sentiment_cached, index_preview, snapshot_fresh
+    if preview:
+        return await _shared_chart_request(("sent-index",), lambda: asyncio.to_thread(index_preview))
+    result = await quant_jobs.run_snapshot(
         CACHE_KEY, compute_sentiment_cached, snapshot_fresh,
-        force=bool(refresh) and not poll, poll=bool(poll))
+        force=bool(refresh) and not poll, poll=bool(poll), wait=4.0)
+    if result["status"] == "scanning":
+        result["waiting"] = True
+        if not poll and "preview" not in result:
+            result["indexPreview"] = True
+    return result
 
 
 @app.get("/api/quant/trend")
@@ -1445,7 +1452,7 @@ async def quant_chip_api(request: Request, _session: None = Depends(require_sess
     """筹码集中度扫描（full=1 全市场粗筛池）"""
     from app.services import quant_jobs
     from app.services.quant_scan import scan_chip
-    key = f"chip_{'market' if full else 'pool'}"
+    key = f"chip_v2_{'market' if full else 'pool'}"
     return await quant_jobs.run(
         key, lambda: scan_chip(True, bool(full)), force=bool(refresh))
 
@@ -1454,11 +1461,10 @@ async def quant_chip_api(request: Request, _session: None = Depends(require_sess
 async def quant_chip_detail_api(request: Request, _session: None = Depends(require_session),
                                 symbol: str = ""):
     """单股筹码分布明细（画图用）"""
-    from app.services.quant_scan import chip_detail
-    if not symbol:
-        raise HTTPException(status_code=400, detail="缺少股票代码")
+    from app.services.quant_scan import live_chip_detail
+    _check_chart_code(symbol)
     try:
-        return await _shared_chart_request(("chip", symbol), lambda: asyncio.to_thread(chip_detail, symbol))
+        return await _shared_chart_request(("chip", symbol), lambda: asyncio.to_thread(live_chip_detail, symbol))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

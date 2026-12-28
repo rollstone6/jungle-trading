@@ -1,4 +1,4 @@
-"""信号、趋势和箱体综合扫描。仅显式启动，按代码逐批发布，查询时匹配当前持仓。"""
+"""信号、趋势、箱体和筹码综合扫描。仅显式启动，按代码逐批发布，查询时匹配当前持仓。"""
 from __future__ import annotations
 
 import json
@@ -22,7 +22,7 @@ LEASE_SECONDS = 180
 _COORDINATOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="overview")
 FILTERS = {
     "all": "1", "signal": "sig", "trend": "passed", "box": "boxed",
-    "any": "hits > 0", "triple": "hits = 3", "error": "failed",
+    "any": "hits > 0", "triple": "hits = 3", "error": "failed", "shift": "shift_triggered",
 }
 
 
@@ -66,6 +66,10 @@ def _connection():
                 key TEXT, symbol TEXT, name TEXT, sig INTEGER, passed INTEGER, boxed INTEGER,
                 failed INTEGER, signal_date TEXT, payload TEXT, PRIMARY KEY(key, symbol)
             );
+            CREATE TABLE IF NOT EXISTS chip_shifts(
+                key TEXT, symbol TEXT, token TEXT NOT NULL, eligible INTEGER NOT NULL,
+                triggered INTEGER NOT NULL, strength REAL, PRIMARY KEY(key, symbol)
+            ) WITHOUT ROWID;
         """)
         yield db
 
@@ -89,6 +93,7 @@ def start(spec: Spec, positions: dict):
         old = db.execute("SELECT * FROM runs WHERE key=?", (spec.key,)).fetchone()
         refresh = bool(old and old["status"] == "ready" and old["started"][:10] == started[:10])
         db.execute("DELETE FROM results WHERE key=?", (spec.key,))
+        db.execute("DELETE FROM chip_shifts WHERE key=?", (spec.key,))
         db.execute("""INSERT OR REPLACE INTO runs(key,token,status,heartbeat,started)
                        VALUES(?,?,'scanning',?,?)""", (spec.key, token, time.time(), started))
     _COORDINATOR.submit(_run, spec, token, positions, refresh)
@@ -130,9 +135,13 @@ def _one(stock, evaluator, refresh):
         row = {**stock, "date": None, "price": None, "signal": None, "trend": None, "box": None,
                "errors": {k: "计算失败" for k in ("signal", "trend", "box")}}
         data = json.dumps(row, ensure_ascii=False)
-    return (stock["symbol"], stock["name"], bool(row["signal"]) and "signal" not in row["errors"],
-            bool((row["trend"] or {}).get("pass")), bool(row["box"]), bool(row["errors"]),
-            (row["signal"] or {}).get("date") or "", data)
+    result = (stock["symbol"], stock["name"], bool(row["signal"]) and "signal" not in row["errors"],
+              bool((row["trend"] or {}).get("pass")), bool(row["box"]), bool(row["errors"]),
+              (row["signal"] or {}).get("date") or "", data)
+    shift = row.get("chipShift") or {}
+    eligible = bool(shift.get("available") and shift.get("confirmed"))
+    triggered = eligible and bool(shift.get("triggered"))
+    return result, (eligible, triggered, shift.get("strengthPp") if triggered else None)
 
 
 def _run(spec, token, positions, refresh):
@@ -148,7 +157,10 @@ def _run(spec, token, positions, refresh):
                 if not changed.rowcount:
                     raise CancelledError
                 db.executemany("INSERT INTO results VALUES(?,?,?,?,?,?,?,?,?)",
-                               [(spec.key, *row) for row in batch])
+                               [(spec.key, *result) for result, _ in batch])
+                # 与原表原子发布，兼容旧库且轮询统计时无需逐行解析 JSON。
+                db.executemany("INSERT INTO chip_shifts VALUES(?,?,?,?,?,?)",
+                               [(spec.key, result[0], token, *shift) for result, shift in batch])
 
         try:
             if cancelled():
@@ -209,29 +221,39 @@ def page(spec: Spec, positions: dict, *, page_number: int, query: str, held: boo
         if run and run["started"][:10] != _now()[:10]:
             warnings.append("此轮扫描开始于 " + run["started"] + "，请留意行情日期")
         selected = """WITH items AS (
-            SELECT r.*, h.symbol IS NOT NULL AS held, (sig + passed + boxed) AS hits
-            FROM results r LEFT JOIN current_holdings h USING(symbol) WHERE r.key=:key
+            SELECT r.*, h.symbol IS NOT NULL AS held, (sig + passed + boxed) AS hits,
+                   s.eligible AS shift_eligible, s.triggered AS shift_triggered, s.strength AS shift_strength
+            FROM results r LEFT JOIN current_holdings h USING(symbol)
+            LEFT JOIN chip_shifts s ON s.key=r.key AND s.symbol=r.symbol AND s.token=:token
+            WHERE r.key=:key
         ) """
         filters = ("(" + FILTERS[match] + ") AND (NOT :held OR held) AND "
                    "(instr(symbol, :query) OR instr(lower(name), :query))")
-        params = {"key": spec.key, "query": query.strip().lower(), "held": held}
+        params = {"key": spec.key, "token": run["token"] if run else "", "query": query.strip().lower(), "held": held}
         # FILTERS 只包含静态条件，用户输入全部绑定为参数。
         counts = dict(db.execute(selected + """
             SELECT count(*) AS processed, count(*) FILTER (WHERE held) AS held,
                    count(*) FILTER (WHERE sig) AS signal, count(*) FILTER (WHERE passed) AS trend,
                    count(*) FILTER (WHERE boxed) AS box, count(*) FILTER (WHERE hits>0) AS 'any',
                    count(*) FILTER (WHERE hits=3) AS triple, count(*) FILTER (WHERE failed) AS error,
+                   count(*) FILTER (WHERE shift_eligible) AS shiftEligible,
+                   count(*) FILTER (WHERE shift_triggered) AS shiftCount,
+                   count(*) FILTER (WHERE shift_eligible IS NULL) AS legacy,
                    count(*) FILTER (WHERE """ + filters + ") AS matched FROM items", params).fetchone())
         processed, matched = counts.pop("processed"), counts.pop("matched")
+        shift_eligible, shift_count = counts.pop("shiftEligible"), counts.pop("shiftCount")
+        if counts.pop("legacy"):
+            warnings.append("旧版扫描未计算筹码变动，请重新扫描")
         if status == "ready" and counts["held"] < len(positions):
             warnings.append("当前持仓有标的未在本轮扫描中，请重新扫描")
         if processed and counts["error"] == processed:
             warnings.append("所有已扫描标的均有缺数或计算异常，请核对明细")
         page_number = min(max(1, page_number), max(1, (matched + PAGE_SIZE - 1) // PAGE_SIZE))
         params.update(limit=PAGE_SIZE, offset=(page_number - 1) * PAGE_SIZE)
-        rows = db.execute(selected + "SELECT held,payload FROM items WHERE " + filters + """
-            ORDER BY held DESC, hits DESC, sig DESC, signal_date DESC, failed, symbol
-            LIMIT :limit OFFSET :offset""", params)
+        order = ("held DESC, shift_strength DESC, symbol" if match == "shift" else
+                 "held DESC, hits DESC, sig DESC, signal_date DESC, failed, symbol")
+        rows = db.execute(selected + "SELECT held,payload FROM items WHERE " + filters +
+                          " ORDER BY " + order + " LIMIT :limit OFFSET :offset", params)
         return {
             **spec._asdict(), "status": status, "runId": run["token"] if run else "",
             "busy": bool(active and active["key"] != spec.key),
@@ -240,6 +262,7 @@ def page(spec: Spec, positions: dict, *, page_number: int, query: str, held: boo
             "source": run["source"] if run else "", "warning": "。".join(warnings),
             "error": run["error"] if run else "", "total": run["total"] if run else 0,
             "processed": processed, "counts": counts, "matched": matched,
+            "shiftCount": shift_count, "shiftEligible": shift_eligible,
             "page": page_number, "pageSize": PAGE_SIZE,
             "rows": [{**json.loads(row["payload"]), "held": bool(row["held"])} for row in rows],
         }

@@ -10,8 +10,8 @@ await 把请求挂住最长 10 分钟：前端 fetch 超时、用户刷新还会
   链断在半路）。
 - 进程内当日 ready 缓存：前端每 3s 轮询同一 URL，完成后直接拿到 payload。
 - ``prime(key, payload)``：定时预热写结果（15:45 收盘后 warm job 用）。
-- 全局并发闸 asyncio.Semaphore(2)：最多两个扫描任务同时在跑，防止
-  多线程×网络并发打爆 3.4G 小机或触发行情源限流。
+- 股票池扫描共用 asyncio.Semaphore(2)，同一时间最多两个并发任务。
+  大盘点金的唯一快照任务独立运行，同一个进程只计算一次。
 
 缓存 key 与 ``quant_scan`` 落盘文件名一致（如 ``signals_breakout_pool``），
 ready 路径先查进程内再查当日磁盘缓存，重启后不重复冷扫。
@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import nullcontext
 from datetime import datetime
 
 from app.services import quant_scan as qs
@@ -75,10 +76,10 @@ def status_of(key: str) -> dict | None:
     job = _JOBS.get(key)
     if not job:
         return None
-    return {"key": key, **{k: v for k, v in job.items() if k != "startedAt"}}
+    return {"key": key, **{k: v for k, v in job.items() if k not in ("startedAt", "_task")}}
 
 
-async def run_snapshot(key, compute, fresh, *, force=False, poll=False):
+async def run_snapshot(key, compute, fresh, *, force=False, poll=False, wait=0.0):
     """刷新过程中仅首包附上有日期的旧快照，轮询必须等待新结果。"""
     previous = _RESULTS.get(key)
     if not previous and not poll:
@@ -90,21 +91,30 @@ async def run_snapshot(key, compute, fresh, *, force=False, poll=False):
         except (OSError, ValueError):
             pass
     job = _JOBS.get(key, {})
+    # 浏览器轮询时允许短暂异步等待。任务完成立即返回，断开请求不取消共享计算。
+    task = job.get("_task")
+    if poll and wait > 0 and task and task.get_loop() is asyncio.get_running_loop():
+        await asyncio.wait({task}, timeout=min(wait, 4.0))
+        job = _JOBS.get(key, {})
+        previous = _RESULTS.get(key)
     if not force and job.get("status") == "error" and time.time() - job["ts"] < ERROR_COOLDOWN:
-        return {"status": "error", "key": key, "error": job["error"]}
+        error = {"status": "error", "key": key, "error": job["error"]}
+        if previous and not poll:
+            error["preview"] = previous[1]
+        return error
     if previous and not force and job.get("status") != "running":
         if fresh(previous[1]):
             return {"status": "ready", **previous[1]}
         if poll and job.get("status") == "done":
             # 回补超过缓存时限也要结束本轮轮询，下次主动进入再更新。
             return {"status": "ready", **previous[1], "expired": True}
-    result = await run(key, compute, force=True)
+    result = await run(key, compute, force=True, snapshot=True)
     if previous and not poll and result["status"] == "scanning":
         result["preview"] = previous[1]
     return result
 
 
-async def run(key: str, compute, *, force: bool = False) -> dict:
+async def run(key: str, compute, *, force: bool = False, snapshot: bool = False) -> dict:
     """返回 ready payload（含 status=ready）或 scanning / error 状态。
 
     - 未 force 且有当日缓存（进程内或磁盘）→ 直接 ready（不占并发闸）。
@@ -143,7 +153,9 @@ async def run(key: str, compute, *, force: bool = False) -> dict:
 
     _JOBS[key] = {"status": "running", "startedAt": time.time(),
                   "ts": time.time()}
-    task = asyncio.create_task(_execute(key, compute))
+    task = asyncio.create_task(_execute(key, compute, snapshot=snapshot))
+    if snapshot:
+        _JOBS[key]["_task"] = task
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return _scanning(key, _JOBS[key])
@@ -151,19 +163,20 @@ async def run(key: str, compute, *, force: bool = False) -> dict:
 
 def _scanning(key: str, job: dict) -> dict:
     started = job.get("startedAt")
-    running = sum(1 for j in _JOBS.values() if j.get("status") == "running")
+    running = sum(1 for j in _JOBS.values() if j.get("status") == "running" and "_task" not in j)
     return {
         "status": "scanning",
         "key": key,
         "startedAt": datetime.fromtimestamp(started).strftime("%H:%M:%S")
         if started else None,
-        "queued": running > _MAX_CONCURRENT_SCANS,
+        "queued": "_task" not in job and running > _MAX_CONCURRENT_SCANS,
     }
 
 
-async def _execute(key: str, compute) -> None:
+async def _execute(key: str, compute, *, snapshot: bool = False) -> None:
     started = _JOBS.get(key, {}).get("startedAt")
-    async with _gate():
+    # 点金只有一个键，沿用同键互斥，独立于长时间占满名额的两项股票池扫描。
+    async with (nullcontext() if snapshot else _gate()):
         try:
             payload = await asyncio.to_thread(compute)
         except Exception as exc:

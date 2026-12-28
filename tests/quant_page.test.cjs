@@ -283,6 +283,27 @@ const scanPayload = {status:'ready',rows:[sample],processed:5110,total:5110,page
   scope:'market',strategy:'breakout',mode:'strong',source:'全市场名单'};
 const search = request => new URL(request.url, 'https://test.invalid').searchParams;
 
+test('上方筹码向主峰集中可与持仓联筛，展示两日占比、变动和缺数原因', async () => {
+  const {node, requests, ctx} = fixture('signals');
+  const chipShift = {available:true, confirmed:true, triggered:true, date:'2026-12-28',
+    previousDate:'2026-12-25', strengthPp:4, aboveBefore:40, aboveNow:36, aboveChange:-4,
+    peakBefore:20, peakNow:25, peakChange:5, peak:10, lower:9.8, upper:10.2,
+    bandPct:2, thresholdPp:3, turnoverPct:10, history:120};
+  requests[0].reply({...scanPayload, shiftCount:1, shiftEligible:2, rows:[{...sample,chipShift}]});
+  await tick();
+  assert.match(node('overview-meta').textContent,/上方筹码向主峰集中 1 只（可判定 2 只）/);
+  const markup = node('overview-rows').innerHTML;
+  for (const text of ['40.00% → 36.00%', '+5.00 个百分点', '4.00 个百分点', '查看筹码分布'])
+    assert.ok(markup.includes(text));
+  assert.doesNotMatch(markup,/NaN|undefined/);
+  assert.match(ctx.shiftCard({available:false, reason:'缺少<换手率>'}),/缺少&lt;换手率&gt;/);
+  node('overview-held').checked = true;
+  node('overview-match').value = 'shift';
+  node('overview-match').change();
+  assert.equal(search(requests[1]).get('held'),'1');
+  assert.equal(search(requests[1]).get('match'),'shift');
+});
+
 test('综合页默认只读，单次提交后轮询不重扫，按任务 ID 停止，部分结果保留', async () => {
   const {node, requests, timers, engines} = fixture('signals');
   assert.match(html,/class="sub-tab-btn on" data-scan="overview"/);

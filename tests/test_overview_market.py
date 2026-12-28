@@ -1,4 +1,5 @@
 """离线模拟公开行情接口，不读取或修改生产缓存。"""
+import gzip
 import json
 from concurrent.futures import CancelledError
 from datetime import datetime
@@ -114,7 +115,8 @@ def test_daily_quote_and_etf_cache_refresh(monkeypatch, tmp_path, symbol, ticker
     monkeypatch.setattr(m, "_get", get)
     monkeypatch.setattr(m, "_slot", lambda _: session[0])
     original = m.load_bars(symbol, "1d", False)
-    assert original.iloc[-1].tolist() == [pd.Timestamp("2025-02-10"), 10, 14, 8, 11, 123]
+    assert original.iloc[-1, :6].tolist() == [pd.Timestamp("2025-02-10"), 10, 14, 8, 11, 123]
+    assert original.turnover.isna().all()
     pd.testing.assert_frame_equal(original, m.load_bars(symbol, "1d", False))
     assert m.load_bars(symbol, "1d", True).close.iloc[-1] == 12
     assert m.load_bars(symbol, "1d", False).close.iloc[-1] == 12
@@ -140,6 +142,8 @@ def test_local_cache_never_crosses_open_close_or_trading_date():
 
 def test_beijing_adjusted_daily_and_raw_hourly_are_separate(monkeypatch):
     def get(url, **params):
+        if url == m._TENCENT:
+            raise requests.Timeout
         if url.endswith("/bj920000/qfq.js"):
             return SimpleNamespace(text='var bj920000qfq={"data":[{"d":"2025-02-10","f":"1"},'
                                         '{"d":"1900-01-01","f":"2"}]} /* footer */')
@@ -151,9 +155,11 @@ def test_beijing_adjusted_daily_and_raw_hourly_are_separate(monkeypatch):
 
     monkeypatch.setattr(m, "_get", get)
     daily = m.load_bars("920000", "1d", False)
-    assert daily.iloc[0].tolist() == [pd.Timestamp("2025-02-07"), 10, 11, 9.5, 10.5, 312]
+    assert daily.iloc[0, :6].tolist() == [pd.Timestamp("2025-02-07"), 10, 11, 9.5, 10.5, 312]
+    assert daily.turnover.isna().all()
     assert daily.close.iloc[1] == 21
     hourly = m.load_bars("920000", "60m", False)
+    assert "turnover" not in hourly
     assert hourly.close.tolist() == [21, 21] and hourly.date.iloc[0].hour == 10
     monkeypatch.setattr(m, "_get", lambda *_a, **_kw: pytest.fail("should reuse period cache"))
     pd.testing.assert_frame_equal(daily, m.load_bars("920000", "1d", False))
@@ -183,3 +189,58 @@ def test_network_requests_are_paced_and_429_slows_further_calls(monkeypatch):
     for _ in range(3):
         fetch(m._TENCENT)
     assert waits == pytest.approx([.2, 5])
+
+
+@pytest.mark.parametrize("code,ticker,volume,percent", [
+    ("002815", "sz002815", 329895, "4.24"),
+    ("688981", "sh688981", 36941817, "1.85"),
+    ("920000", "bj920000", 1865, "0.32"),
+])
+def test_dated_turnover_is_percent_once_even_on_dividend_dates(monkeypatch, tmp_path, code, ticker, volume, percent):
+    calls = []
+
+    def get(url, **params):
+        calls.append(url)
+        assert params["param"] == f"{ticker},day,,,640,qfq"
+        return response({"data": {ticker: {"qfqday": [
+            ["2026-12-28", 12, 12, 13, 11, volume, {}, percent, "99999", ""],
+            ["2026-06-17", 12, 12, 13, 11, volume, {"FHcontent": "10派1.3元"}, "11.68", "99999", ""],
+        ]}}})
+
+    monkeypatch.setattr(m, "_get", get)
+    # 同一时段六列老缓存不含真实换手，重新请求一次后按小数存储、读取。
+    monkeypatch.setattr(m, "_slot", lambda _: "sample")
+    path = tmp_path / "overview" / f"{ticker}_1d.json.gz"
+    path.parent.mkdir()
+    path.write_bytes(gzip.compress(json.dumps(["sample", [["2026-12-28", 10, 10, 10, 10, 1]]]).encode()))
+    df = m.load_bars(code, "1d", False)
+    assert df.turnover.tolist() == pytest.approx([.1168, float(percent) / 100])
+    assert df.volume.tolist() == [volume, volume]
+    pd.testing.assert_frame_equal(df, m.load_bars(code, "1d", False))
+    assert calls == [m._TENCENT]
+
+
+def test_unusable_turnover_does_not_suppress_valid_daily_quotes(monkeypatch):
+    values = ["0.01", 100, "", None, True, "0", -1, "139.77", "NaN", "inf", {}, "-"]
+    data = [["2026-04-%02d" % i, 3, 3, 4, 2, 123, {}, x, 1] for i, x in enumerate(values, start=1)]
+    monkeypatch.setattr(m, "_get", lambda *a, **kw: response({"data": {"sh513310": {"day": data}}}))
+    df = m.load_bars("513310", "1d", False)
+    assert len(df) == len(values) and df.close.eq(3).all()
+    assert df.turnover.iloc[:2].tolist() == pytest.approx([.0001, 1.0])
+    assert df.turnover.iloc[2:].isna().all()
+
+
+def test_quote_fallback_ignores_undocumented_legacy_columns(monkeypatch):
+    calls = []
+
+    def get(url, **params):
+        calls.append(url)
+        if url == m._TENCENT:
+            return response({"code": 1})
+        data = [["2026-12-28", 10, 10, 11, 9, 100, {}, 5]]
+        return response({"data": {"sz000001": {"day": data}}})
+
+    monkeypatch.setattr(m, "_get", get)
+    df = m.load_bars("000001", "1d", True)
+    assert len(df) == 1 and df.turnover.isna().all() and df.close.iloc[0] == 10
+    assert calls == [m._TENCENT, m._TENCENT_LEGACY]

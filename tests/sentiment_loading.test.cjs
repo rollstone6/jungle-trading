@@ -32,12 +32,56 @@ function fixture() {
   };
   vm.runInNewContext(section('const scanState =', '// ---------- 全市场开关') +
     section('let sentInited =', 'function renderSentiment(') +
-    'function renderSentiment(d) { sentData = d; record(d); scheduleSentChart(); }', ctx);
+    'function renderSentiment(d) { sentSnapshot = sentData = d; record(d); scheduleSentChart(); }', ctx);
   return {ctx, node, requests, timers, frames, rendered, charts};
 }
 const cached = {asOf: '2026-10-12'};
 const ready = {status: 'ready', asOf: '2026-10-13'};
 const scanning = {status: 'scanning', preview: cached};
+const sketch = {status:'index', asOf:'2026-10-13', intraday:true, series:[
+  {date:'2026-10-12', low:9, open:12, close:10, high:15},
+  {date:'2026-10-13', low:10, open:11, close:13, high:16},
+]};
+
+test('冷启动先展示带日期的指数 K 线，确认结果到达再展示统计与交互图', async () => {
+  const {ctx, requests, timers, frames, rendered, charts, node} = fixture();
+  const init = ctx.initSentIfNeeded();
+  requests[0].resolve({status:'scanning', indexPreview:true, waiting:true});
+  await init;
+  assert.equal(requests[1].url, '/api/quant/sentiment?preview=1');
+  requests[1].resolve(sketch);
+  await Promise.resolve();
+  assert.equal(node('sent-sketch').hidden, false);
+  assert.match(node('sent-sketch-title').textContent, /暂不含信号.*2026-10-13.*盘中.*13\.00/);
+  assert.equal(node('sent-sketch-svg').innerHTML.match(/<path/g).length, 4);
+  assert.match(node('sent-bt').textContent, /正在更新/);
+  assert.deepEqual(rendered, []);
+  assert.equal(timers[0].ms, 300);
+  const poll = timers.shift().fn();
+  requests[2].resolve({status:'scanning',waiting:true});
+  await poll;
+  assert.equal(timers[0].ms, 150);
+  const poll2 = timers.shift().fn();
+  requests[3].resolve(ready);
+  await poll2;
+  frames.shift()();
+  assert.equal(node('sent-sketch').hidden, true);
+  assert.deepEqual(charts, [ready.asOf]);
+});
+
+test('迟到的指数预览不覆盖完整结果，也不复用到下一个请求', async () => {
+  const {ctx, requests, timers, node, rendered} = fixture();
+  const init = ctx.initSentIfNeeded();
+  requests[0].resolve({status:'scanning', indexPreview:true, waiting:true});
+  await init;
+  const poll = timers.shift().fn();
+  requests[2].resolve(ready);
+  await poll;
+  requests[1].resolve(sketch);
+  await Promise.resolve();
+  assert.equal(node('sent-sketch').hidden, true);
+  assert.deepEqual(rendered, [ready.asOf]);
+});
 
 test('首次激活才请求，重入复用，预览保留日期并按 300ms 起步轮询', async () => {
   const {ctx, requests, timers, frames, rendered, charts, node} = fixture();
@@ -182,4 +226,30 @@ test('尚未初始化的策略页不覆盖已保存的选择', () => {
   ctx.saveQuantView();
   assert.equal(saved.tab, 'chip');
   assert.equal(saved.strategy, 'ma_cross');
+});
+
+test('休市时服务端确认旧快照仍有效，切回不重复请求或绘制', async () => {
+  const {ctx, requests, rendered} = fixture();
+  const init = ctx.initSentIfNeeded();
+  requests[0].resolve({...ready, generatedAt:'2024-01-01T16:00:00+08:00'});
+  await init;
+  await ctx.initSentIfNeeded();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(rendered, [ready.asOf]);
+});
+
+test('回测列出实际命中分母、广度降级和有效天数，未到期样本不报零命中', () => {
+  const ctx = {};
+  vm.runInNewContext(section('function segBtHTML(', 'function renderSentChart('), ctx);
+  const data = {
+    yangSource:'index_self',
+    backtest:{gold:{count:9,hits:7,hit_prob:77.8,ci:'[45,94]',avg:1}, silver:{count:0},
+      years:3, sample_end:'2026-12-28',coverage:{days:726,breadthDays:0,forceDays:120}},
+    experimental:{},randomBaseline:{days:706,up_prob:51,down_prob:49},
+  };
+  const table = ctx.segBtHTML(data);
+  assert.match(table, /指数自身（降级）.*已收盘 726 日，广度有效 0 日，力道有效 120 日/);
+  assert.match(table, /7\/9/);
+  assert.match(table, /暂无满 20 个交易日的样本/);
+  assert.match(html, /非实盘记录.*最近 20 个交易日尚未到期的信号不计入样本/);
 });

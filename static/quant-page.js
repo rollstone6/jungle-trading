@@ -82,6 +82,9 @@ function bindChartLoader(engine, retryId, ready) {
 const prepareSentChart = bindChartLoader('echarts', 'sent-engine-retry', () => {
     if (sentChartDirty) scheduleSentChart();
 });
+// 用户将要打开大盘时先取绘图库，不提前触发任何行情计算。
+const sentTab = document.querySelector('[data-tab="sentiment"]');
+for (const event of ['pointerenter', 'focus']) sentTab?.addEventListener?.(event, prepareSentChart);
 const prepareLabCharts = bindChartLoader('lightweight', 'lab-engine-retry', drawLabStock);
 
 async function fetchJSON(url, options) {
@@ -171,21 +174,30 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
         if (my !== st.token) return;
         pollUrl = sentiment ? '/api/quant/sentiment?refresh=0&poll=1'
                             : url.replace('refresh=1', 'refresh=0');
+        // 更新失败后的冷却期也可以显示旧图，保留日期和失败提示。
+        if (sentiment && !previewShown && d.preview) {
+            previewShown = true;
+            try {
+                if (!sentSnapshot?.generatedAt || sentSnapshot.generatedAt !== d.preview.generatedAt) renderFn(d.preview);
+            } catch (e) { console.warn('缓存预览无法显示', e); }
+        }
         if (d.status === 'scanning') {
             const secs = Math.round((Date.now() - t0) / 1000);
             if (sentiment) {
-                // 缓存预览只绘制一次，失败时仍保留日期和过期提示。
-                if (!previewShown && d.preview) {
+                if (!previewShown && !sentData && d.indexPreview) {
                     previewShown = true;
-                    try { renderFn(d.preview); }
-                    catch (e) { console.warn('缓存预览无法显示', e); }
+                    fetchJSON('/api/quant/sentiment?preview=1').then(index => {
+                        if (my === st.token && !sentData && index.status === 'index') {
+                            showIndexSketch(index);
+                        }
+                    }).catch(() => {});  // 辅助预览失败时仍等待正式结果。
                 }
                 showSentProgress((d.queued ? '排队中' : '正在更新') + (secs ? ' · 已等待 ' + secs + ' 秒' : '…'));
             } else {
                 meta.textContent = `后台扫描中…已等待 ${secs}s（${est}）` + (d.queued ? ' · 排队中' : '');
             }
             st.timer = setTimeout(step, delay);
-            if (sentiment) delay = Math.min(3000, delay * 2);
+            if (sentiment) delay = d.waiting ? 150 : Math.min(3000, delay * 2);
             return;
         }
         if (d.status === 'error') {
@@ -194,8 +206,14 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
         }
         try {
             if (sentiment && d.status !== 'ready') throw new Error('未收到完整数据');
-            renderFn(d);
-            if (sentiment) document.getElementById('sent-preview').hidden = true;
+            if (!sentiment || !d.generatedAt || d.generatedAt !== sentSnapshot?.generatedAt ||
+                d.expired !== sentSnapshot?.expired) renderFn(d);
+            if (sentiment) {
+                // 休市时服务端可确认较早的快照仍有效，同一版本不重复绘制。
+                const generated = Date.parse(d.generatedAt);
+                sentCheckedAt = Date.now() - generated >= 300000 ? Date.now() : generated;
+                document.getElementById('sent-preview').hidden = true;
+            }
         } catch (e) {
             if (!sentiment) throw e;
             fail('加载失败：' + e.message);
@@ -237,6 +255,28 @@ function setOverviewSelection(settings) {
         if (settings && [...el.options].some(o => o.value === settings[key])) el.value = settings[key];
     }
 }
+function shiftBadge(shift) {
+    return shift?.triggered ? '<span class="shift-badge">上方筹码向主峰集中</span>' : '';
+}
+function shiftCard(x) {
+    const label = '上方筹码向主峰集中（估算）';
+    if (!x?.available) return `<div class="chip-shift">${label} · ${esc(x?.reason || '请重新扫描')}</div>`;
+    const fmt = v => Number(v).toFixed(2);
+    const change = (title, before, after, delta) =>
+        `<div><span>${title}</span> <b>${fmt(before)}% → ${fmt(after)}%</b>
+            <span>${delta > 0 ? '+' : ''}${fmt(delta)} 个百分点</span></div>`;
+    return `<div class="chip-shift">
+        <strong>${label}</strong> ${x.triggered
+            ? `<span class="shift-badge">已触发 · 同步变化 ${fmt(x.strengthPp)} 个百分点</span>`
+            : esc(x.reason)}
+        <p>${esc(x.previousDate)} → ${esc(x.date)} · 换手率 ${fmt(x.turnoverPct)}% · 主峰 ${fmt(x.peak)}（${fmt(x.lower)} – ${fmt(x.upper)}）</p>
+        <div class="shift-compare">
+            ${change('上方', x.aboveBefore, x.aboveNow, x.aboveChange)}
+            ${change('峰内', x.peakBefore, x.peakNow, x.peakChange)}
+        </div>
+        <p>收盘在主峰 ±${Number(x.bandPct)}% 内，上方减少和峰内增加均达到 ${Number(x.thresholdPp)} 个百分点时触发。按此前 ${Number(x.history)} 日换手率估算，无法追踪同一批持仓。</p>
+    </div>`;
+}
 function overviewDetails(s, strategy, mode) {
     const {signal, trend, box, errors = {}} = s;
     const history = signal?.historicalSamples;
@@ -272,8 +312,19 @@ function overviewDetails(s, strategy, mode) {
         ${column('signal', '信号依据', trigger)}
         ${column('trend', '趋势判断', trendInfo)}
         ${column('box', '横向箱体', range)}
-        <div class="overview-links">${links}</div></div>`;
+        ${shiftCard(s.chipShift)}
+        <div class="overview-links">${links}
+            <button type="button" class="link-btn" data-open-chip="${esc(s.symbol)}">查看筹码分布</button>
+        </div></div>`;
 }
+
+overviewEl('rows').addEventListener('click', event => {
+    const symbol = event.target.closest('[data-open-chip]')?.dataset.openChip;
+    const row = symbol && overview.data?.rows?.find(s => s.symbol === symbol);
+    if (!row) return;
+    document.querySelector('#tab-row [data-tab="chip"]').click();
+    showChipDetail(symbol, row.name);
+});
 
 function renderOverviewRows(d) {
     const list = overviewEl('rows');
@@ -290,7 +341,7 @@ function renderOverviewRows(d) {
         const pos = box?.price_position != null ? `箱内 ${box.price_position}%` : '有箱体';
         return `<details data-symbol="${esc(s.symbol)}"${expanded.has(s.symbol) ? ' open' : ''}>
             <summary>
-                <span class="overview-name"><strong>${esc(s.name)}${heldBadge(s.held)}</strong><small>${esc(s.symbol)}</small></span>
+                <span class="overview-name"><strong>${esc(s.name)}${heldBadge(s.held)}</strong><small>${esc(s.symbol)}</small>${shiftBadge(s.chipShift)}</span>
                 <span class="overview-price"><strong>${esc(s.price ?? '—')}</strong><small>${esc(s.date || '暂无日线')}</small></span>
                 ${cell('signal', '信号 · 近 30 天', !!signal, trigger, signal?.date)}
                 ${cell('trend', '趋势过滤', trend?.pass, trend ? (trend.pass ? '通过' : '未过') : '不可用')}
@@ -329,9 +380,10 @@ function renderOverview(d) {
     const labels = {scanning:'扫描中', ready:'扫描完成', stopped:'已停止，仅展示已扫描部分', error:'扫描失败'};
     const scope = market ? '沪深京 A 股及持仓' : '股票池及持仓';
     const meta = d.status === 'idle'
-        ? `${scope} · 同时查看近期信号、趋势和箱体。${market ? '全市场耗时较长，优先扫描持仓，可离开后再查看。' : '点击开始扫描查看结果。'}`
+        ? `${scope} · 同时查看近期信号、趋势、箱体和筹码变化。${market ? '全市场耗时较长，优先扫描持仓，可离开后再查看。' : '点击开始扫描查看结果。'}`
         : [labels[d.status], d.source || scope, `已处理 ${d.processed} / ${d.total} 只`,
             d.processed && `有信号 ${counts.signal} · 趋势通过 ${counts.trend} · 有箱体 ${counts.box} · 三项命中 ${counts.triple}`,
+            d.shiftEligible != null && `上方筹码向主峰集中 ${d.shiftCount} 只（可判定 ${d.shiftEligible} 只）`,
             counts.error && `数据异常 ${counts.error} 只`,
             d.fetchedAt || (d.startedAt && `开始于 ${d.startedAt}`)].filter(Boolean).join(' · ');
     overviewEl('meta').textContent = meta;
@@ -658,7 +710,7 @@ let chipRows = [], chipExtraReady = false;
 function chipRowHTML(s, i) {
     const m = s.metrics;
     return `<tr class="${i >= CHIP_TOP_N ? 'chip-extra' : ''}">
-        <td style="font-weight:600">${esc(s.name)}</td>
+        <td style="font-weight:600">${esc(s.name)}${shiftBadge(s.chipShift)}</td>
         <td class="mono">${esc(s.symbol)}</td>
         <td class="mono">${s.close}</td>
         <td class="mono">${m.peak_price}</td>
@@ -666,6 +718,8 @@ function chipRowHTML(s, i) {
         <td class="mono">${m.conc_70}%</td>
         <td class="mono">${m.peak_ratio}%</td>
         <td><span class="badge ${m.pass ? 'ok' : 'no'}">${m.score}</span></td>
+        <td class="mono" title="${esc(s.chipShift?.reason || s.date || '')}">${s.chipShift?.available ?
+            (s.chipShift.confirmed ? (s.chipShift.triggered ? Number(s.chipShift.strengthPp).toFixed(2) + ' 个百分点' : '未触发') : '待确认') : '缺数据'}</td>
         <td><button type="button" class="link-btn" data-chip-row="${i}">查看分布</button></td>
     </tr>`;
 }
@@ -687,7 +741,7 @@ function renderChip(d) {
         chipExtraReady = chipExpanded;
         document.getElementById('chip-body').innerHTML = total
             ? chipRows.slice(0, shown).map(chipRowHTML).join('')
-            : emptyRow(9, '暂无筹码数据', '点击「重新扫描」计算股票池筹码分布');
+            : emptyRow(10, '暂无筹码数据', '点击「重新扫描」计算股票池筹码分布');
         // 收缩/展开按钮：≤10 只不显示
         const moreBtn = document.getElementById('chip-more');
         const body = document.getElementById('chip-body');
@@ -736,10 +790,37 @@ document.getElementById('chip-more').addEventListener('click', () => {
 });
 document.getElementById('chip-refresh').addEventListener('click', () => loadChip(true));
 document.getElementById('chip-detail-close').addEventListener('click', closeChipDetail);
+document.getElementById('chip-search').addEventListener('submit', event => {
+    event.preventDefault();
+    const symbol = document.getElementById('chip-symbol').value.trim();
+    if (/^[0-9]{6}$/.test(symbol))
+        showChipDetail(symbol, chipRows.find(s => s.symbol === symbol)?.name || '单股');
+});
 
 // ---------- 5. 大盘点金（智能点金） ----------
 let sentInited = false, sentChart = null, sentData = null;
-let sentChartPending = false, sentChartDirty = false;
+let sentChartPending = false, sentChartDirty = false, sentCheckedAt = 0;
+// 行情与完整图表库独立到达。首屏只画指数 K 线，不推算广度、力道或信号。
+function showIndexSketch(d) {
+    const rows = d.series?.slice(-90);
+    if (!rows?.length || rows.some(r => ![r.low,r.high,r.open,r.close].every(Number.isFinite))) return;
+    const hi = Math.max(...rows.map(r => r.high)), lo = Math.min(...rows.map(r => r.low));
+    const y = value => 8 + 180 * (hi - value) / (hi - lo || 1);
+    const step = 720 / rows.length;
+    const bodies = rows.map((r, i) => {
+        const x = (i + .5) * step;
+        return `<g fill="none" stroke="var(--${r.close >= r.open ? 'red' : 'green'})">
+            <path d="M${x} ${y(r.low)} V${y(r.high)}"/>
+            <path stroke-width="${step * .7}" d="M${x} ${y(r.open)} V${r.close === r.open ? y(r.open) + 1 : y(r.close)}"/>
+        </g>`;
+    });
+    const panel = document.getElementById('sent-sketch');
+    const label = d.status === 'index' ? '腾讯指数预览，暂不含信号' : '指数预览';
+    document.getElementById('sent-sketch-title').textContent =
+        `${label} · ${rows[0].date} 至 ${d.asOf}${d.intraday ? '（盘中）' : ''} · ${rows.at(-1).close.toFixed(2)}`;
+    document.getElementById('sent-sketch-svg').innerHTML = bodies.join('');
+    panel.hidden = false;
+}
 function scheduleSentChart() {
     sentChartDirty = true;
     if (!window.echarts || sentChartPending || !document.getElementById('panel-sentiment').classList.contains('active')) return;
@@ -748,10 +829,14 @@ function scheduleSentChart() {
         sentChartPending = false;
         if (!sentData || !document.getElementById('panel-sentiment').classList.contains('active')) return;
         // 预览和新结果同帧到达时只画最新一份，隐藏面板不初始化图表。
+        const sketch = document.getElementById('sent-sketch');
+        const wasHidden = sketch.hidden;
         try {
+            sketch.hidden = true;
             renderSentChart(sentData);
             sentChartDirty = false;
         } catch (error) {
+            sketch.hidden = wasHidden;
             document.getElementById('sent-chart-sub').textContent = '图表绘制失败，点击刷新重试';
             console.warn('大盘图表未能显示', error);
         }
@@ -776,7 +861,7 @@ function initSentIfNeeded() {
         if (sentChartDirty) scheduleSentChart();
         const close = sentData?.intraday ? Date.parse(sentData.asOf + 'T15:00:00+08:00') : Infinity;
         if (sentData?.expired || Date.now() >= close ||
-            (sentData?.generatedAt && Date.now() - Date.parse(sentData.generatedAt) >= 300000)) {
+            (sentData?.generatedAt && Date.now() - sentCheckedAt >= 300000)) {
             return loadSentiment(false);
         }
         return;
@@ -797,6 +882,7 @@ function renderSentiment(payload) {
     const useTrend = document.getElementById('sent-rule').value === 'experimental';
     const d = sentimentView(payload, useTrend);
     sentData = d;
+    if (!window.echarts) showIndexSketch(d);
     // 广度降级横幅：unavailable=退回指数自身口径（显著标注）；stale=沿用旧缓存+截至日
     // provisional=盘中暂定值披露（诚实性红线 t_73d0235d：盘中值不得冒充收盘定稿）
     const bw = document.getElementById('sent-breadth-warn');
@@ -824,6 +910,7 @@ function renderSentiment(payload) {
         `数据截至 <b>${d.asOf}</b>`, d.index, `窗口 <b>${d.series.length}</b> 个交易日`,
         yangTag, useTrend ? '趋势确认（实验）' : '原规则',
         d.intraday ? '盘中行情，收盘后刷新确认信号' : '',
+        d.forceSource === 'none' && !useTrend ? '力道缺失，原规则仅用双重确认' : '',
         d.forcePending && !useTrend ? '当日资金流待补齐，原规则暂停确认' : '',
         d.expired ? '本次计算跨过有效期，请刷新确认最新数据' : '',
     ]);
@@ -907,9 +994,15 @@ function segBtHTML(d) {
             `<td>${isGold ? esc2(r.max_up) + '% / ' + esc2(r.min_up) + '%' : esc2(r.max_down) + '% / ' + esc2(r.min_down) + '%'}</td></tr>`;
     }
     const grp = (t) => `<tr class="grp"><td colspan="5">${t}</td></tr>`;
+    function coverage(window) {
+        const c = window.coverage;
+        if (!c) return '';
+        const basis = d.yangSource === 'hs300_breadth' ? '沪深300广度' : '指数自身（降级）';
+        return `<tr><td colspan="5">阳谱 · ${basis} ｜ 已收盘 ${c.days} 日，广度有效 ${c.breadthDays} 日，力道有效 ${c.forceDays} 日</td></tr>`;
+    }
     let html = `<div class="table-scroll" style="overflow-x:auto"><table class="sent-seg" aria-label="金手指银手指分段回测表">` +
         `<thead><tr><th>口径</th><th>命中/样本</th><th>方向命中率<br><small>金=后20日上涨 / 银=后20日下跌</small></th><th>20日均幅</th><th>最好/最差</th></tr></thead><tbody>` +
-        grp(`近${bt.years}年窗口（截至 ${bt.sample_end}）`) +
+        grp(`近${bt.years}年窗口（截至 ${bt.sample_end}）`) + coverage(bt) +
         row('金手指 · 原规则', g, true) +
         row('└ 双重确认段', g.segments && g.segments.double, true) +
         row('└ 三重确认段', g.segments && g.segments.triple, true) +
@@ -920,7 +1013,7 @@ function segBtHTML(d) {
         row('银手指 · 趋势确认', exp.silver, false) + baseline(rb);
     if (bt.long && bt.long.silver) {
         const lg = bt.long.gold, ls = bt.long.silver, lb = bt.long.baseline || {};
-        html += grp(`近${bt.long.years || 5}年长窗口（两种规则对照）`) +
+        html += grp(`近${bt.long.years || 5}年长窗口（两种规则对照）`) + coverage(bt.long) +
             row('金手指 · 原规则', lg, true) +
             row('银手指 · 原规则', ls, false) +
             row('金手指 · 趋势确认', exp.long.gold, true) +
@@ -1042,7 +1135,7 @@ function scheduleChipChart() {
         chipFrame = false;
         const canvas = document.getElementById('chip-canvas');
         if (!CHIP_LAST || !canvas.clientWidth) return;
-        drawChipChart(CHIP_LAST.dist, CHIP_LAST.close, CHIP_LAST.peak, CHIP_LAST.previous);
+        drawChipChart(CHIP_LAST.dist, CHIP_LAST.close, CHIP_LAST.peak, CHIP_LAST.previous, CHIP_LAST.shift);
         canvas.style.visibility = 'visible';
     });
 }
@@ -1059,6 +1152,7 @@ async function showChipDetail(symbol, name) {
     document.getElementById('chip-detail-title').innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h20 M2 16h20 M2 4v16 M22 4v16 M7 4v4 M17 8v4 M7 16v4 M12 4v4"/></svg> ${esc(name)}（${esc(symbol)}）筹码分布`;
     document.getElementById('chip-detail-sub').textContent = '计算中...';
     document.getElementById('chip-detail-metrics').innerHTML = '';
+    document.getElementById('chip-detail-shift').innerHTML = '';
     box.scrollIntoView({ behavior: 'smooth' });
     try {
         const d = await fetchJSON(`/api/quant/chip/detail?symbol=${encodeURIComponent(symbol)}`,
@@ -1071,12 +1165,13 @@ async function showChipDetail(symbol, name) {
             .map(t => `<span class="sub-item">${t}</span>`).join('');
         const items = [
             ['90%集中度', m.conc_90 + '%'], ['70%集中度', m.conc_70 + '%'],
-            ['主峰占比', m.peak_ratio + '%'], ['峰度', m.kurtosis],
+            ['主峰占比（±2σ）', m.peak_ratio + '%'], ['峰度', m.kurtosis],
             ['偏度', m.skewness], ['中心偏离', m.center_offset + '%'],
         ];
         document.getElementById('chip-detail-metrics').innerHTML = items.map(i =>
             `<div class="detail-item"><div class="k">${i[0]}</div><div class="v">${i[1]}</div></div>`).join('');
-        CHIP_LAST = { dist: d.distribution, close: d.close, peak: m.peak_price, previous: d.previous };
+        document.getElementById('chip-detail-shift').innerHTML = shiftCard(d.chipShift);
+        CHIP_LAST = { dist: d.distribution, close: d.close, peak: m.peak_price, previous: d.previous, shift: d.chipShift };
         scheduleChipChart();
     } catch (e) {
         if (!controller.signal.aborted) document.getElementById('chip-detail-sub').textContent = '加载失败：' + e.message;
@@ -1085,7 +1180,7 @@ async function showChipDetail(symbol, name) {
     }
 }
 
-function drawChipChart(dist, currentPrice, peakPrice, previous = null) {
+function drawChipChart(dist, currentPrice, peakPrice, previous = null, shift = null) {
     const canvas = document.getElementById('chip-canvas');
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth, h = 300;
@@ -1106,13 +1201,20 @@ function drawChipChart(dist, currentPrice, peakPrice, previous = null) {
 
     const T = JTTheme.colors();
     const accent = T.accent;
+    if (shift?.available) {
+        const left = x(Math.max(pMin, shift.lower)), right = x(Math.min(pMax, shift.upper));
+        ctx.fillStyle = JTTheme.toRgba(accent, .13);
+        ctx.fillRect(left, padT, right - left, h - padT - padB);
+    }
     const barW = Math.max(1, (w - padL - padR) / Math.max(dist.length, priorDist.length, 1) / (priorDist.length ? 2 : 1) - 1);
     priorDist.forEach(p => {
         ctx.fillStyle = T.muted;
         ctx.fillRect(x(p.price) - barW - 0.5, y(p.ratio), barW, h - padB - y(p.ratio));
     });
     dist.forEach(p => {
-        ctx.fillStyle = Math.abs(p.price - peakPrice) < (pMax - pMin) * 0.03 ? T.warn : accent;
+        const inBand = shift?.available ? p.price >= shift.lower && p.price <= shift.upper :
+            Math.abs(p.price - peakPrice) < (pMax - pMin) * 0.03;
+        ctx.fillStyle = inBand ? T.warn : accent;
         ctx.fillRect(x(p.price) + (priorDist.length ? 0.5 : -barW / 2), y(p.ratio), barW, h - padB - y(p.ratio));
     });
     if (previous?.metrics?.peak_price != null) {

@@ -27,12 +27,15 @@ _SINA = "https://vip.stock.finance.sina.com.cn/quotes_service/api/"
 _COUNT = _SINA + "json_v2.php/Market_Center.getHQNodeStockCount"
 _LIST = _SINA + "jsonp.php/IO.XSRV2.CallbackList['x']/Market_Center.getHQNodeDataSimple"
 _BARS = "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_=/CN_MarketDataService.getKLineData"
-_TENCENT = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+_TENCENT = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+_TENCENT_LEGACY = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 _SESSION = threading.local()
 _PACE_LOCK = threading.Lock()
 _next_request = 0.0
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _COLUMNS = ["date", "open", "high", "low", "close", "volume"]
+_DAILY_COLUMNS = [*_COLUMNS, "turnover"]
+_QUOTE_ERRORS = (requests.RequestException, KeyError, TypeError, ValueError, IndexError, OverflowError)
 # 当前静态名单已超过五千只。防止少量候选、错误节点或异常计数被当作全 A。
 _MIN_STOCKS = 5000
 logger = logging.getLogger(__name__)
@@ -137,14 +140,41 @@ def market_universe(cancelled=lambda: False) -> tuple[list[dict], dict]:
     return stocks, {"source": "新浪财经 · 沪深京 A 股（含 ST）", "warning": ""}
 
 
+def _turnover(row):
+    # 腾讯 newfqkline 第八列为当日换手率（%），第七列可含分红信息。
+    # 市场间成交量有手/股之别，且流通股本会变，不能用最新股本回推历史。
+    if len(row) < 8 or type(row[7]) not in (str, float, int):
+        return None
+    try:
+        percent = float(row[7])
+    except (ValueError, OverflowError):
+        return None
+    # 零值可能是占位或低于数据源精度，重复交易可使 ETF 换手超过 100%。
+    # 这两种情况均不能作为筹码置换比例，保留缺数而不做截断。
+    return percent / 100 if 0 < percent <= 100 else None
+
+
+def _daily_rows(symbol, url):
+    result = _get(url, param=f"{symbol},day,,,640,qfq").json()
+    if not isinstance(result, dict) or str(result.get("code", 0)) != "0":
+        raise ValueError("腾讯日线不可用")
+    stock = result["data"][symbol]
+    raw = isinstance(stock, dict) and (stock.get("qfqday") or stock.get("day"))
+    if not raw or not all(isinstance(row, list) and len(row) >= 6 for row in raw):
+        raise ValueError("腾讯日线格式异常")
+    return [[a[0], a[1], a[3], a[4], a[2], a[5], _turnover(a) if url == _TENCENT else None]
+            for a in raw]
+
+
 def _fetch_rows(symbol, timeframe):
-    # 与工作台日 K 同口径。腾讯北交所日线只有一根，改用新浪日棒和前复权因子。
-    if timeframe == "1d" and not symbol.startswith("bj"):
-        result = _get(_TENCENT, param=f"{symbol},day,,,640,qfq").json()
-        if str(result.get("code", 0)) != "0":
-            raise ValueError("腾讯日线不可用")
-        stock = result["data"][symbol]
-        return [[a[0], a[1], a[3], a[4], a[2], a[5]] for a in (stock.get("qfqday") or stock["day"])]
+    if timeframe == "1d":
+        try:
+            return _daily_rows(symbol, _TENCENT)
+        except _QUOTE_ERRORS:
+            # 原有源保留信号、趋势、箱体分析，不把缺失换手当成 0。
+            if not symbol.startswith("bj"):
+                return _daily_rows(symbol, _TENCENT_LEGACY)
+    # 旧版腾讯北交所日线只有一根，继续用新浪日棒和前复权因子兜底。
     hourly = timeframe == "60m"
     data = _jsonp(_get(_BARS, symbol=symbol, scale=60 if hourly else 240,
                        ma="no", datalen=1023 if hourly else 640))
@@ -159,13 +189,17 @@ def _fetch_rows(symbol, timeframe):
             raise ValueError("前复权因子不完整")
         for row, factor in zip(rows, aligned):
             row[1:5] = [float(value) / factor for value in row[1:5]]
+            row.append(None)
     return rows
 
 
 def _frame(rows, timeframe):
     if not rows or not isinstance(rows, list):
         raise ValueError("无行情")
-    frame = pd.DataFrame(rows, columns=_COLUMNS)
+    frame = pd.DataFrame(rows, columns=_DAILY_COLUMNS if timeframe == "1d" else _COLUMNS)
+    if timeframe == "1d":
+        rates = pd.to_numeric(frame["turnover"], errors="coerce").astype(float)
+        frame["turnover"] = rates.where((rates > 0) & (rates <= 1))
     dates = pd.to_datetime(frame["date"], errors="raise")
     # 来源错把日线作为小时线时必须报缺失，不能把两者混作同周期。
     if timeframe == "60m":
@@ -207,12 +241,14 @@ def _save(path, slot, rows):
 
 
 def load_bars(symbol: str, timeframe: str, refresh: bool) -> pd.DataFrame:
-    """只请求指定周期，盘中每 15 分钟一档，开盘和收盘跨档，不用旧数据兜底。"""
+    """日线 turnover 为 (0,1] 的逐日换手比例，缺失为 NaN。分钟线不填换手。"""
     if timeframe not in ("1d", "60m"):
         raise ValueError("仅支持日线和 60 分钟线")
     ticker = _symbol(symbol)
     path = Path(cache.CACHE_DIR) / "overview" / f"{ticker}_{timeframe}.json.gz"
     slot = _slot(datetime.now(_SHANGHAI))
+    if timeframe == "1d":
+        slot = "turnover-v1:" + slot  # 旧日线只有六列，不复用旧缓存。
     if cache.ENABLE_DISK_CACHE and not refresh:
         try:
             with gzip.open(path, "rb") as f:
@@ -224,8 +260,8 @@ def load_bars(symbol: str, timeframe: str, refresh: bool) -> pd.DataFrame:
     try:
         rows = _fetch_rows(ticker, timeframe)
         frame = _frame(rows, timeframe)
-    except (requests.RequestException, KeyError, ValueError, TypeError, IndexError):
-        return pd.DataFrame(columns=_COLUMNS)
+    except _QUOTE_ERRORS:
+        return pd.DataFrame(columns=_DAILY_COLUMNS if timeframe == "1d" else _COLUMNS)
     if cache.ENABLE_DISK_CACHE:
         try:
             _save(path, slot, rows)
