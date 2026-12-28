@@ -435,9 +435,6 @@ async def index(request: Request, _session: None = Depends(require_session)):
     positions = calc_volatility_watch(positions)
     positions = build_tech_pills(positions)
     positions = calc_risk(positions)
-    # 风险提醒优先显示高风险标的，清单单独按实际仓位排序。
-    _lv = {"高": 0, "中": 1, "低": 2}
-    positions.sort(key=lambda p: (_lv.get(p.get("risk_level", "低"), 3), -p.get("weight", 0)))
     summary = get_summary(positions, account)
     holdings = []
     for p in positions:
@@ -459,11 +456,6 @@ async def index(request: Request, _session: None = Depends(require_session)):
     }))}
     for p in holdings:
         p["list_weight_rank"] = ranks.get(p["list_weight_rank"])
-    alerts = [
-        {"code": p["code"], "name": p["name"], "text": p["badge"],
-         "detail": p["risk_notes"][0]["text"] if p.get("risk_notes") else ""}
-        for p in positions if p.get("risk_level") == "高"
-    ]
 
     # 首屏只回答「今天有什么变化」：三组证据入口，不把缺数当 0，不直接给交易指令。
     # 缓存报价继续显示在清单里，但不能把上次的涨跌算成今天的新变化。
@@ -495,9 +487,8 @@ async def index(request: Request, _session: None = Depends(require_session)):
                               "detail": "；".join(reasons),
                               "cost_missing": p["cost_missing"] and p["quantity"] > 0})
     risk_reviews = [
-        {"code": p["code"], "name": p["name"],
-         "detail": p["risk_notes"][0]["text"] if p.get("risk_notes") else p["badge"]}
-        for p in positions if p.get("risk_level") == "高"
+        {"code": p["code"], "name": p["name"], "detail": p["risk_summary"]}
+        for p in holdings if p["risk_level"] == "高"
     ]
 
     # Get report info
@@ -510,7 +501,6 @@ async def index(request: Request, _session: None = Depends(require_session)):
         {
             "request": request,
             "holdings": holdings,
-            "risk_alerts": alerts,
             "today_changes": changes,
             "data_gaps": data_gaps,
             "risk_reviews": risk_reviews,

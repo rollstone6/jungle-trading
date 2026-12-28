@@ -100,10 +100,24 @@ def test_ssr_orders_by_numeric_weight_without_prioritizing_risk(holdings):
     html = render(holdings)
     result = Holdings(html)
     assert list(result.rows) == ['600007', '600006', '600002', '600003', '600001', '600004', '600005']
-    assert re.search(r'class="alert-band" href="#pos-600001"', html)
     assert set(result.charts) == set(result.rows)
     assert set(result.charts.values()) == {None}
     assert len(result.headers) == 6
+
+
+def test_header_and_compact_sort_controls_have_matching_fields(holdings):
+    seed(holdings)
+    html = render(holdings)
+    rows = Holdings(html).rows
+    options = html.split('id="holdings-sort"', 1)[1].split('</select>', 1)[0]
+    fields = {'name', 'code', 'weight', 'price', 'change', 'risk'}
+    assert set(re.findall(r'<option value="(\w+)"', options)) == fields
+    assert set(re.findall(r'data-holdings-order="(\w+)"', html)) == fields
+    assert 'data-holdings-direction' in html
+    assert all({f'data-{key}' for key in fields} <= row.keys() for row in rows.values())
+    assert rows['600001']['data-risk'] == '高'
+    assert rows['600007']['data-price'] == '10.001'
+    assert rows['600005']['data-price'] == ''
 
 
 def test_home_omits_amounts_and_returns_even_from_attributes(holdings):
@@ -301,3 +315,30 @@ def test_regime_rechecks_close_weekend_and_current_pool(holdings, monkeypatch, t
     assert len(snapshot(5, 16)['stocks']) == 1
     monkeypatch.setattr(market, 'fetch_kline_tencent', minute)
     assert snapshot(5, 16, 1)['stale']
+
+
+def test_home_shows_actual_risk_reason_without_turning_ma20_into_a_task(holdings):
+    seed(holdings)
+    with closing(holdings.db.get_db()) as conn, conn:
+        conn.execute("UPDATE positions SET ma20=16.276 WHERE code IN ('600001', '600003')")
+    html = render(holdings)
+    assert 'alert-band' not in html and '项待处理' not in html and '趋势需要防守' not in html
+    section = html.split('id="triage-risk-title"', 1)[1].split('</section>', 1)[0]
+    assert 'href="#pos-600001"' in section and '触及持仓风控线' in section
+    assert '600003' not in section and '20 日线' not in section
+    detail = html.split('id="holding-detail-600001"', 1)[1].split('</tr>', 1)[0]
+    assert '现价低于 20 日线 16.276' in detail
+
+
+def test_review_summary_only_uses_conditions_that_set_high_risk():
+    from app.services.portfolio import calc_risk
+
+    position = dict(weight=40, pnl_pct=-10, latest_price=10, ma20=12, resistance=11, support=9)
+    normal, concentrated, upper, lower = calc_risk([
+        position, {**position, "weight": 40.1},
+        {**position, "latest_price": 11}, {**position, "latest_price": 9},
+    ])
+    assert normal["risk_level"] == "中" and not normal["risk_summary"]
+    assert all(item["risk_level"] == "高" for item in (concentrated, upper, lower))
+    assert "仓位超过 40%" in concentrated["risk_summary"]
+    assert "前高 11" in upper["risk_summary"] and "前低 9" in lower["risk_summary"]

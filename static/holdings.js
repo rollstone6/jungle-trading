@@ -10,8 +10,13 @@
   const count = root.querySelector('[data-holdings-count]');
   const rows = [...root.querySelectorAll('.holdings-row')];
   const filters = [...root.querySelectorAll('.regime-filter .rf-btn')];
-  const sortKeys = ['weight', 'change'];
-  const headers = sortKeys.map(key => [key, root.querySelector('#holdings-h-' + key)]);
+  const direction = root.querySelector('[data-holdings-direction]');
+  const headers = new Map([...root.querySelectorAll('[data-holdings-order]')]
+    .map(button => [button.dataset.holdingsOrder, button]));
+  const columnHeads = new Set([...headers.values()].map(btn => btn.closest('th')));
+  const nameOrder = new Intl.Collator('zh-CN', { numeric: true });
+  const defaultAsc = key => key === 'name' || key === 'code';
+  let ascending = false;
   const byAnchor = new Map(rows.map(row => ['#' + row.id, row]));
   const filterKey = 'jungle-rf-filter-v1';
   const controlsKey = 'jungle-holdings-controls-v1';
@@ -22,10 +27,13 @@
     if (filters.some(btn => btn.dataset.filter === saved)) regime = saved;
     const controls = JSON.parse(localStorage.getItem(controlsKey) || '{}');
     if (typeof controls.query === 'string') search.value = controls.query;
-    sort.value = sortKeys.includes(controls.sort) ? controls.sort : 'weight';
+    if (headers.has(controls.sort)) {
+      sort.value = controls.sort;
+      ascending = typeof controls.ascending === 'boolean' ? controls.ascending : defaultAsc(sort.value);
+    }
   } catch (_) { /* Storage can be unavailable or contain an old value. */ }
   function saveControls() {
-    try { localStorage.setItem(controlsKey, JSON.stringify({ query: search.value, sort: sort.value })); }
+    try { localStorage.setItem(controlsKey, JSON.stringify({ query: search.value, sort: sort.value, ascending })); }
     catch (_) { /* Optional persistence. */ }
   }
 
@@ -73,19 +81,39 @@
     const key = sort.value;
     const value = row => {
       const raw = row.dataset[key];
+      if (key === 'name' || key === 'code') return raw || null;
+      if (key === 'risk') return ({ 高: 3, 中: 2, 低: 1 })[raw] ?? null;
       return raw && Number.isFinite(Number(raw)) ? Number(raw) : null;
     };
     const ordered = [...rows].sort((a, b) => {
       const x = value(a), y = value(b);
       if (x === null && y !== null) return 1;
       if (y === null && x !== null) return -1;
-      return (y - x) || a.dataset.code.localeCompare(b.dataset.code);
+      const diff = x === null ? 0 : typeof x === 'string' ? nameOrder.compare(x, y) : x - y;
+      return (ascending ? diff : -diff) || a.dataset.code.localeCompare(b.dataset.code);
     });
     table.append(...ordered.map(row => row.parentElement));
-    for (const [field, header] of headers) {
-      if (field === key) header.setAttribute('aria-sort', 'descending');
-      else header.removeAttribute('aria-sort');
+    table.classList.toggle('by-risk', key === 'risk');
+    // 名称和代码共享表头，箭头只标记实际生效的字段。
+    for (const col of columnHeads) col.removeAttribute('aria-sort');
+    const active = headers.get(key);
+    const order = ascending ? 'ascending' : 'descending';
+    active.closest('th').setAttribute('aria-sort', order);
+    direction.textContent = ascending ? '↑ 升序' : '↓ 降序';
+    direction.setAttribute('aria-label', active.textContent + (ascending ? '升序，切换为降序' : '降序，切换为升序'));
+    for (const [field, button] of headers) {
+      const nextAsc = field === key ? !ascending : defaultAsc(field);
+      button.setAttribute('aria-label', '按' + button.textContent + (nextAsc ? '升序排列' : '降序排列'));
+      if (button === active) button.setAttribute('data-order', order);
+      else button.removeAttribute('data-order');
     }
+  }
+
+  function setSort(key, asc) {
+    sort.value = key;
+    ascending = asc;
+    sortRows();
+    saveControls();
   }
 
   function revealAnchor(hash) {
@@ -133,7 +161,12 @@
     saveControls();
     renderFilters();
   });
-  sort.addEventListener('change', () => { saveControls(); sortRows(); });
+  sort.addEventListener('change', () => setSort(sort.value, defaultAsc(sort.value)));
+  direction.addEventListener('click', () => setSort(sort.value, !ascending));
+  for (const [key, button] of headers) {
+    button.hidden = false;
+    button.addEventListener('click', () => setSort(key, key === sort.value ? !ascending : defaultAsc(key)));
+  }
   document.addEventListener('jt-holdings-regime', renderFilters);
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -150,6 +183,6 @@
   table.classList.add('holdings-enhanced');
   root.querySelector('[data-holdings-controls]').hidden = false;
   renderFilters();
-  if (sort.value !== 'weight') sortRows();
+  sortRows();
   revealAnchor(location.hash);
 })();

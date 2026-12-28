@@ -249,17 +249,20 @@ def calc_risk(positions: list[dict]) -> list[dict]:
         def add_note(text: str, tone: str):
             notes.append({"text": text, "tone": tone})
         tech_watch = False   # 靠近边界 → 至少"中"
-        tech_break = False   # 破位/创新高 → 高危或强信号
+        # 首页只概括实际触发高风险的条件。其他技术观察留在单只持仓的详情中。
+        high_risk_reasons = []
         # High concentration
         if p.get("weight", 0) > 40:
+            high_risk_reasons.append("单只仓位超过 40%")
             add_note(f"单只标的仓位约 {p['weight']:.1f}%，超过 40% 风控线", "neutral")
 
         # Below MA20
         if 0 < p["latest_price"] < p["ma20"]:
-            add_note(f"现价低于 20 日线 {p['ma20']}，趋势需要防守", "bear")
+            add_note(f"现价低于 20 日线 {p['ma20']}", "bear")
 
         # Large loss
         if (p.get("pnl_pct") or 0) < -10:
+            high_risk_reasons.append("触及持仓风控线")
             add_note("触发持仓风险复查，补仓前需另行核实趋势与仓位依据", "bear")
 
         # 波段压力/支撑位判断：60日前高/前低为强边界，20日高低点为近端边界（均不含今日K线）
@@ -268,13 +271,13 @@ def calc_risk(positions: list[dict]) -> list[dict]:
         res20, sup20 = p.get("resistance_20") or 0, p.get("support_20") or 0
         if price > 0 and res > 0 and sup > 0:
             if price >= res:
-                tech_break = True
+                high_risk_reasons.append(f"现价达到或超过前高 {res:g}")
                 add_note(f"已放量突破 60 日前高 {res:.2f}，打开上行空间，回踩不破可持，滞涨注意止盈", "bull")
             elif price >= res20 > 0 and (res20 - price) / price * 100 <= 1.5:
                 tech_watch = True
                 add_note(f"贴近 20 日压力位 {res20:.2f}，上方 60 日前高 {res:.2f}，冲高乏力注意分批止盈", "bear")
             if price <= sup:
-                tech_break = True
+                high_risk_reasons.append(f"现价达到或低于前低 {sup:g}")
                 add_note(f"现价 {price:.2f} 跌破 60 日支撑位 {sup:.2f} 并创新低，触发破位复查", "bear")
             elif sup20 > 0 and price <= sup20 * 1.025:
                 tech_watch = True
@@ -295,7 +298,8 @@ def calc_risk(positions: list[dict]) -> list[dict]:
                     add_note(f"距下方 60 日抄底支撑位 {sup:.2f} 仅 {ds:.1f}%，缩量企稳可轻仓试错，跌破即离场", "bull")
 
         # Determine risk level
-        if p.get("weight", 0) > 40 or (p.get("pnl_pct") or 0) < -10 or tech_break:
+        p["risk_summary"] = "，".join(high_risk_reasons)
+        if high_risk_reasons:
             p["risk_level"] = "高"
         elif p.get("weight", 0) > 20 or (p.get("pnl_pct") or 0) < -5 or tech_watch:
             p["risk_level"] = "中"

@@ -3048,35 +3048,6 @@ h1 svg.ic, h2 svg.ic, h3 svg.ic { width: 1.05em; height: 1.05em; }
 .link-btn:hover { opacity: 0.85; text-decoration: underline; }
 .scan-btn:hover { filter: brightness(1.06); }
 
-/* 待处理事项 alert 带（P1-6 注意力入口，peak-end 收尾） */
-.alert-band {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 14px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: rgba(var(--red-rgb), 0.06);
-  border: 1px solid rgba(var(--red-rgb), 0.32);
-  color: var(--tint-red-fg);
-  font-size: 13px;
-  text-decoration: none;
-  line-height: 1.4;
-}
-.alert-band:hover { background: rgba(var(--red-rgb), 0.10); }
-.alert-band .alert-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--red, var(--red));
-  flex-shrink: 0;
-  animation: jt-pulse 1.6s ease-in-out infinite;
-}
-@keyframes jt-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(var(--red-rgb), 0.35); }
-  50% { box-shadow: 0 0 0 5px rgba(var(--red-rgb), 0); }
-}
-.alert-band .alert-sep { opacity: 0.5; }
-.alert-band .alert-go { margin-left: auto; font-weight: 600; white-space: nowrap; }
-
 /* 移动端快捷导航（P1-6：导航不再沉在 3000px 之后） */
 .mobile-quicknav {
   display: flex;
