@@ -41,6 +41,7 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   const root = new Element();
   const search = new Element();
   const sort = new Element();
+  const direction = new Element();
   const controls = new Element();
   const clear = new Element();
   const empty = new Element();
@@ -52,15 +53,15 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   search.focus = () => { doc.activeElement = search; search.focused = true; };
   const ids = new Map();
   const presets = [
-    ['600006', '主仓', '中性', '3', '2'],
-    ['600002', '同仓甲', '趋势型', '2', '1'],
-    ['600003', '同仓乙', '区间型', '2', '0'],
-    ['600001', '低仓高风险', '趋势型', '1', '-2'],
-    ['600005', '零仓', '中性', '0', '0'],
-    ['600004', '未报价', '中性', '', ''],
+    ['600006', '主仓', '中性', '3', '2', '9.993', '中'],
+    ['600002', '同仓甲', '趋势型', '2', '1', '10', '中'],
+    ['600003', '同仓乙', '区间型', '2', '0', '10.001', '低'],
+    ['600001', '低仓高风险', '趋势型', '1', '-2', '10', '高'],
+    ['600005', '零仓', '中性', '0', '0', '102', '低'],
+    ['600004', '未报价', '中性', '', '', '', '低'],
   ];
-  const rows = presets.map(([code, name, regime, weight, change]) => {
-    const tr = new Element({ code, name, regime, weight, change });
+  const rows = presets.map(([code, name, regime, weight, change, price, risk]) => {
+    const tr = new Element({ code, name, regime, weight, change, price, risk });
     const group = new Element();
     const detail = new Element();
     const toggle = new Element();
@@ -93,20 +94,30 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
     return btn;
   });
   sort.value = 'weight';
-  const headers = ['weight', 'change'].map(key => {
+  const headers = ['weight', 'change', 'price', 'symbol', 'status'].map(key => {
     const header = new Element();
     ids.set('holdings-h-' + key, header);
     return header;
   });
   headers[0].setAttribute('aria-sort', 'descending');
+  const order = {};
+  for (const [key, title, col] of [['weight', '仓位', 0], ['change', '日涨跌', 1], ['price', '最新价', 2],
+                                   ['name', '名称', 3], ['code', '代码', 3], ['risk', '风险', 4]]) {
+    const btn = new Element({ holdingsOrder: key });
+    btn.textContent = title;
+    btn.closest = selector => selector === 'th' ? headers[col] : null;
+    order[key] = btn;
+  }
   const allRows = rows.map(({ tr }) => tr);
   table.groups = rows.map(({ group }) => group);
   table.append = (...groups) => {
     table.groups = [...table.groups.filter(g => !groups.includes(g)), ...groups];
   };
-  root.querySelectorAll = key => key === '.regime-filter .rf-btn' ? buttons : allRows;
+  root.querySelectorAll = key => key === '.regime-filter .rf-btn' ? buttons :
+    key === '[data-holdings-order]' ? Object.values(order) : allRows;
   root.children = new Map([
     ['.holdings-table', table], ['#holdings-search', search], ['#holdings-sort', sort],
+    ['[data-holdings-direction]', direction],
     ['[data-holdings-controls]', controls], ['[data-holdings-clear]', clear],
     ['[data-holdings-no-match]', empty], ['[data-holdings-count]', count],
   ]);
@@ -134,7 +145,7 @@ function fixture(saved = 'all', initialHash = '', savedControls = null) {
   const app = fs.readFileSync('static/app.js', 'utf8');
   vm.runInContext(app.slice(app.indexOf('async function loadHoldingBadges'), app.indexOf('\nloadHoldingBadges();')), context);
   return {
-    rows, search, sort, buttons, clear, root, doc, win, empty, count, headers, fetches, location, localStorage,
+    rows, search, sort, direction, order, buttons, clear, root, doc, win, empty, count, headers, fetches, location, localStorage,
     refresh(regimeByCode) {
       const refresh = context.loadHoldingBadges();
       assert.ok(pending, 'existing regime loader must request its API');
@@ -171,6 +182,56 @@ test('sorts by position rank and daily change, preserves zero, stable code ties,
   assert.deepEqual(f.fetches, []);
 });
 
+test('headers and mobile order toggle stay in sync and missing numeric values always sort last', () => {
+  const f = fixture();
+  f.order.weight.fire('click');
+  assert.equal(f.direction.textContent, '↑ 升序');
+  assert.deepEqual(f.visible(), ['600005','600001','600002','600003','600006','600004']);
+  f.order.price.fire('click');
+  assert.equal(f.sort.value, 'price');
+  assert.equal(f.direction.textContent, '↓ 降序');
+  assert.deepEqual(f.visible(), ['600005','600003','600001','600002','600006','600004']);
+  f.direction.fire('click');
+  assert.deepEqual(f.visible(), ['600006','600001','600002','600003','600005','600004']);
+  assert.equal(f.order.price.getAttribute('data-order'), 'ascending');
+  assert.equal(f.headers[2].getAttribute('aria-sort'), 'ascending');
+  assert.equal(f.headers.filter(h => h.getAttribute('aria-sort')).length, 1);
+  f.sort.value = 'change'; f.sort.fire('change');
+  f.order.change.fire('click');
+  assert.deepEqual(f.visible(), ['600001','600003','600005','600002','600006','600004']);
+  const saved = JSON.parse(f.localStorage.get('jungle-holdings-controls-v1'));
+  assert.deepEqual(saved, { query: '', sort: 'change', ascending: true });
+  const reload = fixture('all', '', saved);
+  assert.deepEqual(reload.visible(), f.visible());
+  assert.equal(reload.direction.textContent, '↑ 升序');
+  assert.deepEqual(f.fetches, []);
+});
+
+test('name and code share one sortable header and risk follows actual levels', () => {
+  const f = fixture();
+  f.order.name.fire('click');
+  assert.deepEqual(f.visible(), ['600001','600005','600002','600003','600004','600006']);
+  assert.equal(f.headers[3].getAttribute('aria-sort'), 'ascending');
+  f.order.name.fire('click');
+  assert.equal(f.visible()[0], '600006');
+  f.order.code.fire('click');
+  assert.deepEqual(f.visible(), ['600001','600002','600003','600004','600005','600006']);
+  assert.equal(f.order.code.getAttribute('data-order'), 'ascending');
+  assert.equal(f.order.name.getAttribute('data-order'), null);
+  assert.equal(f.headers[3].getAttribute('aria-sort'), 'ascending');
+  f.order.code.fire('click');
+  assert.equal(f.visible()[0], '600006');
+  f.sort.value = 'risk'; f.sort.fire('change');
+  assert.equal(f.root.querySelector('.holdings-table').classList.contains('by-risk'), true);
+  assert.deepEqual(f.visible(), ['600001','600002','600006','600003','600004','600005']);
+  f.direction.fire('click');
+  assert.deepEqual(f.visible(), ['600003','600004','600005','600002','600006','600001']);
+  assert.equal(f.headers[3].getAttribute('aria-sort'), null);
+  assert.equal(f.headers[4].getAttribute('aria-sort'), 'ascending');
+  f.order.weight.fire('click');
+  assert.equal(f.root.querySelector('.holdings-table').classList.contains('by-risk'), false);
+});
+
 test('old profit sort preference falls back to weight without losing the query', () => {
   const f = fixture('all', '', { query: '同仓', sort: 'pnl' });
   assert.equal(f.sort.value, 'weight');
@@ -189,7 +250,7 @@ test('restores search and sort, then saves both controls when they change', () =
   f.search.value = '60000'; f.search.fire('input');
   f.sort.value = 'weight'; f.sort.fire('change');
   assert.deepEqual(JSON.parse(f.localStorage.get('jungle-holdings-controls-v1')),
-    { query: '60000', sort: 'weight' });
+    { query: '60000', sort: 'weight', ascending: false });
   f.clear.fire('click');
   assert.deepEqual(f.visible(), ['600006', '600002', '600003', '600001', '600005', '600004']);
 });

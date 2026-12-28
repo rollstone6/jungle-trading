@@ -3,6 +3,9 @@
 {%- endmacro %}
 {% macro tone(value) -%}{% if value is not none %}{% if value > 0 %}gain{% elif value < 0 %}loss{% endif %}{% endif %}{%- endmacro %}
 {% macro sort_value(value) -%}{{ value if value is not none else '' }}{%- endmacro %}
+{% macro sort_header(key, label) -%}
+    <span class="holdings-sort-label">{{ label }}</span><button type="button" data-holdings-order="{{ key }}" hidden>{{ label }}</button>
+{%- endmacro %}
 {% macro rpill(item) %}
     {% if item.glow %}
         {% set col = '239,68,68' if item.glow.side == 'up' else '34,197,94' %}
@@ -28,11 +31,18 @@
         <div class="holdings-fields">
             <label for="holdings-search">搜索持仓</label>
             <input id="holdings-search" type="search" placeholder="名称或代码" autocomplete="off" spellcheck="false">
-            <label for="holdings-sort">降序排列</label>
-            <select id="holdings-sort">
-                <option value="weight">仓位</option>
-                <option value="change">日涨跌</option>
-            </select>
+            <label for="holdings-sort">排序方式</label>
+            <div class="holdings-sort-controls">
+                <select id="holdings-sort">
+                    <option value="weight">仓位</option>
+                    <option value="change">日涨跌</option>
+                    <option value="price">最新价</option>
+                    <option value="name">名称</option>
+                    <option value="code">代码</option>
+                    <option value="risk">风险</option>
+                </select>
+                <button type="button" data-holdings-direction>↓ 降序</button>
+            </div>
         </div>
         <div class="holdings-filters">
             <div class="regime-filter" role="group" aria-label="按走势分类筛选持仓">
@@ -50,11 +60,11 @@
     <table class="holdings-table" aria-labelledby="positions-title" role="table">
         <thead role="rowgroup">
             <tr role="row">
-                <th id="holdings-h-symbol" scope="col" role="columnheader">标的</th>
-                <th id="holdings-h-price" scope="col" role="columnheader" class="holdings-num">最新价</th>
-                <th id="holdings-h-change" scope="col" role="columnheader" class="holdings-num">日涨跌</th>
-                <th id="holdings-h-weight" scope="col" role="columnheader" class="holdings-num" aria-sort="descending">仓位</th>
-                <th id="holdings-h-status" scope="col" role="columnheader">走势 / 风险</th>
+                <th id="holdings-h-symbol" scope="col" role="columnheader">{{ sort_header('name', '名称') }} / {{ sort_header('code', '代码') }}</th>
+                <th id="holdings-h-price" scope="col" role="columnheader" class="holdings-num">{{ sort_header('price', '最新价') }}</th>
+                <th id="holdings-h-change" scope="col" role="columnheader" class="holdings-num">{{ sort_header('change', '日涨跌') }}</th>
+                <th id="holdings-h-weight" scope="col" role="columnheader" class="holdings-num" aria-sort="descending">{{ sort_header('weight', '仓位') }}</th>
+                <th id="holdings-h-status" scope="col" role="columnheader">走势 / {{ sort_header('risk', '风险') }}</th>
                 <th id="holdings-h-actions" scope="col" role="columnheader">操作</th>
             </tr>
         </thead>
@@ -65,14 +75,17 @@
         <tbody role="rowgroup">
             <tr class="holdings-row" role="row" tabindex="-1" id="pos-{{ pos.code }}"
                 data-code="{{ pos.code }}" data-name="{{ pos.name }}" data-regime="{{ regime }}"
+                data-price="{{ sort_value(pos.list_price) }}" data-risk="{{ pos.risk_level }}"
                 data-weight="{{ sort_value(pos.list_weight_rank) }}" data-change="{{ sort_value(pos.list_change) }}">
                 <th id="holding-name-{{ pos.code }}" headers="holdings-h-symbol" scope="row" role="rowheader" class="holdings-symbol">
                     <strong>{{ pos.name }}</strong>
                     <small>{{ pos.code }}{% if pos.sector %}<span class="holdings-desktop"> · {{ pos.sector }}</span>{% endif %}</small>
-                    {% if risk == 'high' %}<span class="holdings-mobile holdings-risk high">风险高</span>{% endif %}
+                    <span class="holdings-mobile holdings-risk {{ risk }}">风险{{ pos.risk_level }}</span>
                 </th>
                 <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-price" class="holdings-num holdings-price">
-                    {% if price_missing %}<span class="holdings-muted" title="未收到报价">未收到报价</span>{% else %}{{ number(pos.list_price, '{:.3f}') }}{% endif %}
+                    {% if price_missing %}
+                    <span class="holdings-muted" title="未收到报价"><span class="holdings-desktop">未收到报价</span><span class="holdings-mobile">未报价</span></span>
+                    {% else %}{{ number(pos.list_price, '{:.3f}') }}{% endif %}
                 </td>
                 <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-change" class="holdings-num holdings-change {{ tone(pos.list_change) }}">{{ number(pos.list_change, '{:+.2f}' if pos.list_change else '{:.2f}', '%') }}</td>
                 <td role="cell" headers="holding-name-{{ pos.code }} holdings-h-weight" class="holdings-num holdings-weight">
