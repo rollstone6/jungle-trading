@@ -27,6 +27,8 @@ from app.quant.config import STOCK_LIST, StrategyConfig
 from app.quant.data import load_real_data
 from app.quant.strategies import STRATEGY_REGISTRY
 from app.quant.utils import BoxDetector, ChipDistributionAnalyzer, TrendFilter
+from app.services import overview_market
+from app.services.chip_shift import compare_chips, unavailable
 
 logger = logging.getLogger(__name__)
 
@@ -570,6 +572,7 @@ class OverviewEvaluator:
         self.cfg = StrategyConfig(signal_timeframe="1d")
         self.trend = TrendFilter(StrategyConfig())
         self.box = BoxDetector(self.cfg)
+        self.chips = ChipDistributionAnalyzer(self.cfg)
         self.intraday = _TIMEFRAME_BY_STRATEGY.get(strategy) == "60m"
         self.min_bars = {
             "breakout": self.cfg.box_bars + 11,
@@ -607,9 +610,15 @@ class OverviewEvaluator:
         bars, missing = _overview_bars(daily, self.end)
         if bars is None:
             errors.update(trend=missing, box=missing)
+            row["chipShift"] = unavailable(missing)
         else:
             row["price"] = float(bars["close"].iat[-1])
             row["date"] = str(bars["date"].iat[-1])[:10]
+            try:
+                row["chipShift"] = compare_chips(bars, self.chips)[0]
+            except Exception:
+                logger.debug("综合扫描筹码比较异常 %s", stock["symbol"], exc_info=True)
+                row["chipShift"] = unavailable("筹码比较失败")
             try:
                 trend = self.trend.filter_stock(bars, mode=self.mode)
                 if not trend["detail"]:
@@ -650,10 +659,30 @@ class OverviewEvaluator:
 # 4. 筹码分布
 # ----------------------------------------------------------------------
 
+def _chip_snapshot(df, analyzer):
+    shift, pair = compare_chips(df, analyzer)
+    # 缺换手时允许画原有的近似分布，但不生成迁移信号。
+    if pair is None:
+        prices, dist = analyzer.calc_chip_distribution(df)
+        previous = None
+    else:
+        prices, previous, dist = pair
+    if prices is None:
+        raise ValueError("筹码分布计算失败（数据不足）")
+    metrics = analyzer.calc_concentration(prices, dist)
+    metrics["pass"] = analyzer._check_filter(metrics)
+    return metrics, shift, prices, dist, previous
+
+
+def _chip_daily(symbol, refresh=False):
+    df = overview_market.load_bars(symbol, "1d", refresh)
+    return _fetch_daily(symbol) if df.empty else df
+
+
 def scan_chip(refresh: bool = False, full: bool = False) -> dict:
     """池/全市场筹码集中度扫描，按评分降序。"""
     scope = "market" if full else "pool"
-    cache_key = f"chip_{scope}"
+    cache_key = f"chip_v2_{scope}"
     if not refresh:
         cached = _load_cache(cache_key)
         if cached:
@@ -661,8 +690,21 @@ def scan_chip(refresh: bool = False, full: bool = False) -> dict:
 
     pool, scope = _resolve_pool(full)
     analyzer = ChipDistributionAnalyzer(StrategyConfig())
-    results = analyzer.scan_stocks(pool, max_workers=MAX_WORKERS,
-                                   print_detail=False)
+    def work(stock):
+        try:
+            df = _chip_daily(stock["symbol"], refresh)
+            if df is None or df.empty:
+                return None
+            metrics, shift, *_ = _chip_snapshot(df, analyzer)
+            return {"symbol": stock["symbol"], "name": stock["name"], "close": df["close"].iat[-1],
+                    "date": str(df["date"].iat[-1])[:10], "metrics": metrics, "chipShift": shift}
+        except Exception:
+            logger.debug("筹码分布计算失败 %s", stock["symbol"], exc_info=True)
+            return None
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        results = [r for r in executor.map(work, pool) if r is not None]
+    results.sort(key=lambda r: (-r["metrics"]["score"], r["symbol"]))
     if scope == "market":
         # 全市场扫描后清掉本次加载的日线内存缓存（磁盘缓存保留）
         for s in pool:
@@ -680,26 +722,28 @@ def scan_chip(refresh: bool = False, full: bool = False) -> dict:
     return payload
 
 
-def chip_detail(symbol: str) -> dict:
+def live_chip_detail(symbol: str) -> dict:
+    return chip_detail(symbol, _chip_daily(symbol))
+
+
+def chip_detail(symbol: str, df=None) -> dict:
     """单股筹码分布明细（用于网页画图）：分布曲线 + 指标 + 近期收盘。"""
-    df = _fetch_daily(symbol)
+    if df is None:
+        df = _fetch_daily(symbol)
     if df is None or df.empty:
         raise ValueError(f"无法获取 {symbol} 的行情数据")
 
     analyzer = ChipDistributionAnalyzer(StrategyConfig())
-    prices, dist = analyzer.calc_chip_distribution(df)
-    if prices is None:
-        raise ValueError(f"{symbol} 筹码分布计算失败（数据不足）")
-
-    metrics = analyzer.calc_concentration(prices, dist) or {}
-    metrics["pass"] = analyzer._check_filter(metrics)
+    metrics, shift, prices, dist, prior_dist = _chip_snapshot(df, analyzer)
 
     # 同一价格坐标比较相邻两个交易日：价格走近旧峰不等于形成新峰。
     previous = None
     series = [(prices, dist)]
     if len(df) > 30:
         prior_df = df.iloc[:-1].copy()
-        prior_prices, prior_dist = analyzer.calc_chip_distribution(prior_df)
+        prior_prices = prices
+        if prior_dist is None:
+            prior_prices, prior_dist = analyzer.calc_chip_distribution(prior_df)
         if prior_prices is not None:
             prior_metrics = analyzer.calc_concentration(prior_prices, prior_dist) or {}
             previous = {
@@ -741,6 +785,7 @@ def chip_detail(symbol: str) -> dict:
         "symbol": symbol,
         "close": round(float(df.iloc[-1]["close"]), 2),
         "metrics": metrics,
+        "chipShift": shift,
         "distribution": sampled,
         "previous": previous,
         "recentClose": kline,

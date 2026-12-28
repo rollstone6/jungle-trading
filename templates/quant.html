@@ -6,11 +6,11 @@
     <title>量化信号中心 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
     <link rel="stylesheet" href="/static/styles.css?v=20261225b">
-    <link rel="stylesheet" href="/static/quant-overview.css?v=20261229b">
+    <link rel="stylesheet" href="/static/quant-overview.css?v=20261229c">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <script defer src="/static/theme.js?v=20261125g"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/quant-page.js?v=20261229b"></script>
+    <script defer src="/static/quant-page.js?v=20261229c"></script>
     <style>
         .quant-container { max-width: 1280px; margin: 0 auto; padding: 20px; }
 
@@ -54,6 +54,9 @@
         .sent-card h3 { margin: 0 0 8px; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .sent-card h3 .sub { font-size: 12px; color: var(--muted-2); font-weight: 500; }
         .sent-chart { width: 100%; height: 560px; }
+        #sent-sketch:not([hidden]) + .sent-chart { display: none; }
+        #sent-sketch-title { color: var(--muted-2); font-size: 12px; }
+        #sent-sketch-svg { width: 100%; height: clamp(160px, 30vw, 300px); display: block; margin-top: 8px; }
         @media (max-width: 640px) { .sent-chart { height: 500px; } }
         .sent-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--text-soft); margin-bottom: 6px; }
         .sent-legend .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
@@ -518,7 +521,8 @@
                         <input type="search" id="overview-query" placeholder="名称或代码" aria-label="按名称或代码搜索扫描结果" maxlength="40" autocomplete="off">
                         <select id="overview-match" aria-label="筛选命中情况">
                             <option value="all">全部结果</option>
-                            <option value="any">任一命中</option>
+                            <option value="shift">上方筹码向主峰集中</option>
+                            <option value="any">原三项任一命中</option>
                             <option value="triple">三项命中</option>
                             <option value="signal">有信号</option>
                             <option value="trend">趋势通过</option>
@@ -646,6 +650,10 @@
                         <h3>上证指数 · 智能图谱 · 机构动向 <span class="sub" id="sent-chart-sub"></span></h3>
                         <div class="sent-legend" id="sent-legend"></div>
                         <button class="link-btn" id="sent-engine-retry" type="button" hidden>图表组件加载失败，点击重试</button>
+                        <div id="sent-sketch" hidden>
+                            <div id="sent-sketch-title"></div>
+                            <svg id="sent-sketch-svg" viewBox="0 0 720 196" preserveAspectRatio="none" role="img" aria-labelledby="sent-sketch-title"></svg>
+                        </div>
                         <div class="sent-chart" id="sent-chart" role="img" aria-label="上证指数K线与阳谱阴谱、机构力道联动图"></div>
                     </div>
                     <div class="sent-card">
@@ -660,9 +668,10 @@
                         <div class="sent-log" id="sent-log"><div class="loading">加载中...</div></div>
                     </div>
                     <div class="sent-card">
-                        <h3>近三年大数据回测 <span class="sub" id="sent-bt-sub"></span></h3>
+                        <h3>金银手指 · 历史命中率 <span class="sub" id="sent-bt-sub"></span></h3>
+                        <div class="sent-note">按当前可用数据重算，非实盘记录。比较信号当日与第 20 个交易日收盘价，金看涨、银看跌，平盘不算命中。最近 20 个交易日尚未到期的信号不计入样本。</div>
                         <div class="sent-bt" id="sent-bt"><div class="loading">加载中...</div></div>
-                        <div class="sent-note">按信号收盘至第 20 个交易日收盘的涨跌统计，平盘不算命中。原规则在 MA20 翻转时判断阳谱，力道覆盖前或整段不可用时金 ≥50、银 ≤50，覆盖期缺报时暂停确认，有力道时金 ≥45 且力道为正、银 ≤55 且力道为负。趋势确认是独立实验。样本可能重叠，区间仅供参考，历史表现不代表未来。</div>
+                        <div class="sent-note">力道通常只覆盖最近约 120 个交易日，更新后历史命中率可能变化。原规则在 MA20 翻转时判断阳谱，力道覆盖前或整段不可用时金 ≥50、银 ≤50，覆盖期缺报时暂停确认，有力道时金 ≥45 且力道为正、银 ≤55 且力道为负。趋势确认是独立实验。样本可能重叠，区间仅供参考，历史表现不代表未来。</div>
                     </div>
                 </div>
             </div>
@@ -678,29 +687,35 @@
                 </div>
                 <span class="scan-meta" id="chip-meta" aria-live="polite">加载中...</span>
             </div>
+            <form id="chip-search">
+                <input type="search" id="chip-symbol" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 位股票代码" aria-label="6 位股票代码" maxlength="6" autocomplete="off" required>
+                <button type="submit" class="scan-btn">查单股筹码</button>
+                <span>上方筹码向主峰集中为换手估算，可在综合扫描中筛选全市场。</span>
+            </form>
+            <div class="detail-box" id="chip-detail">
+                <button type="button" class="detail-close" id="chip-detail-close" aria-label="收起筹码分布详情"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18 M6 6l12 12"/></svg></button>
+                <h4 id="chip-detail-title"></h4>
+                <div class="sub" id="chip-detail-sub"></div>
+                <div id="chip-detail-shift" aria-live="polite"></div>
+                <div class="detail-grid" id="chip-detail-metrics"></div>
+                <canvas id="chip-canvas" role="img" aria-label="筹码分布图"></canvas>
+                <div class="sub" style="margin-top:10px">横轴为价格，纵轴为筹码占比。灰柱是前一交易日，彩柱是当前交易日。阴影标出本次比较的主峰区间，图上相邻档位可能合并，统计按完整分布计算。</div>
+            </div>
             <div class="kpi-grid cols-3" id="chip-kpi"><div class="loading">加载中...</div></div>
             <div class="scroll-fade">
             <div class="table-scroll">
 <table class="data-table">
                 <thead><tr>
                     <th>名称</th><th>代码</th><th>现价</th><th>峰值价</th><th>90%集中</th><th>70%集中</th>
-                    <th>主峰占比</th><th>评分</th><th>分布</th>
+                    <th>主峰占比（±2σ）</th><th>评分</th><th>上方向主峰集中</th><th>分布</th>
                 </tr></thead>
-                <tbody id="chip-body"><tr><td colspan="9" class="loading">加载中...</td></tr></tbody>
+                <tbody id="chip-body"><tr><td colspan="10" class="loading">加载中...</td></tr></tbody>
             </table>
 </div>
             </div>
             <div class="scroll-hint">← 左右滑动查看更多列</div>
             <div style="text-align:center;margin:10px 0 2px">
                 <button type="button" class="lab-subtab-btn" id="chip-more" hidden aria-expanded="false"></button>
-            </div>
-            <div class="detail-box" id="chip-detail">
-                <button type="button" class="detail-close" id="chip-detail-close" aria-label="收起筹码分布详情"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18 M6 6l12 12"/></svg></button>
-                <h4 id="chip-detail-title"></h4>
-                <div class="sub" id="chip-detail-sub"></div>
-                <div class="detail-grid" id="chip-detail-metrics"></div>
-                <canvas id="chip-canvas" role="img" aria-label="筹码分布图"></canvas>
-                <div class="sub" style="margin-top:10px">横轴=价格，纵轴=筹码占比；相邻两日共用同一价格坐标，灰柱=前一交易日，彩柱=当前交易日。价格走近旧峰不等于形成新峰，应同时看峰值位置与主峰占比是否变化。</div>
             </div>
         </div>
 

@@ -135,6 +135,8 @@ def test_cache_preview_never_finishes_a_forced_refresh(monkeypatch, tmp_path):
         await fetch(fail, force=True)
         await asyncio.gather(*jobs._TASKS)
         assert (await fetch(poll=True))["status"] == "error"
+        cooldown = await fetch()
+        assert cooldown["status"] == "error" and cooldown["preview"] == new
 
     asyncio.run(check())
 
@@ -187,18 +189,27 @@ def test_authenticated_api_preview_and_refresh(monkeypatch, tmp_path):
         return {**snap, "generatedAt": datetime.now(ms.SHANGHAI).isoformat()}
 
     monkeypatch.setattr(ms, "compute_sentiment_cached", compute)
+    sketch = {"status": "index", "series": [], "asOf": "2023-12-31"}
+    monkeypatch.setattr(ms, "index_preview", lambda: sketch)
 
     async def check():
         path = "/api/quant/sentiment"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
                                      base_url="https://testserver") as client:
             assert (await client.get(path)).status_code == 403
+            assert (await client.get(path + "?preview=1")).status_code == 403
             await sign_in(client, main)
+            assert (await client.get(path + "?preview=1")).json() == sketch
             first = (await client.get(path + "?refresh=1")).json()
             assert first["status"] == "scanning" and first["preview"] == prev
+            assert first["waiting"] and "indexPreview" not in first
             await asyncio.gather(*jobs._TASKS)
             ready = (await client.get(path + "?refresh=1&poll=1")).json()
             assert ready["status"] == "ready" and ready["asOf"] == snap["asOf"]
             assert ready["experimental"]["long"] == snap["experimental"]["long"]
+            jobs._RESULTS.clear()
+            cold = (await client.get(path)).json()
+            assert cold["status"] == "scanning" and cold["indexPreview"] and "preview" not in cold
+            await asyncio.gather(*jobs._TASKS)
 
     asyncio.run(check())

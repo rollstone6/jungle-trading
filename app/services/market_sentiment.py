@@ -1,8 +1,8 @@
 """大盘情绪·智能点金（2026-11-16 上线；2026-11-21 t_ba8ee005 广度阳谱改造）。
 
 数据源（真实接口）：
-- 上证指数日线：akshare stock_zh_index_daily(symbol="sh000001")（新浪，3年+）
-- 大盘资金流：akshare stock_market_fund_flow()（东财，约120个交易日）
+- 上证指数正式日线：AKShare 新浪指数；无缓存时另取腾讯近 90 日作只读预览
+- 大盘资金流：东财大盘资金日线（约120个交易日）
 - 市场广度：data/sentiment_breadth.json（沪深300成分股当日上涨家数占比日序缓存；
   种子由 scripts/build_breadth_seed.py 从研究卡历史数据生成，运行时每日增量：
   最新交易日走腾讯实时批量行情（每批60只），多日缺口走 akshare 成分股短窗口回补，
@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 logger = logging.getLogger(__name__)
 
@@ -187,20 +188,20 @@ def _today_breadth(cons: list[str]) -> float | None:
 def _backfill_days(cons: list[str], need: list[str]) -> dict[str, float]:
     """多日缺口回补：akshare 成分股短窗口日线（4并发，每股失败2次即止）。"""
     import akshare as ak
+    get_daily = getattr(ak, "stock_zh_a_hist_sina", None) or ak.stock_zh_a_daily
     start = (datetime.strptime(min(need), "%Y-%m-%d") - timedelta(days=10)).strftime("%Y%m%d")
     end = datetime.now(SHANGHAI).strftime("%Y%m%d")
-    need_set = set(need)
 
     def fetch_one(code: str) -> pd.DataFrame | None:
         for attempt in range(2):
             try:
-                df = ak.stock_zh_a_daily(symbol=_sina_sym(code), start_date=start,
-                                         end_date=end, adjust="")
+                df = get_daily(symbol=_sina_sym(code), start_date=start, end_date=end, adjust="")
                 if df is not None and not df.empty:
                     return df[["date", "close"]].assign(code=code)
             except Exception:  # noqa: BLE001
-                import time
-                time.sleep(1.0 * (attempt + 1))
+                if attempt == 0:
+                    import time
+                    time.sleep(1)
         return None
 
     frames, fails = [], 0
@@ -273,14 +274,14 @@ def update_breadth(idx_dates: list[str]) -> dict:
                 (not _valid_ratio(daily.get(x)) or x == d.get("provisional_date"))]
         if tail:
             try:
+                hist = [t for t in tail if t != today]
+                if len(hist) > BACKFILL_MAX_DAYS:
+                    raise BreadthUpdateFailed(
+                        f"广度缺口{len(hist)}日超回补上限{BACKFILL_MAX_DAYS}，需手动重播种")
                 cons = _ensure_cons(d)
                 if not cons:
                     raise BreadthUpdateFailed("成分股列表不可用")
-                hist = [t for t in tail if t != today]
                 if hist:
-                    if len(hist) > BACKFILL_MAX_DAYS:
-                        raise BreadthUpdateFailed(
-                            f"广度缺口{len(hist)}日超回补上限{BACKFILL_MAX_DAYS}，需手动重播种")
                     filled = _backfill_days(cons, hist)
                     if not filled:
                         raise BreadthUpdateFailed("广度回补0日成功")
@@ -672,19 +673,61 @@ def _signal_text(kind: str, stats: dict, seg: str, dual: str | None = None,
 LONG_YEARS = 5  # 长窗口：银手指降级句与随机基线对比的主证据窗（研究卡实证窗）
 
 
-def _load_force(ak) -> dict[str, float]:
+def index_preview() -> dict:
+    """完整结果未就绪时独立展示指数。只读行情，绝不生成信号、统计或写回正式缓存。"""
+    try:
+        response = requests.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+            params={"param": "sh000001,day,,,90,qfq"}, timeout=(2, 4))
+        response.raise_for_status()
+        source = response.json()["data"]["sh000001"]
+        now = datetime.now(SHANGHAI)
+        rows = {}
+        for item in source.get("day") or source.get("qfqday") or []:
+            try:
+                day = datetime.strptime(item[0], "%Y-%m-%d").date()
+                op, close, high, low = map(float, item[1:5])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if day > now.date():
+                continue
+            if not (0 < low <= min(op, close) <= max(op, close) <= high < math.inf):
+                continue
+            rows[day] = dict(date=day.isoformat(), open=op, close=close, low=low, high=high)
+        if len(rows) >= 2:
+            last = max(rows)
+            return {"status": "index", "asOf": last.isoformat(),
+                    "intraday": last == now.date() and now.hour < PROVISIONAL_CUTOFF_HOUR,
+                    "series": [rows[d] for d in sorted(rows)[-90:]]}
+    except (requests.RequestException, ValueError, TypeError, IndexError, KeyError, AttributeError):
+        logger.debug("上证指数预览不可用", exc_info=True)
+    return {"status": "unavailable"}
+
+
+def _load_force() -> dict[str, float]:
+    """直接读取 AKShare 原大盘接口的 f57，兼容不再导出 stock_market_fund_flow 的版本。"""
     force_map: dict[str, float] = {}
     try:
-        mf = ak.stock_market_fund_flow()
-        bad_rows = 0
-        for _, r in mf.iterrows():
-            d = str(r["日期"])[:10]
+        response = requests.get(
+            "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
+            params={"lmt": 0, "klt": 101, "secid": "1.000001", "secid2": "0.399001",
+                    "fields1": "f1,f2,f3,f7", "fields2": ",".join(f"f{i}" for i in range(51, 66))},
+            headers={"Referer": "https://data.eastmoney.com/zjlx/dpzjlx.html", "User-Agent": "Mozilla/5.0"},
+            timeout=(2, 6))
+        response.raise_for_status()
+        for line in response.json()["data"]["klines"]:
+            fields = str(line).split(",")
+            if len(fields) != 15:
+                continue
             try:
-                force_map[d] = float(r["主力净流入-净占比"])
-            except (TypeError, ValueError):
-                bad_rows += 1
-        if bad_rows and not force_map:
-            logger.warning("东财大盘资金流 %d 行全部解析失败，机构力道留空", bad_rows)
+                day = datetime.strptime(fields[0], "%Y-%m-%d").date().isoformat()
+                ratio = float(fields[6])
+                if -100 <= ratio <= 100:
+                    force_map[day] = ratio
+            except ValueError:
+                continue
+        if not force_map:
+            logger.warning("东财大盘资金流未返回有效净占比，机构力道留空")
     except Exception as exc:  # noqa: BLE001  资金流失败不阻塞（降级双确认）
         logger.warning("东财大盘资金流拉取失败，机构力道留空(前端降级): %s", exc)
 
@@ -692,20 +735,31 @@ def _load_force(ak) -> dict[str, float]:
 
 
 def compute_sentiment() -> dict:
-    import akshare as ak
-
     started = datetime.now(SHANGHAI)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        # 资金流和指数来自不同接口，无前后依赖。
-        future = pool.submit(_load_force, ak)
-        df = ak.stock_zh_index_daily(symbol="sh000001").copy()
+        # AKShare 首次导入较慢，先取有独立超时的资金流。
+        future = pool.submit(_load_force)
+        import akshare as ak
+        get_index = getattr(ak, "index_zh_daily_sina", None) or ak.stock_zh_index_daily
+        df = get_index(symbol="sh000001").copy()
         df["date"] = pd.to_datetime(df["date"])
         df = df[df.date <= pd.Timestamp(started.date())].sort_values(
             "date", kind="stable").drop_duplicates("date", keep="last")
-        breadth = update_breadth(df["date"].dt.strftime("%Y-%m-%d").tolist())
+        dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
+        breadth = update_breadth(dates)
         force_map = future.result()
 
     payload = _compute_core(df, breadth, force_map, now=started, include_long=True)
+    # 数据覆盖统计使用已收盘的整个窗口（包括尚未满 20 天的交易日），只说明数据来源。
+    bt = payload["backtest"]
+    daily = breadth.get("daily", {})
+    for window in (bt, bt["long"]):
+        closed = [d for d in dates if window["sample_start"] <= d <= bt["sample_end"]]
+        window["coverage"] = {
+            "days": len(closed),
+            "breadthDays": sum(_valid_ratio(daily.get(d)) for d in closed),
+            "forceDays": sum(d in force_map and math.isfinite(force_map[d]) for d in closed),
+        }
     payload["generatedAt"] = started.isoformat()
     return payload
 
@@ -719,6 +773,8 @@ def snapshot_fresh(payload, now=None):
         return False
     if stamp.date() != now.date() or stamp > now:
         return False
+    if "backtest" in payload and not (payload.get("backtest") or {}).get("coverage"):
+        return False  # 旧版点金仍可作带日期的预览，后台更新覆盖数据与力道来源。
     if stamp.hour < 15 <= now.hour:
         return False
     # 盘中和收盘后源尚未追上交易日时短缓存；休市期间按生成日期复用。

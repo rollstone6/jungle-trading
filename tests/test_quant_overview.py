@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
@@ -116,6 +117,59 @@ def test_filter_before_pagination_and_count_unverified_trigger_separately(market
     for key in ("signal", "box", "trend", "any", "triple", "error"):
         assert client.get(URL, params={"match": key}).json()["matched"] == d["counts"][key]
     assert client.get(URL, params={"query": "%"}).json()["matched"] == 0
+
+
+def test_shift_filter_uses_confirmed_rows_and_sorts_before_pagination(market, monkeypatch):
+    client, calls, pool = market
+    positions("600001", "600004")
+    monkeypatch.setattr(ov.overview_market, "market_universe", lambda cancelled: (pool(60), {"source": "全部"}))
+
+    def evaluate(self, stock, daily, intraday):
+        n = int(stock["symbol"][-2:])
+        shift = dict(available=n != 3, confirmed=n != 2, triggered=n != 5, strengthPp=n / 10)
+        return dict(**stock, signal=None, trend=None, box=None, errors={}, chipShift=shift)
+
+    monkeypatch.setattr(ov.quant_scan.OverviewEvaluator, "evaluate", evaluate)
+    client.post(URL)
+    finish()
+    data = client.get(URL, params={"match": "shift"}).json()
+    assert data["shiftCount"] == data["matched"] == 57 and data["shiftEligible"] == 58
+    assert data["counts"] == dict(signal=0, trend=0, box=0, any=0, triple=0, held=2, error=0)
+    assert [r["symbol"] for r in data["rows"][:4]] == ["600004", "600001", "600060", "600059"]
+    assert len(data["rows"]) == 50 and data["rows"][0]["chipShift"]["strengthPp"] == 0.4
+    last = client.get(URL, params={"match": "shift", "page": 2}).json()
+    assert [r["symbol"] for r in last["rows"]] == [str(600000 + i) for i in range(12, 5, -1)]
+    positions("600002", "600012")
+    held = client.get(URL, params={"match": "shift", "held": 1, "query": "样本"}).json()
+    assert held["matched"] == 1 and held["rows"][0]["symbol"] == "600012"
+    assert held["shiftCount"] == 57 and held["shiftEligible"] == 58 and len(calls) == 60
+    assert client.get(URL, params={"match": "any"}).json()["matched"] == 0
+
+
+def test_legacy_scan_survives_concurrent_reads_and_can_be_refreshed(market):
+    client, calls, _ = market
+    spec = ov.Spec("market", "breakout", "strong")
+    with ov._connection() as db, db:
+        db.execute("DROP TABLE chip_shifts")
+        db.execute("""INSERT INTO runs(key,token,status,heartbeat,started,total)
+                   VALUES(?,'old','ready',?,?,1)""", (spec.key, time.time(), ov._now()))
+        db.execute("INSERT INTO results VALUES(?,?,?,?,?,?,?,?,?)",
+                   (spec.key, "600001", "旧样本", 1, 0, 0, 0, "", json.dumps({"symbol": "600001"})))
+
+    def read(match):
+        return ov.page(spec, {}, page_number=1, query="", held=False, match=match)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        snapshots = list(executor.map(read, ["signal", "shift", "all", "shift"]))
+    for data in snapshots:
+        assert data["counts"]["signal"] == 1 and data["shiftCount"] == data["shiftEligible"] == 0
+        assert "旧版" in data["warning"] and "重新扫描" in data["warning"]
+    assert [d["matched"] for d in snapshots] == [1, 0, 1, 0] and not calls
+    assert snapshots[0]["rows"][0]["symbol"] == "600001"
+    client.post(URL)
+    finish()
+    refreshed = client.get(URL).json()
+    assert refreshed["status"] == "ready" and refreshed["warning"] == "演示提示"
 
 
 def test_repeat_start_stop_and_late_result_cannot_replace_a_new_run(market, monkeypatch):
