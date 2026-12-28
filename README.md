@@ -21,7 +21,7 @@
 - 📰 **消息面** —— 东方财富公告自动抓取
 - ⚠️ **风控系统** —— 自动计算仓位风险、风险复查提示、单票风险等级
 - 🤖 **AI 策略报告** —— 读取 `reports/` 下的 Markdown 报告并在页面展示
-- 🔬 **三套回测引擎** —— Backtrader（`app/services/backtest.py`）、Zipline（`zipline_backtest.py`）、vnpy（`vnpy_service.py`），经 `/backtest` 页面和 API 调用（懒加载，缺装返回 503）
+- 🔬 **策略回测** —— 通过 `/backtest` 使用 Backtrader 和信号同源回测。Zipline 和 vnpy 适配器尚未接入数据源。
 - 📊 **日 K 图 · 走势 × 波动**（`/charts`）随选股显示日线与 30 分钟分类、HV20/HV60、波动率分位、ATR14 和预警。日线不足 30 根时显示数据不足。分钟行情缺失时保留日线分析。展开图表下的“持仓与股票池扫描”可查看全池分类并跳转到对应日 K。
 - 📡 **量化信号中心**（`/quant`）—— app/quant 全能力 Web 化：策略信号扫描（突破回踩/均值回归/主力吸筹/双均线交叉）、趋势过滤（强趋势/超卖）、箱体检测、筹码分布（独立 tab，池/全市场集中度扫描+单股分布图）、大盘点金、量化实验室
 - 🔬 **研究中心**（`/research`）—— 基金经理跟踪 / 东财模拟组合排行 / 资金流向背离 / 央行流动性仪表板 / 估值分析
@@ -345,7 +345,7 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 
 ## 已知事项
 
-- 三个回测引擎为可选依赖、路由内懒加载：未安装时对应引擎的 API 返回 503 并提示安装命令，不影响其余页面（zipline-reloaded / vnpy 尚不支持 Python 3.14，backtrader2 已可用）
+- Backtrader 在路由内加载。缺少依赖时对应回测返回 503，信号同源策略仍可使用。Zipline 和 vnpy 尚未接入回测数据源，不列入可选策略。
 - 百度股市通 K 线接口已开启风控（403），K 线自动降级到腾讯财经前复权数据，行为透明无需配置
 - 腾讯 fqkline 分钟参数已失效（param error），分钟数据（60m/30m/15m）走新浪 `CN_MarketDataService.getKLineData` 源，单次约 1023 根（60 分钟约 13 个月）
 - 东方财富分钟数据在新版 akshare 中迁移到 `stock_zh_a_hist_min_em`，providers 已适配；东财对单 IP 有频率限制，触发后自动降级新浪源

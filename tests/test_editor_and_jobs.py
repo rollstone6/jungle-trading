@@ -72,11 +72,13 @@ def test_bad_job_requests_do_not_start_work(site, monkeypatch):
 
     monkeypatch.setattr(main.qp, "run_pipeline", unexpected)
     monkeypatch.setattr(main, "_fetch_backtest_klines", unexpected)
-    for path in ("/api/lab/run", "/api/backtest/run"):
+    for path in ("/api/lab/run", "/api/backtest/run", "/api/backtest/classify"):
         for raw in ("null", "[1]", "{"):
             assert site.admin.post(path, content=raw).status_code == 400
     for body in ({"mode": "typo"}, {"fast": "x"}, {"fast": 3.2}, {"slow": 0}, {"fast": False}):
         assert site.admin.post("/api/lab/run", json=body).status_code == 400
+    for body in ({"code": []}, {"code": 600001}, {"code": "600001", "period": {}}):
+        assert site.admin.post("/api/backtest/classify", json=body).status_code == 400
     for body in ({"initial_cash": 0}, {"commission": -1}, {"strategy": []}, {"period": {}},
                  {"params": "abc"}, {"code": 600001}, {"engine": "other"}):
         assert site.admin.post("/api/backtest/run", json={"code": "600001", **body}).status_code == 400
@@ -118,3 +120,18 @@ def test_invalid_research_values_preserve_the_last_valid_snapshot(tmp_path, monk
         assert asyncio.run(load(9, 0))["value"] == 9
         assert json.loads(path.read_bytes())["value"] == 9
     assert list(tmp_path.glob(path.name + ".*")) == []
+
+
+def test_strategy_list_excludes_unconnected_engines_and_retains_quant(site, monkeypatch):
+    from app import main
+
+    def missing(name):
+        assert name == "backtrader"
+        raise main.HTTPException(503, "not installed")
+
+    response = site.admin.get("/api/backtest/strategies")
+    assert response.status_code == 200
+    assert all(not s["name"].startswith(("vnpy", "zipline")) for s in response.json())
+    monkeypatch.setattr(main, "_load_backtest_engine", missing)
+    strategies = site.admin.get("/api/backtest/strategies").json()
+    assert strategies and all(s["engine"] == "quant" for s in strategies)

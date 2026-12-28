@@ -697,12 +697,14 @@ async def _load_bars(code: str, period: str) -> list:
 @app.get("/api/backtest/strategies")
 def list_strategies(request: Request, _session: None = Depends(require_session)):
     """获取可用的回测策略"""
-    _, get_strategies = _load_backtest_engine("backtrader")
-    strategies = get_strategies()
-    _, get_vnpy = _load_backtest_engine("vnpy")
-    # vnpy_service 模块导入本身不依赖 vnpy 包（try/except 内置），
-    # get_vnpy_strategies() 已按 VNPY_AVAILABLE 过滤，未安装时返回空列表。
-    strategies += get_vnpy()
+    # 仅列出已接入真实 K 线的策略。安装 vnpy 包并不代表已具备回测数据源。
+    try:
+        _, get_strategies = _load_backtest_engine("backtrader")
+        strategies = get_strategies()
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        strategies = []  # 可选引擎缺失时，仍可使用不依赖它的信号同源回测。
     from app.services.signal_backtest import SUPPORTED_STRATEGIES, STRATEGY_LABELS
     strategies += [{
         "name": key,
@@ -715,16 +717,19 @@ def list_strategies(request: Request, _session: None = Depends(require_session))
     return strategies
 
 
+def _backtest_market(data):
+    code, period = data.get("code"), data.get("period", "1d")
+    if not isinstance(code, str) or not re.fullmatch(r"(?:sh|sz|bj)?[0-9]{6}", code):
+        raise HTTPException(400, "股票代码需为 6 位数字")
+    if period not in ("1d", "15m", "30m", "60m"):
+        raise HTTPException(400, "不支持的回测周期")
+    return code, period
+
+
 @app.post("/api/backtest/classify")
 async def classify_api(request: Request, _session: None = Depends(require_session)):
     """走势量化分类：判断选中股票是 区间型/趋势型/挤压待变/中性，并推荐策略"""
-    data = await request.json()
-    code = data.get("code")
-    period = data.get("period", "1d")
-
-    if not code:
-        raise HTTPException(status_code=400, detail="缺少股票代码")
-
+    code, period = _backtest_market(await _json_object(request))
     klines = await _fetch_backtest_klines(code, period)
     from app.services.regime import classify_regime, REGIME_ADVICE
     info = classify_regime(klines)
@@ -1236,20 +1241,17 @@ async def backtest_batch(items: list[dict] = Body(min_length=1, max_length=6),
 
 
 async def _backtest_one(data: dict):
-    code = data.get("code")
+    code, period = _backtest_market(data)
     strategy = data.get("strategy", "ma")
     initial_cash = data.get("initial_cash", 100000)
     engine = data.get("engine", "backtrader")
     commission = data.get("commission", 0.001)  # 单边手续费率，默认千一
-    period = data.get("period", "1d")
     params = data.get("params")  # 策略参数变体（仅 backtrader 透传）
     if params is None:
         params = {}
 
-    if not isinstance(code, str) or not re.fullmatch(r"(?:sh|sz|bj)?[0-9]{6}", code):
-        raise HTTPException(400, "股票代码需为 6 位数字")
-    if engine not in ("quant", "backtrader", "zipline", "vnpy") or period not in ("1d", "15m", "30m", "60m"):
-        raise HTTPException(400, "不支持的回测引擎或周期")
+    if engine not in ("quant", "backtrader", "zipline", "vnpy"):
+        raise HTTPException(400, "不支持的回测引擎")
     if not isinstance(strategy, str) or not strategy or not isinstance(params, dict):
         raise HTTPException(400, "请检查策略和参数格式")
     if (type(initial_cash) not in (int, float) or not 0 < initial_cash < math.inf
