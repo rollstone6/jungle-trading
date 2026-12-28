@@ -2,13 +2,19 @@
 const QUANT_VIEW_KEY = 'jungle-quant-view-v1';
 let signalStrategy = 'breakout';
 let quantView = {};
-try { quantView = JSON.parse(localStorage.getItem(QUANT_VIEW_KEY) || '{}'); } catch (e) {}
+try { quantView = JSON.parse(localStorage.getItem(QUANT_VIEW_KEY) || '{}') || {}; } catch (e) {}
+const overviewEl = id => document.getElementById('overview-' + id);
+const overviewOptions = ['scope', 'strategy', 'mode'];
+function overviewSelection() {
+    return Object.fromEntries(overviewOptions.map(key => [key, overviewEl(key).value]));
+}
 function saveQuantView() {
     const tab = document.querySelector('#tab-row .tab-btn.active');
     const scan = document.querySelector('#scan-subtabs .sub-tab-btn.on');
     try { localStorage.setItem(QUANT_VIEW_KEY, JSON.stringify({
         tab: tab ? tab.dataset.tab : 'signals',
-        scan: scan ? scan.dataset.scan : 'signals',
+        scan: scan ? scan.dataset.scan : 'overview',
+        overview: overviewSelection(),
         strategy: document.getElementById('signal-strategy').value || quantView.strategy || signalStrategy,
     })); } catch (e) {}
 }
@@ -28,7 +34,7 @@ document.getElementById('tab-row').addEventListener('click', (e) => {
     scheduleScrollHints();
 });
 
-// ---------- 扫描子标签（策略信号 / 趋势过滤 / 箱体检测） ----------
+// ---------- 综合扫描与单项扫描 ----------
 document.getElementById('scan-subtabs').addEventListener('click', (e) => {
     const btn = e.target.closest('.sub-tab-btn');
     if (!btn) return;
@@ -45,6 +51,9 @@ function restoreQuantView() {
     const tab = [...document.querySelectorAll('#tab-row .tab-btn')]
         .find(b => b.dataset.tab === quantView.tab);
     if (tab && !tab.classList.contains('active')) tab.click();
+    // 旧版没有综合页，首次升级默认展示综合页并沿用原信号策略。
+    setOverviewSelection(quantView.overview || {strategy: quantView.strategy});
+    if (!quantView.overview) return;
     const scan = [...document.querySelectorAll('#scan-subtabs .sub-tab-btn')]
         .find(b => b.dataset.scan === quantView.scan);
     if (scan && !scan.classList.contains('on')) scan.click();
@@ -78,7 +87,7 @@ const prepareLabCharts = bindChartLoader('lightweight', 'lab-engine-retry', draw
 async function fetchJSON(url, options) {
     const resp = await fetch(url, options);
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || '加载失败');
+    if (!resp.ok) throw new Error(Array.isArray(data.detail) ? '请求参数有误' : data.detail || '加载失败');
     return data;
 }
 
@@ -203,7 +212,7 @@ let mkState = {};
 try { mkState = JSON.parse(localStorage.getItem(MK_KEY) || '{}'); } catch (e) {}
 function mkOn(id) { return !!document.getElementById(id).checked; }
 function mkScopeTag(d) {
-    return d.scope === 'market' ? `全市场粗筛 ${d.poolSize || 300} 只（展示top${d.stocks ? Math.min(d.stocks.length,200) : d.total || 0}）` : `股票池 ${d.poolSize || ''} 只`;
+    return d.scope === 'market' ? `成交额粗筛 ${d.poolSize || 300} 只（展示 ${d.stocks ? Math.min(d.stocks.length,200) : d.total || 0}）` : `股票池 ${d.poolSize || ''} 只`;
 }
 document.querySelectorAll('.mk-toggle input').forEach(inp => {
     const id = inp.id.replace('mk-', '');
@@ -217,6 +226,212 @@ document.querySelectorAll('.mk-toggle input').forEach(inp => {
         ({signals: () => loadSignals(false), trend: () => loadTrend(false),
           box: () => loadBox(false), chip: () => loadChip(false)})[id]();
     });
+});
+
+// ---------- 综合扫描（独立任务；只有明确点击才提交） ----------
+const heldBadge = held => held ? '<span class="scan-held">持仓</span>' : '';
+const overview = { page: 1, data: null, token: 0, timer: null, controller: null };
+function setOverviewSelection(settings) {
+    for (const key of overviewOptions) {
+        const el = overviewEl(key);
+        if (settings && [...el.options].some(o => o.value === settings[key])) el.value = settings[key];
+    }
+}
+function overviewDetails(s, strategy, mode) {
+    const {signal, trend, box, errors = {}} = s;
+    const history = signal?.historicalSamples;
+    const trigger = signal ? [
+        [signal.date, signal.time, signal.metadata?.signal_type, signal.metadata?.side,
+            signal.metadata?.score != null && `评分 ${signal.metadata.score}`].filter(Boolean).join(' · '),
+        ...(signal.evidence || []).map(e => `${e.label} ${e.value ?? '—'}（${e.rule}）`),
+        history && `历史同类触发 ${history.count} 次${history.count < 10 ? '，样本偏少' : ''}`,
+    ] : ['近 30 天未触发'];
+    const trendInfo = trend ? [
+        (mode === 'oversold' ? '超卖' : '强趋势') + (trend.pass ? '通过' : '未通过'),
+        (trend.reasons || []).join('、'),
+        [5, 10, 20].map(n => `MA${n} ${trend.detail?.['ma' + n] ?? '—'}`).join(' · '),
+    ] : ['暂无数据'];
+    const range = box ? [
+        `${box.box_start_date} 至 ${box.box_end_date}`,
+        `下沿 ${box.box_low} · 中轴 ${box.box_mid} · 上沿 ${box.box_high}`,
+        `箱内位置 ${box.price_position}% · 振幅 ${box.box_width}%`,
+    ] : ['未检测到横向箱体'];
+    const column = (key, title, lines) => `<div><strong>${title}</strong>
+        ${errors[key] ? `<p class="issue">${esc(errors[key])}</p>` : ''}
+        ${!errors[key] || (key === 'signal' && signal) ?
+            lines.filter(Boolean).map(line => `<p>${esc(line)}</p>`).join('') : ''}</div>`;
+    const params = new URLSearchParams({code: s.symbol, name: s.name});
+    if (signal && !errors.signal) {
+        params.set('strategy', strategy);
+        params.set('date', signal.date);
+    }
+    const links = /^(?:[48]|92)/.test(s.symbol) ? '北交所暂不支持图表与回测' : `
+        <a href="/charts?${esc(params)}">查看日 K</a>
+        ${signal?.backtestEligible && !errors.signal ? `<a href="/backtest?${esc(params)}">同规则回测</a>` : ''}`;
+    return `<div class="overview-detail">
+        ${column('signal', '信号依据', trigger)}
+        ${column('trend', '趋势判断', trendInfo)}
+        ${column('box', '横向箱体', range)}
+        <div class="overview-links">${links}</div></div>`;
+}
+
+function renderOverviewRows(d) {
+    const list = overviewEl('rows');
+    // 后台追加数据时，按代码保留已展开的行，不按原排名套用。
+    const expanded = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.symbol));
+    const focusCode = document.activeElement?.closest('details')?.dataset.symbol;
+    const markup = d.rows.map(s => {
+        const {signal, trend, box, errors = {}} = s;
+        const cell = (key, label, hit, text, note) => `<span><small class="overview-key">${label}</small>
+            ${errors[key] ? '<span class="issue">不可用</span>' :
+                `<span class="${hit ? 'hit' : 'muted'}">${esc(text)}</span>${note ? `<small>${esc(note)}</small>` : ''}`}</span>`;
+        const sig = signal?.metadata || {};
+        const trigger = signal ? sig.side || sig.signal_type || '已触发' : '未触发';
+        const pos = box?.price_position != null ? `箱内 ${box.price_position}%` : '有箱体';
+        return `<details data-symbol="${esc(s.symbol)}"${expanded.has(s.symbol) ? ' open' : ''}>
+            <summary>
+                <span class="overview-name"><strong>${esc(s.name)}${heldBadge(s.held)}</strong><small>${esc(s.symbol)}</small></span>
+                <span class="overview-price"><strong>${esc(s.price ?? '—')}</strong><small>${esc(s.date || '暂无日线')}</small></span>
+                ${cell('signal', '信号 · 近 30 天', !!signal, trigger, signal?.date)}
+                ${cell('trend', '趋势过滤', trend?.pass, trend ? (trend.pass ? '通过' : '未过') : '不可用')}
+                ${cell('box', '横向箱体', !!box, box ? pos : '无箱体', box && `${box.box_low} – ${box.box_high}`)}
+            </summary>
+            ${overviewDetails(s, d.strategy, d.mode)}
+        </details>`;
+    }).join('');
+    const empty = d.status === 'scanning' ? '已扫描的标的中暂无匹配结果' : '没有匹配的结果，请调整筛选条件。';
+    list.innerHTML = markup || `<p class="overview-empty">${empty}</p>`;
+    if (focusCode) {
+        const focused = [...list.querySelectorAll('details')].find(el => el.dataset.symbol === focusCode);
+        focused?.querySelector('summary').focus({preventScroll:true});
+    }
+}
+
+function overviewNote(id, message) {
+    overviewEl(id).hidden = !message;
+    overviewEl(id).textContent = message || '';
+}
+function renderOverview(d) {
+    const running = d.status === 'scanning';
+    const counts = d.counts || {};
+    const market = d.scope === 'market';
+    const start = overviewEl('start'), progress = overviewEl('progress');
+    start.hidden = !d.busy && running;
+    start.disabled = !!d.busy;
+    start.textContent = d.status === 'idle' ? '开始扫描' : '重新扫描';
+    overviewEl('stop').hidden = !running || !!d.busy;
+    overviewEl('active').hidden = !(d.busy && d.active);
+    progress.hidden = !running;
+    if (d.total) {
+        progress.max = d.total;
+        progress.value = d.processed;
+    } else progress.removeAttribute('value');
+    const labels = {scanning:'扫描中', ready:'扫描完成', stopped:'已停止，仅展示已扫描部分', error:'扫描失败'};
+    const scope = market ? '沪深京 A 股及持仓' : '股票池及持仓';
+    const meta = d.status === 'idle'
+        ? `${scope} · 同时查看近期信号、趋势和箱体。${market ? '全市场耗时较长，优先扫描持仓，可离开后再查看。' : '点击开始扫描查看结果。'}`
+        : [labels[d.status], d.source || scope, `已处理 ${d.processed} / ${d.total} 只`,
+            d.processed && `有信号 ${counts.signal} · 趋势通过 ${counts.trend} · 有箱体 ${counts.box} · 三项命中 ${counts.triple}`,
+            counts.error && `数据异常 ${counts.error} 只`,
+            d.fetchedAt || (d.startedAt && `开始于 ${d.startedAt}`)].filter(Boolean).join(' · ');
+    overviewEl('meta').textContent = meta;
+    overviewNote('error', d.error);
+    overviewNote('warning', [d.warning, d.busy && '另一组扫描正在进行，完成或停止后可启动本组。'].filter(Boolean).join(' '));
+    overviewEl('results').hidden = !d.processed;
+    if (!d.processed) return;
+    overview.page = d.page;
+    overviewEl('held-count').textContent = counts.held;
+    overviewEl('matched').textContent = `符合条件 ${d.matched} 只`;
+    const pages = Math.ceil(d.matched / d.pageSize);
+    overviewEl('pages').hidden = pages < 2;
+    overviewEl('prev').disabled = d.page <= 1;
+    overviewEl('next').disabled = d.page >= pages;
+    overviewEl('index').textContent = `第 ${d.page} / ${pages} 页`;
+    renderOverviewRows(d);
+}
+
+function cancelOverviewRead() {
+    overview.token++;
+    overview.controller?.abort();
+    if (overview.timer != null) clearTimeout(overview.timer);
+    overview.timer = null;
+}
+async function loadOverview(action = 'read') {
+    cancelOverviewRead();
+    const token = overview.token;
+    const params = new URLSearchParams(overviewSelection());
+    const read = action === 'read';
+    const controls = [...overviewOptions, 'query', 'held', 'match', 'start', 'stop', 'next', 'prev'];
+    const setPending = value => {
+        for (const id of controls) overviewEl(id).disabled = value;
+    };
+    if (!read) setPending(true);
+    overviewEl('retry').hidden = true;
+    try {
+        // POST 只由按钮触发，切换页面仅取消读取，不中断后台任务。
+        overview.controller = new AbortController();
+        if (action === 'stop') {
+            params.set('runId', overview.data.runId);
+            await fetchJSON('/api/quant/overview/stop?' + params, {method: 'POST'});
+            if (token !== overview.token) return;
+        }
+        params.set('query', overviewEl('query').value.trim());
+        params.set('held', overviewEl('held').checked ? '1' : '0');
+        params.set('match', overviewEl('match').value);
+        params.set('page', overview.page);
+        const d = await fetchJSON('/api/quant/overview?' + params, action === 'start'
+            ? {method:'POST'} : {signal:overview.controller.signal, cache:'no-store'});
+        if (token !== overview.token) return;
+        if (!['idle','ready','scanning','stopped','error'].includes(d.status)) throw new Error('未收到扫描状态');
+        setPending(false);
+        overview.data = d;
+        renderOverview(d);
+        if (d.status === 'scanning' || d.busy) {
+            overview.timer = setTimeout(() => loadOverview(), d.busy ? 6000 : 3000);
+        }
+    } catch (e) {
+        if (token !== overview.token) return;
+        setPending(false);
+        overviewEl('start').disabled = true;
+        overviewEl('retry').hidden = false;
+        overviewNote('error', `${e.message}。请重新读取扫描状态。`);
+    }
+}
+function selectOverview() {
+    overview.page = 1;
+    overview.data = null;
+    overviewEl('meta').textContent = '正在读取扫描状态…';
+    for (const id of ['progress','stop','active','results','warning','error']) overviewEl(id).hidden = true;
+    overviewEl('start').hidden = false;
+    overviewEl('start').disabled = true;
+    overviewEl('rows').innerHTML = '';
+    saveQuantView();
+    loadOverview();
+}
+for (const key of overviewOptions) overviewEl(key).addEventListener('change', selectOverview);
+overviewEl('active').addEventListener('click', () => {
+    setOverviewSelection(overview.data?.active);
+    selectOverview();
+});
+overviewEl('start').addEventListener('click', () => {
+    overview.page = 1;
+    loadOverview('start');
+});
+overviewEl('stop').addEventListener('click', () => loadOverview('stop'));
+overviewEl('retry').addEventListener('click', () => loadOverview());
+for (const key of ['held','match']) overviewEl(key).addEventListener('change', () => {
+    overview.page = 1;
+    loadOverview();
+});
+overviewEl('query').addEventListener('input', () => {
+    cancelOverviewRead();
+    overview.page = 1;
+    overview.timer = setTimeout(() => loadOverview(), 250);
+});
+for (const [key, delta] of [['next', 1], ['prev', -1]]) overviewEl(key).addEventListener('click', async () => {
+    overview.page = Math.max(1, overview.page + delta);
+    await loadOverview();
+    overviewEl('results').scrollIntoView({block:'start'});
 });
 
 // ---------- 1. 策略信号 ----------
@@ -264,14 +479,14 @@ function renderSignals(d) {
                : `<span class="badge ${md.score >= 70 ? 'ok' : 'no'}">${md.score}</span>`);
         return `<tr>
             <td class="mono">${s.date}</td>
-            <td style="font-weight:600"><button type="button" class="link-btn" data-signal-index="${i}" aria-label="查看 ${esc(s.name)} 触发证据">${esc(s.name)}</button></td>
+            <td style="font-weight:600"><button type="button" class="link-btn" data-signal-index="${i}" aria-label="查看 ${esc(s.name)} 触发证据">${esc(s.name)}</button>${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
             <td class="mono" style="color:var(--muted-2)">${s.symbol}</td>
             <td class="mono">${s.close}</td>
             <td>${scoreCell}</td>
             <td style="font-size:12px;color:var(--muted-2)">${detail}</td>
             <td class="mono" style="font-size:12px">${md.stop_loss ?? '-'} / ${md.take_profit ?? '-'}</td>
         </tr>`;
-    }).join('') : emptyRow(7, `近${d.lookbackDays || 30}天暂无信号`, '当前策略在该周期内未触发买卖点，可切换策略或开启全市场扫描');
+    }).join('') : emptyRow(7, `近${d.lookbackDays || 30}天暂无信号`, '可切换策略，或到综合扫描查看全市场');
     meta.innerHTML = metaHTML([
         `数据日期 <b>${d.asOf}</b>`, `更新于 ${d.fetchedAt}`,
         mkScopeTag(d).replace(/ · $/, ''),
@@ -312,7 +527,7 @@ async function loadTrend(refresh) {
     const btn = document.getElementById('trend-refresh');
     const url = `/api/quant/trend?mode=${mode}` + (refresh ? '&refresh=1' : '') + (mkOn('mk-trend') ? '&full=1' : '');
     return pollScan('trend', url, renderTrend, meta, btn,
-        mkOn('mk-trend') ? '全市场粗筛模式' : '全池模式');
+        mkOn('mk-trend') ? '成交额粗筛模式' : '全池模式');
 }
 function renderTrend(d) {
     const meta = document.getElementById('trend-meta');
@@ -327,7 +542,7 @@ function renderTrend(d) {
         document.getElementById('trend-body').innerHTML = d.stocks.length ? d.stocks.map(s => `
             <tr>
                 <td>${s.pass ? '<span class="badge ok">通过</span>' : '<span class="badge no">未过</span>'}</td>
-                <td style="font-weight:600">${esc(s.name)}</td>
+                <td style="font-weight:600">${esc(s.name)}${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
                 <td class="mono" style="color:var(--muted-2)">${s.symbol}</td>
                 <td class="mono">${s.detail?.close ?? '-'}</td>
                 <td>${mark(s.ma_bullish)}</td><td>${mark(s.ma20_up)}</td>
@@ -351,7 +566,7 @@ async function loadBox(refresh) {
     const btn = document.getElementById('box-refresh');
     const url = `/api/quant/box` + (refresh ? '?refresh=1' : '') + (mkOn('mk-box') ? (refresh ? '&full=1' : '?full=1') : '');
     return pollScan('box', url, renderBox, meta, btn,
-        mkOn('mk-box') ? '全市场粗筛，首次约1-2分钟' : '全池模式');
+        mkOn('mk-box') ? '成交额粗筛，首次约1-2分钟' : '全池模式');
 }
 function renderBox(d) {
     const meta = document.getElementById('box-meta');
@@ -383,7 +598,7 @@ function renderBox(d) {
         };
         document.getElementById('box-body').innerHTML = d.stocks.length ? d.stocks.map((s, i) => `
             <tr class="bx-row" data-bx="${i}" tabindex="0" role="button" aria-expanded="false" title="点击展开箱体细节">
-                <td style="font-weight:600"><span class="bx-chev">▸</span>${esc(s.name)}</td>
+                <td style="font-weight:600"><span class="bx-chev">▸</span>${esc(s.name)}${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
                 <td class="mono">${s.symbol}</td>
                 <td class="mono" style="font-weight:600">${s.current_price}</td>
                 <td>${posBar(s)}</td>
@@ -394,7 +609,7 @@ function renderBox(d) {
                 <td>${esc(s.quality_text)}</td>
                 <td>${esc(s.trend)}</td>
                 <td style="font-size:12px">${esc(s.action_hint)}</td>
-            </tr>` + detailRow(s, i)).join('') : emptyRow(11, '股票池中没有横向箱体', '当前股票池暂无「跨度>振幅」的横盘整理形态，可开启全市场扫描扩大范围');
+            </tr>` + detailRow(s, i)).join('') : emptyRow(11, '股票池中没有横向箱体', '可切换到综合扫描查看全市场');
         document.querySelectorAll('#box-body .bx-row').forEach(row => {
             const toggle = () => {
                 const det = document.getElementById('bx-d-' + row.dataset.bx);
@@ -434,7 +649,7 @@ async function loadChip(refresh) {
     const btn = document.getElementById('chip-refresh');
     const url = `/api/quant/chip` + (refresh ? '?refresh=1' : '') + (mkOn('mk-chip') ? (refresh ? '&full=1' : '?full=1') : '');
     return pollScan('chip', url, renderChip, meta, btn,
-        mkOn('mk-chip') ? '全市场粗筛，首次约2-5分钟' : '全池模式');
+        mkOn('mk-chip') ? '成交额粗筛，首次约2-5分钟' : '全池模式');
 }
 const CHIP_TOP_N = 10;
 let chipExpanded = false;  // 会话内记忆展开态，重扫后保持
@@ -1280,6 +1495,8 @@ lab$("lab-btn-run").addEventListener("click", async () => {
 const loadedScans = new Set();
 function loadActivePanel() {
     const tab = document.querySelector('#tab-row .tab-btn.active').dataset.tab;
+    if (tab === 'signals' && document.querySelector('#scan-subtabs .sub-tab-btn.on').dataset.scan === 'overview') return loadOverview();
+    cancelOverviewRead();
     if (tab === 'lab') return initLabIfNeeded();
     if (tab === 'sentiment') return initSentIfNeeded();
     const key = tab === 'chip' ? tab : document.querySelector('#scan-subtabs .sub-tab-btn.on').dataset.scan;

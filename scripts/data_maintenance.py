@@ -28,6 +28,7 @@
   PROTECTED（任何模式绝不删除/覆盖）:
     data/jungle.db            持仓 SQLite 主库（本脚本只读 stat，不 open 不 copy 不 touch）
     data/jungle.duckdb*       量化底座数据库（重灌代价高，不列清理白名单）
+    data/quant_overview.sqlite3* 综合扫描运行状态和结果（包括 SQLite 日志）
     data/astock_universe.json git 跟踪的手动全A清单（代码只读不写）
     data/chip_scan_*.jsonl    git 跟踪历史留档（无自动 writer）
 
@@ -72,6 +73,7 @@ PROTECTED_GLOBS = [
     "jungle.db-*",
     "jungle.duckdb",
     "jungle.duckdb*",
+    "quant_overview.sqlite3*",
     "astock_universe.json",
     "chip_scan_*.jsonl",
 ]

@@ -142,10 +142,10 @@ def _native(obj):
         return bool(obj)
     if isinstance(obj, np.integer):
         return int(obj)
-    if isinstance(obj, np.floating):
-        return float(obj)
+    if isinstance(obj, (float, np.floating)):
+        return float(obj) if np.isfinite(obj) else None
     if isinstance(obj, np.ndarray):
-        return obj.tolist()
+        return _native(obj.tolist())
     return obj
 
 
@@ -243,12 +243,15 @@ def _signal_evidence(strategy: str, row: dict, close: float,
              "rule": "异常不作为正常通过"},
         ]
     if strategy == "ma_cross":
+        def metric(key):
+            return row[key] if row.get(key) is not None else "—"
+
         return [
             {"label": "快线 / 慢线", "value": row.get("ma"),
-             "rule": f"vol60={row.get('vol60', '—')}，ER120={row.get('er120', '—')} 自适应分档"},
+             "rule": f"vol60={metric('vol60')}，ER120={metric('er120')} 自适应分档"},
             {"label": "本次均线值", "value": f"{row.get('fast_value', '—')} / {row.get('slow_value', '—')}",
              "rule": "金叉：快线上穿慢线；死叉：快线下穿慢线"},
-            {"label": "前一根均线值", "value": f"{row.get('prev_fast', '—')} / {row.get('prev_slow', '—')}",
+            {"label": "前一根均线值", "value": f"{metric('prev_fast')} / {metric('prev_slow')}",
              "rule": "同一标的使用固定分档参数，不逐日换线"},
         ]
     return []
@@ -265,6 +268,27 @@ def _historical_samples(frame: pd.DataFrame, current_date, side) -> dict:
         "start": str(min(dates))[:10] if len(history) else None,
         "end": str(max(dates))[:10] if len(history) else None,
         "note": "同一标的、同一规则的历史触发次数，不代表收益统计；少于 10 次仅供方向参考",
+    }
+
+
+def _signal_row(stock: dict, strategy: str, cfg: StrategyConfig,
+                history: pd.DataFrame, row: pd.Series) -> dict:
+    """单项扫描与综合扫描共用触发值、历史方向样本和同规则回测入口。"""
+    meta = {
+        k: (None if pd.isna(v) else v)
+        for k, v in row.to_dict().items()
+        if k not in ("date", "symbol", "close", "strategy")
+    }
+    close = round(float(row["close"]), 2)
+    return {
+        "date": str(row["date"])[:10],
+        "symbol": stock["symbol"],
+        "name": stock["name"],
+        "close": close,
+        "metadata": meta,
+        "evidence": _signal_evidence(strategy, meta, close, cfg),
+        "historicalSamples": _historical_samples(history, row["date"], meta.get("side")),
+        "backtestEligible": strategy in {"breakout", "mean_reversion", "ma_cross"},
     }
 
 
@@ -322,24 +346,7 @@ def scan_signals(strategy: str, refresh: bool = False, full: bool = False) -> di
                 if not recent.empty:
                     recent = recent[recent["date"] == recent["date"].max()]
                 for _, row in recent.iterrows():
-                    meta = {
-                        k: (None if pd.isna(v) else v)
-                        for k, v in row.to_dict().items()
-                        if k not in ("date", "symbol", "close", "strategy")
-                    }
-                    close = round(float(row["close"]), 2)
-                    evidence = _signal_evidence(strategy, meta, close, cfg)
-                    samples = _historical_samples(frame.df, row["date"], meta.get("side"))
-                    rows.append({
-                        "date": str(row["date"])[:10],
-                        "symbol": symbol,
-                        "name": stock["name"],
-                        "close": close,
-                        "metadata": meta,
-                        "evidence": evidence,
-                        "historicalSamples": samples,
-                        "backtestEligible": strategy in {"breakout", "mean_reversion", "ma_cross"},
-                    })
+                    rows.append(_signal_row(stock, strategy, cfg, frame.df, row))
             if scope == "market":
                 _free_mem_cache(symbol, timeframe)
 
@@ -510,6 +517,133 @@ def scan_box(refresh: bool = False, full: bool = False) -> dict:
     })
     _save_cache(cache_key, payload)
     return payload
+
+
+# ----------------------------------------------------------------------
+# 综合扫描。每只标的共享一份日线，不做二次行情请求。
+# ----------------------------------------------------------------------
+
+def _overview_bars(raw: pd.DataFrame | None, end: pd.Timestamp, *, intraday: bool = False):
+    """校正交易日顺序、重复时间和时区，保留行情缓存原样。"""
+    kind = "60 分钟" if intraday else "日线"
+    if raw is None or raw.empty:
+        return None, f"缺少{kind}行情"
+    try:
+        dates = raw["date"]
+        if not pd.api.types.is_datetime64_any_dtype(dates):
+            dates = pd.to_datetime(dates)
+        if dates.dt.tz is not None:
+            dates = dates.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+        days = dates.dt.normalize()
+        if intraday and dates.eq(days).all():
+            return None, "缺少 60 分钟时间戳"
+        if not intraday:
+            dates = days
+        frame = raw.assign(date=dates)
+        if dates.isna().any():
+            return None, f"{kind}行情日期异常"
+        if not dates.is_monotonic_increasing or not dates.is_unique:
+            frame = frame.sort_values("date", kind="stable").drop_duplicates("date", keep="last")
+        if frame["date"].iat[-1] >= end:
+            frame = frame.loc[frame["date"] < end].copy()
+            if frame.empty:
+                return None, f"缺少{kind}行情"
+        fields = ["open", "high", "low", "close", "volume"]
+        for key in fields:
+            if not pd.api.types.is_numeric_dtype(frame[key]):
+                frame[key] = pd.to_numeric(frame[key])
+        quotes = frame[fields].to_numpy(dtype=float)
+        if not np.isfinite(quotes).all() or (quotes[:, :4] <= 0).any() or (quotes[:, 4] < 0).any():
+            return None, f"{kind}行情异常"
+        return frame, None
+    except (KeyError, TypeError, ValueError):
+        return None, f"{kind}行情格式错误"
+
+
+class OverviewEvaluator:
+    """一行同时保留三个独立判断。缺数或计算失败与正常未命中分开返回。"""
+
+    def __init__(self, strategy: str, mode: str):
+        if strategy not in STRATEGY_REGISTRY or mode not in _TREND_MODES:
+            raise ValueError("未知策略或趋势模式")
+        self.strategy, self.mode = strategy, mode
+        self.cfg = StrategyConfig(signal_timeframe="1d")
+        self.trend = TrendFilter(StrategyConfig())
+        self.box = BoxDetector(self.cfg)
+        self.intraday = _TIMEFRAME_BY_STRATEGY.get(strategy) == "60m"
+        self.min_bars = {
+            "breakout": self.cfg.box_bars + 11,
+            "mean_reversion": max(self.cfg.ma_year_days, 250) + 1,
+            "ma_cross": 40,
+            "accumulation": max(50, self.cfg.acc_low_period + 10) + 1,
+        }[strategy]
+        # 一轮全市场任务可能跨过午夜，所有标的按同一上海自然日取近 30 日。
+        self.end = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize() + pd.Timedelta(days=1)
+        self.cutoff = self.end - pd.Timedelta(days=SIGNAL_LOOKBACK_DAYS)
+
+    def _signal(self, stock, frame):
+        # 吸筹引擎含按票、日期缓存的筹码结果；逐票创建，使并发隔离且不累积全市场缓存。
+        engine = STRATEGY_REGISTRY[self.strategy](self.cfg)
+        # _overview_bars 已生成独立副本，且此时趋势和箱体计算已完成。
+        signals = engine.scan_signals(frame, symbol=stock["symbol"], debug=False)
+        if signals.is_empty():
+            return None
+        history = signals.df
+        dates = history["date"]
+        recent = history[(dates >= self.cutoff) & (dates < self.end)]
+        if recent.empty:
+            return None
+        latest = recent.loc[recent["date"].idxmax()]
+        row = _signal_row(stock, self.strategy, self.cfg, history, latest)
+        if self.intraday:
+            row["time"] = latest["date"].strftime("%H:%M")
+        return row
+
+    def evaluate(self, stock: dict, daily: pd.DataFrame | None,
+                 intraday: pd.DataFrame | None = None) -> dict:
+        identity = {"symbol": stock["symbol"], "name": stock["name"]}
+        errors = {}
+        row = dict(identity, date=None, price=None, signal=None, trend=None, box=None, errors=errors)
+        bars, missing = _overview_bars(daily, self.end)
+        if bars is None:
+            errors.update(trend=missing, box=missing)
+        else:
+            row["price"] = float(bars["close"].iat[-1])
+            row["date"] = str(bars["date"].iat[-1])[:10]
+            try:
+                trend = self.trend.filter_stock(bars, mode=self.mode)
+                if not trend["detail"]:
+                    errors["trend"] = "趋势数据不足"
+                else:
+                    row["trend"] = {**identity, **trend}
+            except Exception:
+                logger.debug("综合扫描趋势计算异常 %s", stock["symbol"], exc_info=True)
+                errors["trend"] = "趋势计算失败"
+            try:
+                if len(bars) < self.box.min_box_bars + 1:
+                    errors["box"] = "箱体数据不足"
+                else:
+                    box = self.box.detect_box(bars)
+                    if box["has_box"]:
+                        row["box"] = {**identity, **box}
+            except Exception:
+                logger.debug("综合扫描箱体计算异常 %s", stock["symbol"], exc_info=True)
+                errors["box"] = "箱体计算失败"
+        if self.intraday:
+            bars, missing = _overview_bars(intraday, self.end, intraday=True)
+        if bars is None:
+            errors["signal"] = missing
+        elif len(bars) < self.min_bars:
+            errors["signal"] = f"策略数据不足，至少需要 {self.min_bars} 根"
+        else:
+            try:
+                row["signal"] = self._signal(identity, bars)
+                if row["signal"] and row["signal"]["metadata"].get("data_error"):
+                    errors["signal"] = "筹码数据异常，信号未通过校验"
+            except Exception:
+                logger.debug("综合扫描信号计算异常 %s", stock["symbol"], exc_info=True)
+                errors["signal"] = "信号计算失败"
+        return _native(row)
 
 
 # ----------------------------------------------------------------------
