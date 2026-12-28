@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-from fastapi import FastAPI, Request, HTTPException, Depends, Body
+from fastapi import FastAPI, Request, HTTPException, Depends, Body, Query
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -1333,6 +1333,54 @@ async def quant_strategies(request: Request, _session: None = Depends(require_se
     return {"strategies": list_strategies()}
 
 
+def _overview_spec(scope, strategy, mode):
+    from app.services.quant_overview import Spec
+    from app.services.quant_scan import STRATEGY_REGISTRY, _TREND_MODES
+    if scope not in {"market", "pool"} or strategy not in STRATEGY_REGISTRY or mode not in _TREND_MODES:
+        raise HTTPException(400, "请选择有效的扫描范围、策略和趋势模式")
+    return Spec(scope, strategy, mode)
+
+
+@app.get("/api/quant/overview")
+@app.post("/api/quant/overview")
+def quant_overview_api(request: Request, _session: None = Depends(require_session),
+                       scope: str = "market", strategy: str = "breakout", mode: str = "strong",
+                       page: int = Query(1, ge=1), query: str = Query("", max_length=40),
+                       held: bool = False, match: str = "all"):
+    """GET 只查看进度和已完成的结果，POST 显式发起一轮综合扫描。"""
+    from app.services import quant_overview as overview
+    spec = _overview_spec(scope, strategy, mode)
+    if match not in overview.FILTERS:
+        raise HTTPException(400, "未知筛选方式")
+    positions = overview.holdings()
+    if request.method == "POST":
+        try:
+            overview.start(spec, positions)
+        except overview.Busy:
+            raise HTTPException(409, "其他组合正在扫描，请等待完成或先停止该任务")
+    return overview.page(spec, positions, page_number=page, query=query, held=held, match=match)
+
+
+@app.post("/api/quant/overview/stop")
+def stop_quant_overview(run_id: str = Query(..., alias="runId", min_length=32, max_length=32),
+                        scope: str = "market", strategy: str = "breakout", mode: str = "strong",
+                        _session: None = Depends(require_session)):
+    """只停止当前页面看到的任务，防止旧标签页停止新一轮扫描。"""
+    from app.services import quant_overview
+    quant_overview.stop(_overview_spec(scope, strategy, mode), run_id)
+    return {"ok": True}
+
+
+async def _mark_holdings(result):
+    """旧版单项扫描的共享缓存不存放个人标记。"""
+    if result.get("status") != "ready":
+        return result
+    from app.services.quant_overview import holdings
+    codes = await asyncio.to_thread(holdings)
+    visible = {item["symbol"] for item in result.get("signals", result.get("stocks", []))}
+    return {**result, "holdingCodes": sorted(visible.intersection(codes))}
+
+
 @app.get("/api/quant/signals")
 async def quant_signals_api(request: Request, _session: None = Depends(require_session),
                              strategy: str = "breakout", refresh: int = 0,
@@ -1348,9 +1396,10 @@ async def quant_signals_api(request: Request, _session: None = Depends(require_s
     if strategy not in STRATEGY_REGISTRY:
         raise HTTPException(status_code=400, detail=f"未知策略: {strategy}")
     key = f"signals_{strategy}_{'market' if full else 'pool'}"
-    return await quant_jobs.run(
+    result = await quant_jobs.run(
         key, lambda: scan_signals(strategy, True, bool(full)),
         force=bool(refresh))
+    return await _mark_holdings(result)
 
 
 @app.get("/api/quant/sentiment")
@@ -1373,8 +1422,9 @@ async def quant_trend_api(request: Request, _session: None = Depends(require_ses
     if mode not in _TREND_MODES:
         raise HTTPException(status_code=400, detail=f"未知模式: {mode}")
     key = f"trend_{mode}_{'market' if full else 'pool'}"
-    return await quant_jobs.run(
+    result = await quant_jobs.run(
         key, lambda: scan_trend(mode, True, bool(full)), force=bool(refresh))
+    return await _mark_holdings(result)
 
 
 @app.get("/api/quant/box")
@@ -1384,8 +1434,9 @@ async def quant_box_api(request: Request, _session: None = Depends(require_sessi
     from app.services import quant_jobs
     from app.services.quant_scan import scan_box
     key = f"box_{'market' if full else 'pool'}"
-    return await quant_jobs.run(
+    result = await quant_jobs.run(
         key, lambda: scan_box(True, bool(full)), force=bool(refresh))
+    return await _mark_holdings(result)
 
 
 @app.get("/api/quant/chip")

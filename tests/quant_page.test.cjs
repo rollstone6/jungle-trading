@@ -8,15 +8,15 @@ const page = fs.readFileSync('static/quant-page.js', 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // 运行完整的页面脚本，独立推进数据、图表库及绘制帧，包含已经取消的迟到响应。
-function fixture(tab) {
-  const nodes = new Map(), requests = [], engines = [], frames = [];
+function fixture(tab, scan = 'overview') {
+  const nodes = new Map(), requests = [], engines = [], frames = [], timers = [];
   const options = [], series = [], fills = [], markers = [];
   const node = id => {
     assert.ok(html.includes(`id="${id}"`), id);
     if (!nodes.has(id)) nodes.set(id, {
       style: {}, dataset: {}, hidden: false, disabled: false, clientWidth: 800, clientHeight: 560,
       classList: { add() {}, remove() {}, toggle() {}, contains: key => key === 'active' && id === 'panel-' + tab },
-      addEventListener(key, fn) { this[key] = fn; }, setAttribute() {}, scrollIntoView() {},
+      addEventListener(key, fn) { this[key] = fn; }, setAttribute() {}, removeAttribute() {}, scrollIntoView() {},
       querySelectorAll() { return []; }, insertAdjacentHTML(_, markup) { this.innerHTML += markup; },
     });
     return nodes.get(id);
@@ -28,6 +28,13 @@ function fixture(tab) {
     node(id).focus = () => {node(id).focused = true;};
   }
   node('lab-transfer-included').value = 'none';
+  for (const key of ['scope','strategy','mode','match']) {
+    const el = node('overview-' + key);
+    const markup = html.split(`id="overview-${key}"`)[1].split('</select>')[0];
+    el.options = [...markup.matchAll(/<option value="(\w+)"/g)].map(m => ({value:m[1]}));
+    el.value = el.options[0].value;
+  }
+  node('overview-query').value = '';
   const makeSeries = () => ({
     setData(rows) { series.push(rows); }, setMarkers(rows) { markers.push(rows); }, applyOptions() {},
   });
@@ -39,13 +46,15 @@ function fixture(tab) {
     }) },
   };
   const ctx = {
-    console, AbortController, addEventListener() {},
+    console, AbortController, URLSearchParams, addEventListener() {},
+    setTimeout(fn) { timers.push(fn); return fn; },
+    clearTimeout(fn) { const index = timers.indexOf(fn); if (index !== -1) timers.splice(index, 1); },
     requestAnimationFrame(fn) { frames.push(fn); },
     document: {
       getElementById: node, addEventListener() {}, querySelectorAll() { return []; },
       querySelector(s) {
         if (s.includes('#tab-row')) return {dataset: {tab}};
-        if (s.includes('#scan-subtabs')) return {dataset: {scan: 'signal'}};
+        if (s.includes('#scan-subtabs')) return {dataset: {scan}};
       },
     },
     JTTheme: { colors: () => ({red:'up', green:'down'}), toRgba: c => c, onTheme(fn) { ctx.changeTheme = fn; } },
@@ -57,7 +66,7 @@ function fixture(tab) {
     }},
     fetch(url, opts) {
       return new Promise((resolve, reject) => requests.push({
-        url, body: opts?.body, signal: opts?.signal, reject, reply(data) { resolve({ok:true, json: async () => data}); },
+        url, method: opts?.method || 'GET', body: opts?.body, signal: opts?.signal, reject, reply(data) { resolve({ok:true, json: async () => data}); },
       }));
     },
   };
@@ -66,12 +75,13 @@ function fixture(tab) {
   }, {get: (self, key) => self[key] || (() => {})});
   ctx.window = ctx;
   vm.runInNewContext(page, ctx);
-  return {ctx, node, requests, engines, options, series, fills, markers, flush() { frames.splice(0).forEach(fn => fn()); }};
+  return {ctx, node, requests, engines, options, series, fills, markers, timers,
+    setScan(key) { scan = key; }, flush() { frames.splice(0).forEach(fn => fn()); }};
 }
 
 test('信号页无阻塞脚本，默认页不请求图表库', () => {
   assert.doesNotMatch(html, /<script src=|echarts\.min\.js|lightweight-charts\.standalone/);
-  const {requests, engines} = fixture('signals');
+  const {requests, engines} = fixture('signals', 'signal');
   assert.deepEqual(requests.map(r => r.url), ['/api/quant/strategies']);
   assert.equal(engines.length, 0);
 });
@@ -261,4 +271,101 @@ test('费用按返回结果展示，未平仓不画卖点，切换标的或旧�
   assert.equal(node('lab-cost-report').hidden, true);
   assert.equal(node('lab-ret-label').textContent, '区间收益');
   assert.doesNotMatch(node('lab-bt-tbody').innerHTML, /6.01/);
+});
+
+const sample = {symbol:'002815', name:'测试<&>', price:16.2, date:'2026-12-28', held:true, errors:{},
+  signal:{date:'2026-12-17', metadata:{side:'卖出'}, backtestEligible:true, evidence:[
+    {label:'对照',value:'<不可信>',rule:'规则'}]}, trend:{pass:true}, box:{
+    box_high:18,box_low:16,box_mid:17,price_position:10,box_start_date:'2026-10-15',
+    box_end_date:'2026-12-28',box_width:12}};
+const scanPayload = {status:'ready',rows:[sample],processed:5110,total:5110,page:1,pageSize:50,
+  counts:{held:10,signal:200,trend:300,box:100,triple:2,error:1},matched:5110,runId:'x-123',
+  scope:'market',strategy:'breakout',mode:'strong',source:'全市场名单'};
+const search = request => new URL(request.url, 'https://test.invalid').searchParams;
+
+test('综合页默认只读，单次提交后轮询不重扫，按任务 ID 停止，部分结果保留', async () => {
+  const {node, requests, timers, engines} = fixture('signals');
+  assert.match(html,/class="sub-tab-btn on" data-scan="overview"/);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url,/^\/api\/quant\/overview\?/);
+  assert.equal(search(requests[0]).get('scope'),'market');
+  assert.equal(engines.length, 0);
+  requests[0].reply({...scanPayload,status:'idle',processed:0,total:0,rows:[]});
+  await tick();
+  assert.equal(node('overview-results').hidden,true);
+  assert.equal(timers.length,0);
+  node('overview-start').click();
+  requests[1].reply({...scanPayload,status:'scanning',processed:12});
+  await tick();
+  assert.equal(node('overview-progress').value,12);
+  assert.equal(node('overview-start').hidden,true);
+  assert.match(node('overview-rows').innerHTML,/scan-held.*持仓/);
+  timers.shift()();
+  requests[2].reply({...scanPayload,status:'scanning',processed:50});
+  await tick();
+  node('overview-stop').click();
+  assert.match(requests[3].url,/\/overview\/stop\?/);
+  assert.equal(search(requests[3]).get('runId'),'x-123');
+  requests[3].reply({ok:true});
+  await tick();
+  requests[4].reply({...scanPayload,status:'stopped',processed:50});
+  await tick();
+  assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET','POST','GET']);
+  assert.equal(timers.length,0);
+  assert.match(node('overview-meta').textContent,/已停止/);
+  assert.equal(node('overview-progress').hidden,true);
+  assert.equal(node('overview-results').hidden,false);
+});
+
+test('综合页支持筛选、翻页、三项证据、异常和同一规则链接，切换后丢弃迟到结果', async () => {
+  const {node, requests, timers} = fixture('signals');
+  requests[0].reply(scanPayload);
+  await tick();
+  const first = node('overview-rows').innerHTML;
+  for (const text of ['测试&lt;&amp;&gt;', '卖出', '2026-12-17', '2026-12-28', '箱内 10%', '通过',
+    '同规则回测', 'strategy=breakout', 'code=002815', '&lt;不可信&gt;']) assert.ok(first.includes(text),text);
+  node('overview-next').click();
+  assert.equal(search(requests[1]).get('page'),'2');
+  node('overview-held').checked=true;
+  node('overview-held').change();
+  assert.equal(search(requests[2]).get('held'),'1');
+  assert.equal(search(requests[2]).get('page'),'1');
+  node('overview-match').value='error';
+  node('overview-match').change();
+  node('overview-query').value='002815';
+  node('overview-query').input();
+  timers.shift()();
+  assert.equal(search(requests[4]).get('query'),'002815');
+  assert.equal(search(requests[4]).get('match'),'error');
+  requests[4].reply({...scanPayload, rows:[{...sample,held:false,errors:{signal:'筹码未核验'}},
+    {...sample,symbol:'920005',held:false,signal:null}]});
+  requests[1].reply(scanPayload);
+  await tick();
+  const current = node('overview-rows').innerHTML;
+  assert.match(current,/筹码未核验/);
+  assert.match(current,/北交所/);
+  assert.doesNotMatch(current,/同规则回测|scan-held/);
+  assert.ok(requests[1].signal.aborted);
+});
+
+test('查看进行中组合，离开综合页停止轮询，旧三项只在命中持仓时标记', async () => {
+  const {ctx, node, requests, timers, setScan} = fixture('signals');
+  requests[0].reply({...scanPayload,busy:true,active:{scope:'pool',strategy:'ma_cross',mode:'strong'}});
+  await tick();
+  assert.equal(node('overview-start').disabled,true);
+  node('overview-active').click();
+  assert.equal(search(requests[1]).get('scope'),'pool');
+  assert.equal(search(requests[1]).get('strategy'),'ma_cross');
+  requests[1].reply({...scanPayload,status:'scanning'});
+  await tick();
+  assert.equal(timers.length,1);
+  setScan('trend');
+  ctx.loadActivePanel();
+  assert.equal(timers.length,0);
+  const rows = [{...sample,...sample.box},{...sample,...sample.box,symbol:'000002'}];
+  const data = {signals:rows,stocks:rows,holdingCodes:['002815']};
+  ctx.renderSignals(data); ctx.renderTrend(data); ctx.renderBox(data);
+  for (const key of ['signal','trend','box']) {
+    assert.equal(node(key+'-body').innerHTML.match(/scan-held/g).length,1);
+  }
 });

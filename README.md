@@ -23,7 +23,7 @@
 - 🤖 **AI 策略报告** —— 读取 `reports/` 下的 Markdown 报告并在页面展示
 - 🔬 **策略回测** —— 通过 `/backtest` 使用 Backtrader 和信号同源回测。Zipline 和 vnpy 适配器尚未接入数据源。
 - 📊 **日 K 图 · 走势 × 波动**（`/charts`）随选股显示日线与 30 分钟分类、HV20/HV60、波动率分位、ATR14 和预警。日线不足 30 根时显示数据不足。分钟行情缺失时保留日线分析。展开图表下的“持仓与股票池扫描”可查看全池分类并跳转到对应日 K。
-- 📡 **量化信号中心**（`/quant`）—— app/quant 全能力 Web 化：策略信号扫描（突破回踩/均值回归/主力吸筹/双均线交叉）、趋势过滤（强趋势/超卖）、箱体检测、筹码分布（独立 tab，池/全市场集中度扫描+单股分布图）、大盘点金、量化实验室
+- 📡 **量化信号中心**（`/quant`）在综合扫描中按股票合并信号、趋势和箱体，标记持仓。保留各单项扫描、筹码分布、大盘点金和量化实验室。
 - 🔬 **研究中心**（`/research`）—— 基金经理跟踪 / 东财模拟组合排行 / 资金流向背离 / 央行流动性仪表板 / 估值分析
 
 央行流动性口径：逆回购与买断式逆回购共用同一事件账，招标预告与主交易公告按执行日、期限去重，未执行预告不计入投放、到期或余额。名义到期日遇非交易日顺延到下一交易日；日明细、净投放、存量、未来到期和最近 5 个交易日窗口均由同一事件账计算，未来到期不计入历史净额与累计。MLF 不计入本面板；旧口径缓存通过独立缓存版本失效并自动重抓。
@@ -271,12 +271,25 @@ akshare ──┴──────► quant/data/fetcher.py（级联降级，�
 | GET | `/api/etf-moneyflow` | ETF 资金流向数据 |
 | GET | `/quant` | 量化信号中心页 |
 | GET | `/api/quant/strategies` | 可扫描策略列表 |
+| GET | `/api/quant/overview` | 查看指定组合的进度和结果，不启动任务 |
+| POST | `/api/quant/overview` | 启动综合扫描，同组合运行期间重复点击复用原任务 |
+| POST | `/api/quant/overview/stop` | 按组合和 `runId` 停止，仅保留本轮已发布部分 |
 | GET | `/api/quant/signals?strategy=breakout&refresh=1` | 策略信号扫描（近30天，当日缓存） |
 | GET | `/api/quant/trend?mode=strong&refresh=1` | 全池趋势过滤（strong/oversold；宽松模式已从扫描入口移除） |
 | GET | `/api/quant/sentiment?refresh=1` | 大盘点金，主动刷新用 `refresh=1`，后续轮询只传 `poll=1` |
 | GET | `/api/quant/box?refresh=1` | 全池箱体检测 |
 | GET | `/api/quant/chip?refresh=1` | 全池筹码集中度扫描 |
 | GET | `/api/quant/chip/detail?symbol=600183` | 单股筹码分布明细（画图数据） |
+
+### 信号、趋势和箱体综合扫描
+
+在「信号中心 → 综合扫描」选择范围、策略和趋势模式，再点「开始扫描」。进度和结果由服务器保存，关掉网页后仍可回来查看。全市场首次需要逐只取行情，想先看持仓可选股票池。仅管理员可查看、启动和停止任务。
+
+- 默认全市场扫描核对新浪沪深京 A 股名单和总数，含 ST。取不全时明确提示使用本地沪深快照，可能漏掉新股、包含退市股票。两种名单都不可用时报告错误。原单项的扩展范围仍是成交额前 300 粗筛，最多展示 200 条。
+- 全市场和策略股票池都优先处理持仓，并补上名单外的持仓，例如 ETF。查询时按六位代码匹配当前持仓清单，包含清单中的零数量行。编辑持仓后刷新即可更新标记，新增且未在上次结果中的代码需要重扫。页面只读代码和名称，不取数量、成本或盈亏。
+- 每只股票共享日线。信号显示近 30 个上海自然日内所选策略最近一次触发，主力吸筹单独使用 60 分钟线。趋势按所选模式判断，箱体按日线检测。三项命中表示近期有信号、最新趋势通过且有箱体，不要求同日，也包含卖出信号。未通过筹码校验的信号只展示证据，不算命中。数据缺失和未命中分开显示。北交所暂不提供日 K 与回测跳转。
+- 参数通过查询串传递。`scope` 可选 `market` 或 `pool`，`strategy` 可选 `breakout`、`mean_reversion`、`ma_cross` 或 `accumulation`，`mode` 可选 `strong` 或 `oversold`。可用 `held=1`、`query` 或 `match=all|any|signal|trend|box|triple|error` 筛选。筛选覆盖全部已处理的结果，`page` 从 1 开始，每页 50 只。
+- 同时只跑一组综合扫描，最多四只并发。每个组合的上次进度和结果保存在独立的 `data/quant_overview.sqlite3` 中，重新启动该组合时替换。行情缓存在 `cache/overview/`，每个代码和周期保留一份，按上海日期、盘前、盘中 15 分钟和收盘时段区分。长时间扫描期间不同股票的取数时间可能不同，请核对每行的行情日期。
 
 ### 大盘点金的信号与缓存
 
@@ -318,7 +331,7 @@ python3 scripts/data_maintenance.py --apply --commit-snapshots
 |---|---|---|
 | 快照 snapshot | `etf_flow.json`、`etf_share_snap.json`（git 跟踪，`scripts/refresh_etf.py` 每晚定时刷） | 永不删除；`--commit-snapshots` 可自动 chore(data) 提交 |
 | 缓存 cache | `regime_scan.json`、`research_*.json`、`quant_scan_*.json`、`pipeline_result.json`、`valuation_*.pkl`（全部 gitignore，服务按需自动重建） | mtime 超期才清，清理前备份 |
-| 保护 protected | `jungle.db`（持仓 SQLite）、`jungle.duckdb*`（量化底座）、`astock_universe.json`、`chip_scan_*.jsonl` | **任何模式绝不触碰** |
+| 保护 protected | `jungle.db`（持仓 SQLite）、`jungle.duckdb*`（量化底座）、`quant_overview.sqlite3*`（综合扫描）、`astock_universe.json`、`chip_scan_*.jsonl` | **任何模式绝不触碰** |
 
 未登记进白名单的新文件只出现在报告里并提示人工核实生成方，工具永不自动清理。分类白名单与生成代码逐一对应（见脚本 docstring 的文件→producer 证据表）；新增数据文件时同步更新脚本内 `SNAPSHOT_GLOBS / CACHE_GLOBS / PROTECTED_GLOBS`。
 

@@ -73,8 +73,8 @@ class MaCrossEngine(StrategyBase):
                         "slow_value": round(float(ma_s[i]), 4),
                         "prev_fast": round(float(ma_f[i - 1]), 4),
                         "prev_slow": round(float(ma_s[i - 1]), 4),
-                        "vol60": round(float(vol * 100), 2),
-                        "er120": round(float(er), 4),
+                        "vol60": round(vol * 100, 2) if vol is not None else None,
+                        "er120": round(er, 4) if er is not None else None,
                         "score": None,
                     },
                 ))

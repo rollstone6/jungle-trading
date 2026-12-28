@@ -6,10 +6,11 @@
     <title>量化信号中心 - 持仓工作台</title>
     <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
     <link rel="stylesheet" href="/static/styles.css?v=20261225b">
+    <link rel="stylesheet" href="/static/quant-overview.css?v=20261229b">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <script defer src="/static/theme.js?v=20261125g"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/quant-page.js?v=20261228b"></script>
+    <script defer src="/static/quant-page.js?v=20261229b"></script>
     <style>
         .quant-container { max-width: 1280px; margin: 0 auto; padding: 20px; }
 
@@ -450,7 +451,7 @@
     <div class="quant-container">
         <div class="quant-header">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9 M7.8 4.7c3.4-3.4 8.6-3.4 12 0 M16.1 19.1c3.9-3.9 3.9-10.3 0-14.2 M19.1 16.1c3.4-3.4 3.4-8.6 0-12 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0"/></svg> 量化信号中心</h1>
-            <p>策略信号 · 趋势过滤 · 箱体检测 · 筹码分布 —— app/quant 模块全能力Web化，与持仓/回测共用同一股票池</p>
+            <p>综合扫描 · 策略信号 · 趋势过滤 · 箱体检测 · 筹码分布</p>
         <button type="button" class="theme-toggle" id="theme-toggle" aria-label="主题模式：自动/白天/黑夜三态切换" title="主题模式：自动/白天/黑夜三态切换"><svg class="tt-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg><svg class="tt-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
 
         <nav class="mobile-quicknav" aria-label="页面快捷导航">
@@ -471,18 +472,83 @@
         <!-- ===== 策略信号 + 趋势过滤 + 箱体检测（合并面板，子标签切换） ===== -->
         <div class="panel active" id="panel-signals" role="tabpanel" aria-label="信号 · 趋势 · 箱体">
             <div class="sub-tab-row" id="scan-subtabs" role="tablist" aria-label="扫描类型">
-                <button type="button" class="sub-tab-btn on" data-scan="signal" role="tab" aria-selected="true">策略信号</button>
+                <button type="button" class="sub-tab-btn on" data-scan="overview" role="tab" aria-selected="true">综合扫描</button>
+                <button type="button" class="sub-tab-btn" data-scan="signal" role="tab" aria-selected="false">策略信号</button>
                 <button type="button" class="sub-tab-btn" data-scan="trend" role="tab" aria-selected="false">趋势过滤</button>
                 <button type="button" class="sub-tab-btn" data-scan="box" role="tab" aria-selected="false">箱体检测</button>
             </div>
-            <div class="scan-section" data-scan-sec="signal">
+            <section class="scan-section overview" data-scan-sec="overview" aria-label="综合扫描">
+                <div class="overview-setup">
+                    <div class="overview-tools">
+                        <label>扫描范围
+                            <select id="overview-scope">
+                                <option value="market">全市场</option>
+                                <option value="pool">股票池 + 持仓</option>
+                            </select>
+                        </label>
+                        <label>信号策略
+                            <select id="overview-strategy">
+                                <option value="breakout">突破回踩</option>
+                                <option value="ma_cross">双均线交叉</option>
+                                <option value="mean_reversion">均值回归</option>
+                                <option value="accumulation">主力吸筹 · 60 分</option>
+                            </select>
+                        </label>
+                        <label>趋势过滤
+                            <select id="overview-mode">
+                                <option value="strong">强趋势</option>
+                                <option value="oversold">超卖</option>
+                            </select>
+                        </label>
+                        <button class="scan-btn" type="button" id="overview-start" disabled>开始扫描</button>
+                        <button type="button" id="overview-stop" hidden>停止扫描</button>
+                    </div>
+                    <progress id="overview-progress" aria-label="综合扫描进度" hidden></progress>
+                    <div class="overview-status">
+                        <span id="overview-meta" role="status">正在读取扫描状态…</span>
+                        <button type="button" id="overview-active" hidden>查看进行中的扫描</button>
+                        <button type="button" id="overview-retry" hidden>重新读取</button>
+                    </div>
+                    <p id="overview-warning" hidden></p>
+                    <p id="overview-error" role="alert" hidden></p>
+                </div>
+                <div id="overview-results" hidden>
+                    <p class="overview-rule">三项命中指近 30 天有信号（含买入或卖出），且最新日线通过趋势过滤并处于箱体。三项可能发生在不同日期，方向也可能不同。</p>
+                    <div class="overview-filters">
+                        <input type="search" id="overview-query" placeholder="名称或代码" aria-label="按名称或代码搜索扫描结果" maxlength="40" autocomplete="off">
+                        <select id="overview-match" aria-label="筛选命中情况">
+                            <option value="all">全部结果</option>
+                            <option value="any">任一命中</option>
+                            <option value="triple">三项命中</option>
+                            <option value="signal">有信号</option>
+                            <option value="trend">趋势通过</option>
+                            <option value="box">有箱体</option>
+                            <option value="error">数据异常</option>
+                        </select>
+                        <label class="overview-check"><input type="checkbox" id="overview-held">只看持仓 <b id="overview-held-count"></b></label>
+                        <span id="overview-matched" role="status"></span>
+                    </div>
+                    <div id="overview-grid">
+                        <div class="overview-head" aria-hidden="true">
+                            <span>名称 / 代码</span><span>日线收盘</span><span>信号 · 近 30 天</span><span>趋势过滤</span><span>横向箱体</span>
+                        </div>
+                        <div id="overview-rows"></div>
+                    </div>
+                    <nav class="overview-pages" aria-label="综合扫描翻页" id="overview-pages" hidden>
+                        <button type="button" id="overview-prev">上一页</button>
+                        <span id="overview-index"></span>
+                        <button type="button" id="overview-next">下一页</button>
+                    </nav>
+                </div>
+            </section>
+            <div class="scan-section" data-scan-sec="signal" hidden>
             <div class="scan-bar">
                 <div class="sb-left">
                     <label for="signal-strategy" style="font-size:13px;color:var(--text-soft)">策略</label>
                     <select class="sel" id="signal-strategy" aria-label="策略信号扫描模式"></select>
                 </div>
                 <div class="sb-right">
-                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-signals" aria-label="全市场扫描开关"><span class="mk-track"></span>全市场</label>
+                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-signals" aria-label="按成交额前 300 只粗筛"><span class="mk-track"></span>成交额前 300</label>
                     <button class="scan-btn" id="signal-refresh" type="button">重新扫描</button>
                 </div>
                 <span class="scan-meta" id="signal-meta" aria-live="polite">加载中...</span>
@@ -511,7 +577,7 @@
                     </select>
                 </div>
                 <div class="sb-right">
-                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-trend" aria-label="全市场扫描开关"><span class="mk-track"></span>全市场</label>
+                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-trend" aria-label="按成交额前 300 只粗筛"><span class="mk-track"></span>成交额前 300</label>
                     <button class="scan-btn" id="trend-refresh" type="button">重新扫描</button>
                 </div>
                 <span class="scan-meta" id="trend-meta" aria-live="polite">加载中...</span>
@@ -535,7 +601,7 @@
             <div class="scan-bar">
                 <div class="sb-left"><span style="font-size:13px;color:var(--text-soft);font-weight:600">横向箱体检测</span></div>
                 <div class="sb-right">
-                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-box" aria-label="全市场扫描开关"><span class="mk-track"></span>全市场</label>
+                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-box" aria-label="按成交额前 300 只粗筛"><span class="mk-track"></span>成交额前 300</label>
                     <button class="scan-btn" id="box-refresh" type="button">重新扫描</button>
                 </div>
                 <span class="scan-meta" id="box-meta" aria-live="polite">加载中...</span>
@@ -607,7 +673,7 @@
             <div class="scan-bar">
                 <div class="sb-left"><span style="font-size:13px;color:var(--text-soft);font-weight:600">筹码分布扫描</span></div>
                 <div class="sb-right">
-                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-chip" aria-label="全市场扫描开关"><span class="mk-track"></span>全市场</label>
+                    <label class="mk-toggle" title="开启后按全市场成交额前300粗筛扫描，首次约5-15分钟"><input type="checkbox" id="mk-chip" aria-label="按成交额前 300 只粗筛"><span class="mk-track"></span>成交额前 300</label>
                     <button class="scan-btn" id="chip-refresh" type="button">重新扫描</button>
                 </div>
                 <span class="scan-meta" id="chip-meta" aria-live="polite">加载中...</span>
