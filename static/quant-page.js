@@ -949,6 +949,87 @@ function labCell(v, suffix, dp) {
 function labError(msg) { lab$("lab-err-text").textContent = msg; lab$("lab-err").classList.add("show"); }
 lab$("lab-err-close").addEventListener("click", () => lab$("lab-err").classList.remove("show"));
 
+const labTransfer = {none:"股票过户费另计", sh:"沪市过户费已含，深市另计", sz:"深市过户费已含，沪市另计", both:"已含沪深过户费"};
+const labMoneyFmt = new Intl.NumberFormat("zh-CN", {minimumFractionDigits:2, maximumFractionDigits:2});
+const labMoney = value => Number.isFinite(value) ? labMoneyFmt.format(value) : "—";
+const labPrice = value => Number.isFinite(value) ? +value.toFixed(6) : "—";
+function readLabCosts() {
+    const costs = {transfer_included:lab$("lab-transfer-included").value};
+    const inputs = [
+        ["initial_cash", "lab-initial-cash", "每只本金"],
+        ["commission_bps", "lab-commission", "全佣"],
+        ["min_commission", "lab-min-commission", "每笔最低佣金"],
+        ["slippage_bps", "lab-slippage", "单边滑点"],
+    ];
+    for (const [key, id, label] of inputs) {
+        const input = lab$(id);
+        const value = Number(input.value);
+        const scale = Math.round(1 / Number(input.step));
+        if (!input.value.trim() || !Number.isFinite(value) || value < Number(input.min)
+            || value > Number(input.max) || Math.round(value * scale) / scale !== value) {
+            lab$("lab-cost-settings").open = true;
+            input.focus();
+            labError(`${label}应在 ${input.min} 至 ${input.max} 之间，最多 ${Math.log10(scale)} 位小数。`);
+            return null;
+        }
+        costs[key] = value;
+    }
+    return costs;
+}
+
+function labHasCosts() {
+    // 只能依据已返回的快照判断计费方式，输入框中的值仅供下一次手动运行。
+    return LAB_RESULT?.params?.cost_model === "cn_cash_v1" && LAB_RESULT.params.costs
+        && LAB_RESULT.stocks.every(s => s.costs && Array.isArray(s.orders));
+}
+
+function renderLabMethod() {
+    const ready = LAB_RESULT?.ready && LAB_RESULT.stocks?.length;
+    const legacy = !!ready && !labHasCosts();
+    const note = lab$("lab-result-note");
+    note.classList.toggle("legacy", legacy);
+    lab$("lab-ret-label").textContent = legacy ? "区间收益" : "区间净收益";
+    lab$("lab-hold-label").textContent = legacy ? "买入持有" : "买入持有净收益";
+    lab$("lab-win-label").textContent = legacy ? "胜率" : "平仓胜率";
+    lab$("lab-count-label").textContent = legacy ? "笔数" : "平仓笔数";
+    if (!ready) {
+        note.textContent = "";
+    } else if (legacy) {
+        note.textContent = "旧版结果仅按统一费率和滑点估算，未按新规则分项计费。请重新运行回测。";
+    } else {
+        const c = LAB_RESULT.params.costs;
+        const mode = LAB_RESULT.mode === "adaptive" ? "自适应逐日选参" : "固定均线";
+        note.textContent = `本次结果 · ${mode} · 每只本金 ${labMoney(c.initial_cash)} 元 · 全佣万分之 ${c.commission_bps}，每笔最低 ${c.min_commission} 元 · 单边滑点万分之 ${c.slippage_bps} · ${labTransfer[c.transfer_included] || labTransfer.none}。`
+            + "收盘产生信号，下个有效交易日按开盘价计滑点成交。每手 100 股或份，年化按 252 个交易日计算。买入持有按相同规则在首个有效开盘买入。期末持仓按收盘价估值，不预扣卖出费。";
+    }
+}
+
+function renderLabCosts(stock) {
+    const panel = lab$("lab-cost-report");
+    panel.hidden = !stock || !labHasCosts();
+    if (panel.hidden) return;
+    const {costs, metrics, orders} = stock;
+    const totals = [
+        ["区间净收益", labCell(metrics.total_return,"%")],
+        ["同股数毛收益", labCell(metrics.gross_return,"%")],
+        ["总成本（元）", labMoney(costs.total)],
+        ["期末权益（元）", labMoney(metrics.ending_value)],
+    ];
+    lab$("lab-cost-totals").innerHTML = totals.map(([key,value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join("");
+    lab$("lab-cost-items").innerHTML = [
+        ["佣金", costs.commission], ["印花税", costs.stamp_tax], ["另付过户费", costs.transfer_fee],
+        ["税费合计", costs.fees], ["滑点估算", costs.slippage],
+    ].map(([key,value]) => `<span>${key} ${labMoney(value)} 元</span>`).join("");
+    lab$("lab-orders-label").textContent = `逐笔成交（${orders.length} 笔）`;
+    lab$("lab-order-rows").innerHTML = orders.map(o => {
+        const buy = o.side === "buy";
+        return `<tr><td>${esc(o.date)}</td><td class="${buy ? 'gain' : 'loss'}">${buy ? '买入' : '卖出'}</td>
+            <td>${esc(o.quantity)}</td><td>${labPrice(o.reference_price)}</td><td>${labPrice(o.price)}</td>
+            ${[o.amount,o.commission,o.stamp_tax,o.transfer_fee,o.fees,o.slippage,o.cash_after].map(v => `<td>${labMoney(v)}</td>`).join("")}
+            <td>${esc(o.signal_date)}</td><td>${esc(o.ma)}</td></tr>`;
+    }).join("") || emptyRow(14, "本期没有成交");
+}
+
 function labPalette(T) {
     return {
         base: {
@@ -1005,12 +1086,18 @@ function renderLabStock(code) {
     labCurrentCode = code;
     document.querySelectorAll("#lab-bt-tbody tr[data-code]").forEach(tr =>
         tr.classList.toggle("sel", tr.dataset.code === code));
-    lab$("lab-chart-title").textContent = `${s.code} ${s.name}`;
+    lab$("lab-chart-title").textContent = `${s.code} ${s.name}${s.instrument === "etf" ? " · ETF" : ""}`;
     const m = s.metrics;
-    lab$("lab-chart-meta").textContent =
-        `${s.range[0]} ~ ${s.range[1]} · ${s.bars}根 · 源:${s.source} · MA${s.adaptive ? s.adaptive.ma + (s.adaptive.bucket ? "·" + s.adaptive.bucket : "") : "?"} · ` +
-        `策略收益 ${labFmt(m.total_return,"%")} vs 持有 ${labFmt(m.buy_hold_return,"%")} · ` +
-        `回撤 ${labFmt(m.max_drawdown,"%")} · ${m.trade_count}笔${m.open_count ? "（含持仓中" + m.open_count + "笔）" : ""}`;
+    const current = labHasCosts();
+    lab$("lab-chart-meta").textContent = [
+        s.range.join(" 至 "), s.source, s.adaptive && `期末 MA${s.adaptive.ma} ${s.adaptive.bucket || ""}`,
+        !current && `区间收益 ${labFmt(m.total_return,"%")}`,
+        `买入持有${current ? "净收益" : ""} ${labFmt(m.buy_hold_return,"%")}`, `最大回撤 ${labFmt(m.max_drawdown,"%")}`,
+        m.open_count ? "期末持仓中" : "期末空仓",
+        m.skipped_buys && `有 ${m.skipped_buys} 天资金不足一手，跳过买入`,
+        m.skipped_sells && `有 ${m.skipped_sells} 天可用现金加卖出金额不足以支付税费，跳过卖出`,
+    ].filter(Boolean).join(" · ");
+    renderLabCosts(s);
     drawLabStock();
 }
 
@@ -1023,6 +1110,8 @@ function drawLabStock() {
     try {
         const T = JTTheme.colors();
         ensureLabCharts(width, T);
+        const etf = s.instrument === "etf";
+        labKSeries.applyOptions({priceFormat:{type:"price", precision:etf ? 3 : 2, minMove:etf ? 0.001 : 0.01}});
         labKSeries.setData(s.candles.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c })));
         updateLabMarkers(s, T);
         labEqSeries.setData(s.equity.map(x => ({ time: x.t, value: x.v })));
@@ -1038,15 +1127,17 @@ function updateLabMarkers(s, T) {
     const markers = [];
     for (const t of s.trades) {
         markers.push({ time: t.entry_date, position: "belowBar", color: T.red, shape: "arrowUp", text: "买" });
-        if (t.status !== "Open") markers.push({ time: t.exit_date, position: "aboveBar", color: T.green, shape: "arrowDown", text: "卖" });
+        if (t.status === "Closed" && t.exit_date) markers.push({ time: t.exit_date, position: "aboveBar", color: T.green, shape: "arrowDown", text: "卖" });
     }
     markers.sort((a, b) => a.time < b.time ? -1 : 1);
     labKSeries.setMarkers(markers);
 }
 
 function renderLabResult() {
-    if (!LAB_RESULT?.ready || !LAB_RESULT.stocks.length) {
+    renderLabMethod();
+    if (!LAB_RESULT?.ready || !LAB_RESULT.stocks?.length) {
         labDrawn = labSelection = null;
+        renderLabCosts(null);
         lab$("lab-chart-title").textContent = "—";
         lab$("lab-chart-meta").textContent = "";
         if (labChartsReady) {
@@ -1054,25 +1145,25 @@ function renderLabResult() {
             labKSeries.setData([]);
             labEqSeries.setData([]);
         }
-    }
-    if (!LAB_RESULT || !LAB_RESULT.ready) {
+        lab$("lab-kpi-time").textContent = "—";
         lab$("lab-kpi-status").innerHTML = `<span class="run-badge info">未运行</span>`;
-        lab$("lab-bt-tbody").innerHTML = emptyRow(12, '尚未运行管线', '点击上方「跑管线」，或等交易日 15:35 定时任务自动执行');
+        lab$("lab-bt-tbody").innerHTML = emptyRow(12, '暂无回测结果', '点击上方「运行回测」，或等定时任务自动执行');
         return;
     }
     const missed = LAB_RESULT.failed?.length || 0;
     const badge = missed ? "info" : "ok";
-    lab$("lab-kpi-status").innerHTML = `<span class="run-badge ${badge}">run#${LAB_RESULT.run_id} · ${LAB_RESULT.trigger}${missed ? " · " + missed + " 只失败" : ""}</span>`;
+    lab$("lab-kpi-status").innerHTML = `<span class="run-badge ${badge}">run#${esc(LAB_RESULT.run_id)} · ${esc(LAB_RESULT.trigger)}${missed ? " · " + missed + " 只失败" : ""}</span>`;
     lab$("lab-kpi-time").textContent = LAB_RESULT.generated_at;
     const tb = lab$("lab-bt-tbody");
+    const current = labHasCosts();
     tb.innerHTML = LAB_RESULT.stocks.map(s => {
         const m = s.metrics, ad = s.adaptive;
-        const maCell = ad ? `<span title="${esc(ad.bucket)}${ad.vol60 ? ' · vol60 ' + ad.vol60 + '% · ER120 ' + ad.er120 : ''}">${ad.ma}</span>` : "—";
-        return `<tr data-code="${s.code}" tabindex="0" role="button" aria-label="查看 ${esc(s.name)} 回测明细"><td>${s.code}</td><td>${esc(s.name)}</td><td>${maCell}</td><td>${s.bars}</td>
-        <td>${labCell(m.total_return,"%")}</td><td>${labCell(m.buy_hold_return,"%")}</td>
+        const maCell = ad ? `<span title="${esc(ad.bucket)}${ad.vol60 ? ' · vol60 ' + esc(ad.vol60) + '% · ER120 ' + esc(ad.er120) : ''}">${esc(ad.ma)}</span>` : "—";
+        return `<tr data-code="${esc(s.code)}" tabindex="0" role="button" aria-label="查看 ${esc(s.name)} 回测明细"><td>${esc(s.name)}<small>${esc(s.code)}</small></td>
+        <td>${labCell(m.total_return,"%")}</td><td>${current ? labMoney(s.costs.total) : "—"}</td><td>${labCell(m.buy_hold_return,"%")}</td>
         <td>${labCell(m.annual_return,"%")}</td><td><span class="loss">${labFmt(m.max_drawdown,"%")}</span></td>
         <td>${labFmt(m.sharpe,"",2)}</td><td>${labFmt(m.sortino,"",2)}</td>
-        <td>${labFmt(m.win_rate,"%",1)}</td><td>${m.trade_count}</td></tr>`;
+        <td>${labFmt(m.win_rate,"%",1)}</td><td>${labFmt(current ? m.closed_count : m.trade_count,"",0)}</td><td>${maCell}</td><td>${s.bars}</td></tr>`;
     }).join("");
     tb.querySelectorAll("tr[data-code]").forEach(tr => {
         tr.addEventListener("click", () => renderLabStock(tr.dataset.code));
@@ -1146,8 +1237,8 @@ lab$("lab-inp-adaptive").addEventListener("change", () => {
     const on = lab$("lab-inp-adaptive").checked;
     lab$("lab-ctrl").classList.toggle("adaptive-on", on);
     lab$("lab-run-hint").textContent = on
-        ? "自适应按波动率+ER自动选参（手动快慢线暂不生效）"
-        : "策略：快线上穿慢线持有，下穿空仓";
+        ? "按当日波动率和趋势效率逐日选参"
+        : "快线高于慢线持有，低于慢线空仓";
 });
 
 // 手动触发管线
@@ -1158,6 +1249,8 @@ lab$("lab-btn-run").addEventListener("click", async () => {
         labError("快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。");
         return;
     }
+    const costs = readLabCosts();
+    if (!costs) return;
     const btn = lab$("lab-btn-run");
     btn.disabled = true;
     lab$("lab-run-hint").textContent = adaptive
@@ -1167,7 +1260,7 @@ lab$("lab-btn-run").addEventListener("click", async () => {
     try {
         const resp = await fetch(`/api/lab/run`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(adaptive ? {mode: "adaptive"} : {mode: "fixed", fast, slow}),
+            body: JSON.stringify(adaptive ? {mode: "adaptive", costs} : {mode: "fixed", fast, slow, costs}),
         });
         const d = await resp.json();
         if (!resp.ok) throw new Error(d.detail || resp.status);

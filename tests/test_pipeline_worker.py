@@ -56,7 +56,8 @@ def test_pipeline_yields_and_keeps_lock_until_cancelled_worker_stops(monkeypatch
         lock = asyncio.Lock()
         monkeypatch.setattr(main, "_lab_lock", lock)
 
-        def compute(code, name, df, fast, slow):
+        def compute(code, name, df, fast, slow, *, adaptive, costs):
+            assert not adaptive and costs == qp.LabCosts()
             record()
             assert df == [code] and (fast, slow) == (5, 20)
             loop.call_soon_threadsafe(started.set)
@@ -99,7 +100,7 @@ def test_pipeline_publish_failure_preserves_previous_snapshot_and_logs_error(mon
     monkeypatch.setattr(qp, "RESULT_PATH", tmp_path / "lab.json")
     monkeypatch.setattr(qp, "STOCK_LIST", [{"symbol": "600001", "name": "样本"}])
     monkeypatch.setattr(qp, "load_kline_df", lambda code: None)
-    monkeypatch.setattr(qp, "run_vectorbt_backtest", lambda *args: {"code": args[0]})
+    monkeypatch.setattr(qp, "run_vectorbt_backtest", lambda *args, **kwargs: {"code": args[0]})
     monkeypatch.setattr(qp, "log_job", lambda task, status, detail: logs.append(status))
     monkeypatch.setattr(qp, "ingest", ingest)
     monkeypatch.setattr(qp, "persist_run", lambda *args, **kwargs: object())
@@ -163,7 +164,7 @@ def test_partial_ingest_only_publishes_successful_codes(monkeypatch, tmp_path):
     monkeypatch.setattr(qp, "log_job", lambda task, status, detail: logs.append(status))
     monkeypatch.setattr(qp, "ingest", ingest)
     monkeypatch.setattr(qp, "load_kline_df", lambda code: [0] * 100)
-    monkeypatch.setattr(qp, "run_vectorbt_backtest", lambda *args: {"code": args[0]})
+    monkeypatch.setattr(qp, "run_vectorbt_backtest", lambda *args, **kwargs: {"code": args[0]})
     monkeypatch.setattr(qp, "persist_run", lambda *args, **kwargs: 42)
     payload = asyncio.run(qp.run_pipeline(adaptive=False))
     assert [s["code"] for s in payload["stocks"]] == ["600001"]
@@ -176,7 +177,8 @@ def test_pipeline_cli_respects_explicit_windows_and_rejects_invalid_input(monkey
 
     calls = []
 
-    async def run(fast, slow, trigger, adaptive):
+    async def run(fast, slow, trigger, adaptive, *, costs):
+        assert costs == qp.LabCosts()
         calls.append((fast, slow, trigger, adaptive))
         return {"run_id": 42, "stocks": [], "failed": []}
 

@@ -27,25 +27,19 @@ from app.services.market import (
     fetch_kline_baidu, fetch_kline_tencent, fetch_kline_sina_minute,
 )
 from app.quant.config import STOCK_LIST
+from app.services.lab_costs import LabCosts, describe_costs, execution_plan
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DB_PATH = BASE_DIR / "data" / "jungle.duckdb"
 RESULT_PATH = BASE_DIR / "data" / "pipeline_result.json"
 
-# 回测默认参数（前 fast 均线 > 慢均线持有，否则空仓；A股单边费用近似）
+# 回测默认参数（交易费用设置见 lab_costs.LabCosts）
 DEFAULT_FAST = 10
 DEFAULT_SLOW = 30
-FEES = 0.0005
-SLIPPAGE = 0.001
 KLINE_DAYS = 550
 
 
 # ---------------------------------------------------------------- 波动率自适应分档
-# 2026-11-08 参数扫描验证（8 标的 × 450 交易日）：
-#   单看波动率分档不够（高波动震荡票上快线被 whipsaw 打爆），需叠加
-#   效率系数 ER120 = |P_t - P_{t-120}| / Σ|日涨跌|（趋势平滑度）二次分流。
-#   验证结果：自适应均值 Sharpe 1.11 / 收益 152.5% vs 固定 10/30 的 0.99 / 101%。
-
 def _vol_er(df: pd.DataFrame) -> tuple[float | None, float | None]:
     """60 日滚动年化波动率 + 最近 120 根 K 线的效率系数。样本不足返回 None。"""
     close = df["close"]
@@ -244,46 +238,91 @@ def _f(x, nd=4):
     return round(v, nd)
 
 
+def _daily_targets(close: pd.Series, fast: int, slow: int, adaptive: bool):
+    """用截至当天收盘的历史计算均线档位。1 持有、-1 空仓、0 维持现状。"""
+    if adaptive:
+        vol60 = close.pct_change(fill_method=None).rolling(60).std() * math.sqrt(252)
+        # 与 _vol_er 一致，120 个价格之间有 119 段变化。
+        path = close.diff().abs().rolling(119).sum()
+        er120 = close.diff(119).abs().div(path.where(path > 0))
+        choices = [adaptive_params(v if math.isfinite(v) else None, e if math.isfinite(e) else None)
+                   for v, e in zip(vol60, er120)]
+        vol, er = _f(vol60.iloc[-1] * 100, 1), _f(er120.iloc[-1], 3)
+    else:
+        choices = [(fast, slow, "固定参数")] * len(close)
+        vol = er = None
+    windows = {n for f, s, _ in choices for n in (f, s)}
+    averages = {n: close.rolling(n).mean().to_numpy() for n in windows}
+    sides, labels = [], []
+    for i, (f, s, _) in enumerate(choices):
+        diff = averages[f][i] - averages[s][i]
+        sides.append(1 if diff > 0 else -1 if diff < 0 else 0)
+        labels.append(f"{f}/{s}")
+    return sides, labels, {
+        "bucket": choices[-1][2], "ma": labels[-1], "vol60": vol, "er120": er,
+        "rolling": adaptive,
+    }
+
+
 def run_vectorbt_backtest(code: str, name: str, df: pd.DataFrame | None,
-                          fast: int = DEFAULT_FAST, slow: int = DEFAULT_SLOW) -> dict | None:
-    """单标的双均线回测。返回指标 + 权益曲线 + 成交记录（前端 Lightweight Charts 用）。"""
-    if df is None or len(df) < slow + 10:
+                          fast: int = DEFAULT_FAST, slow: int = DEFAULT_SLOW, *,
+                          adaptive: bool = False, costs: LabCosts = LabCosts()) -> dict | None:
+    """信号只用当日及以前的行情，下一根有效日线开盘按整手成交。"""
+    min_bars = (DEFAULT_SLOW if adaptive else slow) + 10
+    if df is None or len(df) < min_bars:
         return None
-    close = df["close"]
-    ma_fast = close.rolling(fast).mean()
-    ma_slow = close.rolling(slow).mean()
-    entries = (ma_fast > ma_slow) & ma_slow.notna()
-    exits = (ma_fast < ma_slow) & ma_slow.notna()
+    df = df.sort_index()
+    valid = (df["open"] > 0) & (df["open"] < math.inf) & (df["close"] > 0) & (df["close"] < math.inf)
+    if "volume" in df:
+        valid &= df["volume"] > 0
+    df = df.loc[valid]
+    if len(df) < min_bars or not df.index.is_unique:
+        return None
+
+    close = df["close"].astype(float)
+    sides, labels, regime = _daily_targets(close, fast, slow, adaptive)
+    plan = execution_plan(code, df, sides, labels, costs)
 
     import vectorbt as vbt
 
-    pf = vbt.Portfolio.from_signals(
-        close, entries=entries, exits=exits,
-        fees=FEES, slippage=SLIPPAGE, freq="1D")
+    # 成交价格已含滑点；最低佣金属于佣金下限，并非另加一笔固定佣金。
+    pf = vbt.Portfolio.from_orders(
+        close, size=plan["sizes"], price=plan["prices"], init_cash=float(costs.initial_cash),
+        fees=0., fixed_fees=plan["fixed_fees"], slippage=0., direction="longonly",
+        allow_partial=False, raise_reject=True, freq="1D")
+    equity = pf.value()
+    if (len(pf.orders.records) != len(plan["orders"]) or
+            not math.isclose(float(equity.iloc[-1]), plan["ending_value"], rel_tol=1e-11, abs_tol=.005)):
+        raise RuntimeError("回测成交账与资金曲线未对平")
 
     trades_df = pf.trades.records_readable
     trades = []
     for _, r in trades_df.iterrows():
         trades.append({
             "entry_date": str(r["Entry Timestamp"])[:10],
-            "exit_date": str(r["Exit Timestamp"])[:10],
-            "entry_price": _f(r["Avg Entry Price"], 3),
-            "exit_price": _f(r["Avg Exit Price"], 3),
+            "exit_date": None if r["Status"] == "Open" else str(r["Exit Timestamp"])[:10],
+            "entry_price": _f(r["Avg Entry Price"], 6),
+            "exit_price": None if r["Status"] == "Open" else _f(r["Avg Exit Price"], 6),
+            "quantity": int(round(r["Size"])),
+            "entry_fees": _f(r["Entry Fees"], 2),
+            "exit_fees": _f(r["Exit Fees"], 2),
             "pnl": _f(r["PnL"], 2),
             "return_pct": _f(float(r["Return"]) * 100, 2),
             "status": str(r["Status"]),
         })
 
-    equity = pf.value()
     eq_series = [{"t": str(idx)[:10], "v": _f(v, 2)} for idx, v in equity.items()]
 
-    n_open = sum(1 for t in trades if t["status"] == "Open")
-    win_rate = _f(pf.trades.win_rate() * 100, 1) if len(trades_df) else None
-    buy_hold = _f((close.iloc[-1] / close.iloc[0] - 1) * 100, 2)
-
+    closed = [t for t in trades if t["status"] == "Closed"]
+    wins = sum(t["pnl"] > 0 for t in closed)
+    gross = plan["ending_value"] + plan["costs"]["total"]
     return {
         "code": code,
         "name": name,
+        "instrument": plan["instrument"],
+        "orders": plan["orders"],
+        "costs": plan["costs"],
+        "adaptive": regime,
         "bars": int(len(df)),
         "candles": [{"t": str(idx)[:10], "o": _f(o, 3), "h": _f(h, 3),
                      "l": _f(l, 3), "c": _f(c, 3)}
@@ -291,15 +330,20 @@ def run_vectorbt_backtest(code: str, name: str, df: pd.DataFrame | None,
         "range": [str(df.index[0])[:10], str(df.index[-1])[:10]],
         "metrics": {
             "total_return": _f(pf.total_return() * 100, 2),
-            "annual_return": _f(pf.annualized_return() * 100, 2),
+            "gross_return": _f((gross / costs.initial_cash - 1) * 100, 2),
+            "ending_value": _f(plan["ending_value"], 2),
+            "skipped_buys": plan["skipped_buys"],
+            "skipped_sells": plan["skipped_sells"],
+            "annual_return": _f(pf.annualized_return(year_freq="252D") * 100, 2),
             "max_drawdown": _f(pf.max_drawdown() * 100, 2),
-            "sharpe": _f(pf.sharpe_ratio(), 2),
-            "sortino": _f(pf.sortino_ratio(), 2),
-            "calmar": _f(pf.calmar_ratio(), 2),
-            "win_rate": win_rate,
-            "trade_count": int(len(trades_df)),
-            "open_count": int(n_open),
-            "buy_hold_return": buy_hold,
+            "sharpe": _f(pf.sharpe_ratio(year_freq="252D"), 2),
+            "sortino": _f(pf.sortino_ratio(year_freq="252D"), 2),
+            "calmar": _f(pf.calmar_ratio(year_freq="252D"), 2),
+            "win_rate": _f(100 * wins / len(closed), 1) if closed else None,
+            "trade_count": len(trades),
+            "closed_count": len(closed),
+            "open_count": len(trades) - len(closed),
+            "buy_hold_return": _f(plan["buy_hold_return"], 2),
         },
         "equity": eq_series,
         "trades": trades,
@@ -325,17 +369,18 @@ def persist_run(strategy: str, params: dict, universe_size: int,
 # ---------------------------------------------------------------- orchestrator
 
 async def run_pipeline(fast: int | None = None, slow: int | None = None,
-                       trigger: str = "manual", adaptive: bool = True) -> dict:
+                       trigger: str = "manual", adaptive: bool = True, *,
+                       costs: LabCosts = LabCosts()) -> dict:
     """完整闭环：ingest → backtest → 落库 + 写结果 JSON。返回结果 dict。
 
-    adaptive=True 时按每只标的的 60 日年化波动率 + ER120 自动选均线参数
+    adaptive=True 时逐日按每只标的的 60 日年化波动率 + ER120 自动选均线参数
     （高波动趋势 5/15、高波动震荡 10/30、中波动 8/24、低波动 10/30）；
     否则用传入的 fast/slow（缺省 10/30）。
     """
     # DuckDB 连接、VectorBT 首次加载和回测全在同一工作线程完成。
     # 调用方持有 _lab_lock，取消请求也要等工作线程退出后才能释放锁。
     loop = asyncio.get_running_loop()
-    worker = loop.run_in_executor(None, _run_pipeline, fast, slow, trigger, adaptive)
+    worker = loop.run_in_executor(None, _run_pipeline, fast, slow, trigger, adaptive, costs)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
@@ -349,11 +394,17 @@ async def run_pipeline(fast: int | None = None, slow: int | None = None,
         raise
 
 
-def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bool) -> dict:
+def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bool, costs: LabCosts) -> dict:
     universe = [{"symbol": s["symbol"], "name": s["name"]} for s in STOCK_LIST]
-    if not adaptive:
-        fast = int(fast or DEFAULT_FAST)
-        slow = int(slow or DEFAULT_SLOW)
+    fast = DEFAULT_FAST if adaptive or fast is None else fast
+    slow = DEFAULT_SLOW if adaptive or slow is None else slow
+    if type(fast) is not int or type(slow) is not int or not 2 <= fast < slow <= 250:
+        raise ValueError("均线周期应满足 2 ≤ fast < slow ≤ 250")
+    params = describe_costs(costs)
+    if adaptive:
+        params.update(mode="adaptive", grid="rolling_vol60_er120")
+    else:
+        params.update(mode="fixed", fast=fast, slow=slow)
     log_job("pipeline", "start",
             f"{trigger} adaptive={adaptive} fast={fast or '-'} slow={slow or '-'}")
     try:
@@ -366,30 +417,18 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
                 failed.append(s["symbol"])
                 continue
             df = load_kline_df(s["symbol"])
-            if adaptive:
-                vol, er = _vol_er(df) if df is not None else (None, None)
-                f, sl, bucket = adaptive_params(vol, er)
-            else:
-                f, sl, bucket, vol, er = fast, slow, "固定参数", None, None
-            r = run_vectorbt_backtest(s["symbol"], s["name"], df, f, sl)
+            r = run_vectorbt_backtest(s["symbol"], s["name"], df, fast, slow,
+                                      adaptive=adaptive, costs=costs)
             if r:
                 r["source"] = info.get("source", "")
                 r["ingest_bars"] = info["bars"]
-                r["adaptive"] = {
-                    "bucket": bucket, "ma": f"{f}/{sl}",
-                    "vol60": _f((vol or 0) * 100, 1) if vol is not None else None,
-                    "er120": _f(er, 3),
-                }
                 results.append(r)
             else:
                 failed.append(s["symbol"])
         if not results:
             raise RuntimeError("无可用回测结果，请检查行情源及样本长度")
         run_id = persist_run("ma_cross" if not adaptive else "ma_cross_adaptive",
-                             ({"mode": "adaptive", "grid": "vol60+ER120",
-                               "fees": FEES, "slippage": SLIPPAGE} if adaptive
-                              else {"mode": "fixed", "fast": fast, "slow": slow,
-                                    "fees": FEES, "slippage": SLIPPAGE}),
+                             params,
                              len(universe), results,
                              note=f"trigger={trigger} failed={','.join(failed) or '-'}")
         payload = {
@@ -397,9 +436,7 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
             "trigger": trigger,
             "run_id": run_id,
             "mode": "adaptive" if adaptive else "fixed",
-            "params": ({"mode": "adaptive", "fees": FEES, "slippage": SLIPPAGE} if adaptive
-                       else {"mode": "fixed", "fast": fast, "slow": slow,
-                             "fees": FEES, "slippage": SLIPPAGE}),
+            "params": params,
             "stocks": results,
             "failed": failed,
         }
