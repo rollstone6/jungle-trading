@@ -87,7 +87,8 @@ def test_bad_job_requests_do_not_start_work(site, monkeypatch):
 def test_job_response_counts_only_successes_and_reports_partial_results(site, monkeypatch):
     from app import main
 
-    async def run(fast, slow, *, trigger, adaptive):
+    async def run(fast, slow, *, trigger, adaptive, costs):
+        assert costs == main.qp.LabCosts()
         assert (fast, slow, trigger, adaptive) == (4, 15, "manual", False)
         return {"stocks": [{}], "failed": ["600002"], "run_id": 42}
 

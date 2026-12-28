@@ -9,7 +9,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <script defer src="/static/theme.js?v=20261125g"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/quant-page.js?v=20261228a"></script>
+    <script defer src="/static/quant-page.js?v=20261228b"></script>
     <style>
         .quant-container { max-width: 1280px; margin: 0 auto; padding: 20px; }
 
@@ -393,7 +393,40 @@
         /* 实验室行键盘可达 */
         #lab-bt-tbody tr[data-code]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
         /* 自适应开启时手动输入降权（仍可编辑，关闭自适应即生效）：灰底+虚线框明示暂不生效 */
-        .lab-ctrl.adaptive-on input[type="number"] { opacity: 0.55; background: var(--panel-3); border-style: dashed; border-color: var(--line-strong); color: var(--muted); }
+        .lab-ctrl.adaptive-on .lab-field input[type="number"] { opacity: 0.55; background: var(--panel-3); border-style: dashed; border-color: var(--line-strong); color: var(--muted); }
+        .lab-cost-settings { flex: 1 0 100%; grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line); padding-top: 8px; }
+        .lab-cost-settings summary, .lab-orders summary { cursor: pointer; color: var(--text-soft); font-size: 13px; font-weight: 600; padding: 5px 0; }
+        .lab-cost-settings summary small { display: inline-block; font-weight: 400; color: var(--muted-2); margin-left: 6px; }
+        .lab-cost-inputs, .lab-cost-totals { display: grid; gap: 10px; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 10px 0; }
+        .lab-cost-inputs { grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); }
+        .lab-cost-inputs label { display: grid; min-width: 0; }
+        .lab-cost-inputs :is(input,select) { width: 100%; min-width: 0; padding: 8px; font-variant-numeric: tabular-nums; }
+        .lab-cost-inputs select { border: 1.5px solid var(--line); border-radius: 8px; color: var(--text-soft); background: var(--panel); }
+        .lab-cost-totals { background: var(--panel-2); border-radius: 10px; padding: 12px; }
+        .lab-cost-totals dt { font-size: 12px; color: var(--muted-2); }
+        .lab-cost-totals dd { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 4px 0 0; overflow-wrap: anywhere; }
+        .lab-cost-items { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--text-soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+        .lab-cost-items span { white-space: nowrap; }
+        .lab-orders { margin: 8px 0 12px; }
+        .lab-orders .lab-table-wrap { max-height: 320px; }
+        .lab-cost-settings .lab-note, .lab-orders .lab-note { margin-bottom: 4px; }
+        .lab-results td:first-child, .lab-orders td:first-child { position: sticky; left: 0; background: var(--panel); }
+        #lab-bt-tbody tr.sel td:first-child { background: var(--tint-blue-bg); }
+        .lab-results th:first-child, .lab-orders th:first-child { left: 0; z-index: 1; }
+        .lab-results td:first-child small { display: block; font-size: 11px; color: var(--muted-2); }
+        .lab-results :is(th,td):nth-child(2) { text-align: right; font-weight: 700; }
+        #lab-result-note.legacy { color: var(--warn); }
+        @media (max-width: 640px) {
+            .lab-ctrl { grid-template-columns: repeat(2, minmax(0,1fr)); }
+            .lab-cost-inputs, .lab-cost-totals { grid-template-columns: repeat(2,minmax(0,1fr)); }
+            .lab-cost-inputs :is(input,select) { min-height: 40px; font-size: 16px; }
+            .lab-cost-inputs label:last-child { grid-column: 1 / -1; }
+            .lab-cost-inputs label { font-size: 12px; }
+            .lab-cost-totals dd { font-size: 14px; }
+            .lab-cost-items { font-size: 12px; }
+            .lab-panel-card { padding: 10px; }
+            .lab-panel-card .lab-table :is(th,td) { padding: 7px 6px; }
+        }
         .lab-ctrl.adaptive-on .lab-field label { color: var(--muted); }
         .lab-ctrl.adaptive-on .lab-field { position: relative; }
         .lab-ctrl.adaptive-on .lab-field::after { content: "自适应接管"; position: absolute; right: -2px; top: -9px; font-size: 9px; color: var(--muted-2); background: var(--panel-2); padding: 0 4px; border-radius: 3px; line-height: 1.4; font-weight: 600; }
@@ -621,14 +654,32 @@
             </div>
 
             <div class="lab-ctrl adaptive-on" id="lab-ctrl">
-                <label class="mk-toggle" for="lab-inp-adaptive" title="按60日波动率+ER120效率系数自动选参数：高波动趋势5/15 · 高波动震荡10/30 · 中波动8/24 · 低波动10/30">
+                <label class="mk-toggle" for="lab-inp-adaptive" title="按 60 日波动率和 120 日趋势效率逐日选参 · 高波动趋势 5/15 · 高波动震荡 10/30 · 中波动 8/24 · 低波动 10/30">
                     <input type="checkbox" id="lab-inp-adaptive" checked>
                     <span class="mk-track"></span><span>自适应参数</span>
                 </label>
                 <span class="lab-field"><label for="lab-inp-fast">快均线</label><input type="number" id="lab-inp-fast" value="10" min="2" max="249" aria-label="快均线周期"></span>
                 <span class="lab-field"><label for="lab-inp-slow">慢均线</label><input type="number" id="lab-inp-slow" value="30" min="3" max="250" aria-label="慢均线周期"></span>
-                <button type="button" class="lab-run-btn" id="lab-btn-run">▶ 跑管线（拉行情→落库→回测）</button>
-                <span id="lab-run-hint">自适应按波动率+ER自动选参（手动快慢线暂不生效）</span>
+                <button type="button" class="lab-run-btn" id="lab-btn-run">运行回测</button>
+                <span id="lab-run-hint" role="status">按当日波动率和趋势效率逐日选参</span>
+                <details class="lab-cost-settings" id="lab-cost-settings">
+                    <summary>模拟本金与交易费用 <small>用于下次手动回测</small></summary>
+                    <div class="lab-cost-inputs">
+                        <label>每只本金（元）<input type="number" inputmode="decimal" id="lab-initial-cash" value="100000" min="1" max="1000000000" step="0.01" required></label>
+                        <label>全佣（万分之）<input type="number" inputmode="decimal" id="lab-commission" value="5" min="0" max="30" step="0.0001" required></label>
+                        <label>每笔最低佣金（元）<input type="number" inputmode="decimal" id="lab-min-commission" value="5" min="0" max="10000" step="0.01" required></label>
+                        <label>单边滑点（万分之）<input type="number" inputmode="decimal" id="lab-slippage" value="10" min="0" max="100" step="0.0001" required></label>
+                        <label>佣金已含过户费的市场
+                            <select id="lab-transfer-included">
+                                <option value="none">均未含</option>
+                                <option value="sh">仅沪市</option>
+                                <option value="sz">仅深市</option>
+                                <option value="both">沪深两市</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p class="lab-note">每只标的独立模拟。买卖均按全佣计费，含规费，每笔有最低佣金。股票按交易日计卖出印花税和双向过户费，佣金已含的过户费不重复收取。场内 ETF 免这两项。请按交割单调整，定时回测使用默认值。</p>
+                </details>
             </div>
 
             <div class="lab-subtabs" role="tablist">
@@ -637,20 +688,37 @@
             </div>
 
             <section class="lab-panel-card" id="lab-panel-bt" role="tabpanel">
-                <p class="lab-note">本页回测按信号当日收盘价模拟成交。自适应模式使用样本末段数据选参，再回测整段历史，结果可能偏乐观，未经样本外验证。</p>
+                <p class="lab-note" id="lab-result-note" role="status"></p>
                 <div class="lab-table-wrap">
-                    <table class="lab-table" aria-label="回测结果汇总">
+                    <table class="lab-table lab-results" aria-label="回测结果汇总">
                         <thead><tr>
-                            <th>代码</th><th>名称</th><th>均线</th><th>K线</th><th>区间收益</th><th>买入持有</th>
-                            <th>年化</th><th>最大回撤</th><th>Sharpe</th><th>Sortino</th><th>胜率%</th><th>笔数</th>
+                            <th>标的</th><th id="lab-ret-label">区间净收益</th><th>总成本（元）</th><th id="lab-hold-label">买入持有净收益</th>
+                            <th>年化</th><th>最大回撤</th><th>Sharpe</th><th>Sortino</th><th id="lab-win-label">平仓胜率</th>
+                            <th id="lab-count-label">平仓笔数</th><th>期末均线</th><th>K 线</th>
                         </tr></thead>
                         <tbody id="lab-bt-tbody"><tr><td colspan="12" class="loading">加载中…</td></tr></tbody>
                     </table>
                 </div>
-                <div class="lab-section-title">点击行查看明细图表</div>
+                <div class="lab-section-title">选择标的查看成本、成交与净值</div>
                 <div class="lab-chart-head">
                     <h3 id="lab-chart-title">—</h3>
                     <span class="meta" id="lab-chart-meta"></span>
+                </div>
+                <div id="lab-cost-report" hidden>
+                    <dl class="lab-cost-totals" id="lab-cost-totals"></dl>
+                    <div class="lab-cost-items" id="lab-cost-items"></div>
+                    <details class="lab-orders">
+                        <summary id="lab-orders-label">逐笔成交</summary>
+                        <p class="lab-note">金额单位为元。成交价已包含滑点，现金仅另扣佣金、印花税与过户费。总成本含滑点估算，毛收益按相同股数剔除费用和滑点计算。</p>
+                        <div class="lab-table-wrap">
+                            <table class="lab-table" aria-label="逐笔成交与成本">
+                                <thead><tr><th>成交日</th><th>方向</th><th>数量</th><th>开盘价</th><th>成交价</th><th>成交额</th>
+                                    <th>佣金</th><th>印花税</th><th>过户费</th><th>税费合计</th><th>滑点估算</th><th>剩余现金</th><th>信号日</th><th>均线</th>
+                                </tr></thead>
+                                <tbody id="lab-order-rows"></tbody>
+                            </table>
+                        </div>
+                    </details>
                 </div>
                 <button class="link-btn" id="lab-engine-retry" type="button" hidden>图表组件加载失败，点击重试</button>
                 <div id="lab-kline-chart" aria-label="日K蜡烛图与买卖点"></div>
@@ -679,7 +747,7 @@
                         <tbody id="lab-db-jobs"></tbody>
                     </table>
                 </div>
-                <p class="lab-note">闭环链路：腾讯/百度/新浪级联行情 → DuckDB <code>data/jungle.duckdb</code>（主键 code+date 幂等 upsert）→ VectorBT 向量化回测 → 指标落 <code>bt_runs</code> + 快照 <code>data/pipeline_result.json</code>。APScheduler 每交易日 15:35 自动重跑，与手动触发互斥。</p>
+                <p class="lab-note">行情按标的和日期写入 DuckDB。VectorBT 按逐笔成交价和税费回测，参数和收益存入 <code>bt_runs</code>，最新结果保存在 <code>data/pipeline_result.json</code>。定时任务启用后，每周一至周五 15:35 使用默认费用运行，手动回测期间跳过。</p>
             </section>
         </div>
     </div>

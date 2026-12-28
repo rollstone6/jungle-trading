@@ -10,7 +10,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // 运行完整的页面脚本，独立推进数据、图表库及绘制帧，包含已经取消的迟到响应。
 function fixture(tab) {
   const nodes = new Map(), requests = [], engines = [], frames = [];
-  const options = [], series = [], fills = [];
+  const options = [], series = [], fills = [], markers = [];
   const node = id => {
     assert.ok(html.includes(`id="${id}"`), id);
     if (!nodes.has(id)) nodes.set(id, {
@@ -21,8 +21,15 @@ function fixture(tab) {
     });
     return nodes.get(id);
   };
+  for (const field of ['initial-cash','commission','min-commission','slippage']) {
+    const id = 'lab-' + field;
+    const tag = html.match(new RegExp(`<input [^>]*id="${id}"[^>]*>`))[0];
+    for (const attr of ['value','min','max','step']) node(id)[attr] = tag.match(new RegExp(`${attr}="([^"]*)"`))[1];
+    node(id).focus = () => {node(id).focused = true;};
+  }
+  node('lab-transfer-included').value = 'none';
   const makeSeries = () => ({
-    setData(rows) { series.push(rows); }, setMarkers() {}, applyOptions() {},
+    setData(rows) { series.push(rows); }, setMarkers(rows) { markers.push(rows); }, applyOptions() {},
   });
   const libraries = {
     echarts: { init: () => ({ setOption(data) { options.push(data); } }) },
@@ -59,7 +66,7 @@ function fixture(tab) {
   }, {get: (self, key) => self[key] || (() => {})});
   ctx.window = ctx;
   vm.runInNewContext(page, ctx);
-  return {ctx, node, requests, engines, options, series, fills, flush() { frames.splice(0).forEach(fn => fn()); }};
+  return {ctx, node, requests, engines, options, series, fills, markers, flush() { frames.splice(0).forEach(fn => fn()); }};
 }
 
 test('信号页无阻塞脚本，默认页不请求图表库', () => {
@@ -163,7 +170,9 @@ test('实验室固定模式拒绝小数周期，自适应忽略手动输入并�
   node('lab-inp-adaptive').checked = true;
   const pending = node('lab-btn-run').click();
   assert.equal(requests[2].url, '/api/lab/run');
-  assert.deepEqual(JSON.parse(requests[2].body), {mode:'adaptive'});
+  assert.deepEqual(JSON.parse(requests[2].body), {mode:'adaptive', costs:{
+    initial_cash:100000, commission_bps:5, min_commission:5, slippage_bps:10, transfer_included:'none',
+  }});
   requests[2].reply({run_id:2, stocks:1, failed:['600001']});
   await tick();
   assert.match(node('lab-run-hint').textContent, /1 只失败/);
@@ -171,4 +180,85 @@ test('实验室固定模式拒绝小数周期，自适应忽略手动输入并�
   requests[4].reject(new Error('offline'));
   await pending;
   assert.equal(node('lab-btn-run').disabled, false);
+});
+
+test('手动运行校验费用的范围与精度，支持零费率与已含过户费的市场', async () => {
+  const {node, requests} = fixture('lab');
+  const run = node('lab-btn-run').click;
+  node('lab-inp-fast').value = '5';
+  node('lab-inp-slow').value = '20';
+  for (const [field, bad] of [
+    ['initial-cash', ['', '0', '1000000001', '88.881']], ['commission', ['-1', '30.1', '0.00001']],
+    ['min-commission', ['10001', '5.001']], ['slippage', ['NaN', '-1', '101']],
+  ]) {
+    const el = node('lab-' + field), saved = el.value;
+    for (const value of bad) {
+      el.value = value;
+      await run();
+      assert.equal(node('lab-cost-settings').open, true);
+      assert.equal(el.focused, true);
+      assert.equal(requests.length, 2);
+    }
+    el.value = saved;
+  }
+  node('lab-initial-cash').value = '50000.50';
+  node('lab-commission').value = '2.1234';
+  node('lab-min-commission').value = '0';
+  node('lab-slippage').value = '0';
+  node('lab-transfer-included').value = 'sh';
+  const pending = run();
+  assert.deepEqual(JSON.parse(requests[2].body), {mode:'fixed', fast:5, slow:20, costs:{
+    initial_cash:50000.5, commission_bps:2.1234, min_commission:0, slippage_bps:0, transfer_included:'sh',
+  }});
+  requests[2].reject(new Error('offline'));
+  await pending;
+  assert.equal(node('lab-btn-run').disabled, false);
+});
+
+test('费用按返回结果展示，未平仓不画卖点，切换标的或旧快照不沿用明细', async () => {
+  const {node, requests, ctx, engines, markers} = fixture('lab');
+  const order = {date:'2025-01-03', signal_date:'2025-01-02', side:'buy', quantity:100,
+    reference_price:10, price:10.01, amount:1001, commission:5, stamp_tax:0, transfer_fee:0.01, slippage:1,
+    fees:5.01, cash_after:98993.99, ma:'10/30'};
+  const stock = {
+    code:'600001', name:'样本', instrument:'stock', range:['2025-01-01','2025-02-01'], orders:[order],
+    candles:[], equity:[], costs:{...order, total:6.01}, metrics:{total_return:1.25, gross_return:1.26,
+      buy_hold_return:0.32, ending_value:101250, open_count:1, closed_count:0, skipped_sells:2},
+    trades:[{entry_date:order.date, exit_date:'2025-02-01', status:'Open'}],
+  };
+  const params = {cost_model:'cn_cash_v1', costs:{
+    initial_cash:100000, commission_bps:3.5, min_commission:5, slippage_bps:10, transfer_included:'sz',
+  }};
+  requests[0].reply({ready:true, mode:'adaptive', params, stocks:[stock, {
+      ...stock, code:'513310', instrument:'etf', trades:[], orders:[],
+      costs:{total:0, stamp_tax:0, commission:0, transfer_fee:0, fees:0, slippage:0}, metrics:{skipped_buys:3},
+  }]});
+  engines[0].ready();
+  await tick();
+  assert.match(node('lab-result-note').textContent, /3.5/);
+  assert.match(node('lab-result-note').textContent, /深市/);
+  assert.equal(node('lab-commission').value, '5');
+  assert.equal(node('lab-cost-report').hidden, false);
+  assert.match(node('lab-bt-tbody').innerHTML, /1.25%/);
+  assert.match(node('lab-cost-totals').innerHTML, /6.01/);
+  assert.match(node('lab-cost-items').innerHTML, /滑点估算 1.00 元/);
+  assert.match(node('lab-order-rows').innerHTML, /98,993.99/);
+  assert.match(node('lab-order-rows').innerHTML, /买入/);
+  assert.ok(node('lab-order-rows').innerHTML.includes('<td>10</td><td>10.01</td>'));
+  assert.match(node('lab-chart-meta').textContent, /2 天.*跳过卖出/);
+  assert.equal(markers.at(-1).length, 1);
+  assert.equal(markers.at(-1)[0].text, '买');
+  ctx.renderLabStock('513310');
+  assert.match(node('lab-chart-title').textContent, /ETF/);
+  assert.match(node('lab-chart-meta').textContent, /3 天资金不足/);
+  assert.doesNotMatch(node('lab-chart-meta').textContent, /跳过卖出/);
+  assert.match(node('lab-order-rows').innerHTML, /没有成交/);
+  assert.doesNotMatch(node('lab-cost-totals').innerHTML, /6.01/);
+  ctx.loadLab();
+  requests[2].reply({ready:true, stocks:[{...stock, orders:undefined, costs:undefined}]});
+  await tick();
+  assert.match(node('lab-result-note').textContent, /旧版.*重新运行/);
+  assert.equal(node('lab-cost-report').hidden, true);
+  assert.equal(node('lab-ret-label').textContent, '区间收益');
+  assert.doesNotMatch(node('lab-bt-tbody').innerHTML, /6.01/);
 });

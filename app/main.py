@@ -286,11 +286,15 @@ async def lab_run(request: Request, _session: None = Depends(require_session)):
     fast, slow = body.get("fast", qp.DEFAULT_FAST), body.get("slow", qp.DEFAULT_SLOW)
     if type(fast) is not int or type(slow) is not int or not 2 <= fast < slow <= 250:
         raise HTTPException(400, "快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。")
+    try:
+        costs = qp.LabCosts.from_request(body.get("costs", {}))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if _lab_lock.locked():
         raise HTTPException(status_code=409, detail="已有管线在跑，请稍候")
     async with _lab_lock:
         try:
-            payload = await qp.run_pipeline(fast, slow, trigger="manual", adaptive=adaptive)
+            payload = await qp.run_pipeline(fast, slow, trigger="manual", adaptive=adaptive, costs=costs)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"管线失败: {type(exc).__name__}: {exc}")
     return {"ok": True, "stocks": len(payload["stocks"]), "run_id": payload["run_id"],
