@@ -9,7 +9,7 @@
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <script defer src="/static/theme.js?v=20261125g"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/quant-page.js?v=20261227a"></script>
+    <script defer src="/static/quant-page.js?v=20261228a"></script>
     <style>
         .quant-container { max-width: 1280px; margin: 0 auto; padding: 20px; }
 
@@ -628,7 +628,7 @@
                 <span class="lab-field"><label for="lab-inp-fast">快均线</label><input type="number" id="lab-inp-fast" value="10" min="2" max="249" aria-label="快均线周期"></span>
                 <span class="lab-field"><label for="lab-inp-slow">慢均线</label><input type="number" id="lab-inp-slow" value="30" min="3" max="250" aria-label="慢均线周期"></span>
                 <button type="button" class="lab-run-btn" id="lab-btn-run">▶ 跑管线（拉行情→落库→回测）</button>
-                <span id="lab-run-hint">全池 8 只，约 20–30 秒；自适应按波动率+ER自动选参（手动快慢线暂不生效）</span>
+                <span id="lab-run-hint">自适应按波动率+ER自动选参（手动快慢线暂不生效）</span>
             </div>
 
             <div class="lab-subtabs" role="tablist">
@@ -637,6 +637,7 @@
             </div>
 
             <section class="lab-panel-card" id="lab-panel-bt" role="tabpanel">
+                <p class="lab-note">本页回测按信号当日收盘价模拟成交。自适应模式使用样本末段数据选参，再回测整段历史，结果可能偏乐观，未经样本外验证。</p>
                 <div class="lab-table-wrap">
                     <table class="lab-table" aria-label="回测结果汇总">
                         <thead><tr>

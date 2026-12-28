@@ -1,6 +1,8 @@
 """持仓工作台 - FastAPI 主应用"""
 import os
 import json
+import math
+import tempfile
 import logging
 import re
 import asyncio
@@ -18,14 +20,14 @@ from fastapi import FastAPI, Request, HTTPException, Depends, Body
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from app.models.database import init_db, get_db
 from app.services.market import (
     fetch_realtime_tencent, fetch_news_eastmoney, latest_completed_weekday,
 )
-from app.services import etf_flow
-from app.services.home_daily import SHANGHAI, cached_day, refresh_positions
+from app.services import etf_flow, position_editor
+from app.services.home_daily import SHANGHAI, apply_quotes, cached_day, refresh_positions
 from app.services.portfolio import (
     get_account, get_all_positions, calc_position_metrics, calc_boundary_proximity,
     build_tech_pills,
@@ -50,13 +52,13 @@ _lab_lock = asyncio.Lock()
 async def _lab_pipeline_job():
     """交易日收盘后定时闭环：拉行情→DuckDB→VectorBT→落库。锁防与手动触发并发。"""
     if _lab_lock.locked():
-        qp.log_job("scheduler", "skip", "pipeline already running")
+        await asyncio.to_thread(qp.log_job, "scheduler", "skip", "pipeline already running")
         return
     async with _lab_lock:
         try:
             await qp.run_pipeline(trigger="scheduler")
         except Exception as exc:
-            qp.log_job("scheduler", "error", f"{type(exc).__name__}: {exc}")
+            await asyncio.to_thread(qp.log_job, "scheduler", "error", f"{type(exc).__name__}: {exc}")
 
 
 def _start_scheduler():
@@ -99,9 +101,9 @@ async def _quant_warm_job():
 
     try:
         summary = await asyncio.to_thread(compute_all)
-        qp.log_job("quant-warm", "ok", summary)
+        await asyncio.to_thread(qp.log_job, "quant-warm", "ok", summary)
     except Exception as exc:
-        qp.log_job("quant-warm", "error", f"{type(exc).__name__}: {exc}")
+        await asyncio.to_thread(qp.log_job, "quant-warm", "error", f"{type(exc).__name__}: {exc}")
 
 
 def _scheduler_status() -> list[dict]:
@@ -218,12 +220,18 @@ async def acme_challenge(token: str):
 # --- Models ---
 class ManualPosition(BaseModel):
     code: str
-    quantity: int = 0
+    quantity: StrictInt = 0
     cost_price: float = 0.0
     name: str = ""
 
+class ManualAccount(BaseModel):
+    principal: float
+    total_asset: float
+
+
 class ManualUpdate(BaseModel):
-    account: dict | None = None
+    revision: str | None = None
+    account: ManualAccount | None = None
     positions: list[ManualPosition]
 
 
@@ -259,19 +267,25 @@ async def lab_result(_session: None = Depends(require_session)):
     return {"ready": True, **data}
 
 
-@app.post("/api/lab/run")
-async def lab_run(request: Request, _session: None = Depends(require_session)):
-    body = {}
+async def _json_object(request):
     try:
         body = await request.json()
-    except Exception:
-        pass
-    mode = body.get("mode", "adaptive")
-    adaptive = mode != "fixed"
-    fast = int(body.get("fast", qp.DEFAULT_FAST))
-    slow = int(body.get("slow", qp.DEFAULT_SLOW))
-    if not (2 <= fast < slow <= 250):
-        raise HTTPException(status_code=400, detail="参数需满足 2 ≤ fast < slow ≤ 250")
+    except ValueError:
+        raise HTTPException(400, "请提交有效的 JSON 对象。")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "请提交有效的 JSON 对象。")
+    return body
+
+
+@app.post("/api/lab/run")
+async def lab_run(request: Request, _session: None = Depends(require_session)):
+    body = await _json_object(request)
+    if body.get("mode", "adaptive") not in ("fixed", "adaptive"):
+        raise HTTPException(400, "模式应为 fixed 或 adaptive。")
+    adaptive = body.get("mode", "adaptive") == "adaptive"
+    fast, slow = body.get("fast", qp.DEFAULT_FAST), body.get("slow", qp.DEFAULT_SLOW)
+    if type(fast) is not int or type(slow) is not int or not 2 <= fast < slow <= 250:
+        raise HTTPException(400, "快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。")
     if _lab_lock.locked():
         raise HTTPException(status_code=409, detail="已有管线在跑，请稍候")
     async with _lab_lock:
@@ -279,7 +293,8 @@ async def lab_run(request: Request, _session: None = Depends(require_session)):
             payload = await qp.run_pipeline(fast, slow, trigger="manual", adaptive=adaptive)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"管线失败: {type(exc).__name__}: {exc}")
-    return {"ok": True, "stocks": len(payload["stocks"]), "run_id": payload["run_id"]}
+    return {"ok": True, "stocks": len(payload["stocks"]), "run_id": payload["run_id"],
+            "failed": payload.get("failed", [])}
 
 
 # --- Pages ---
@@ -385,36 +400,9 @@ async def index(request: Request, _session: None = Depends(require_session)):
         logger.warning("实时行情暂不可用，保留持仓快照 (%s)", type(exc).__name__)
         quotes = {}
 
-    # Update positions with latest data
-    conn = get_db()
-    for p in positions:
-        code = p["code"]
-        q = quotes.get(code, {})
-        if q and (q.get("latest_price") or 0) > 0:
-            p["latest_price"] = q.get("latest_price", p["latest_price"])
-            p["change_pct"] = q.get("change_pct", 0)
-            p["high"] = q.get("high", p["high"])
-            p["low"] = q.get("low", p["low"])
-            p["open_price"] = q.get("open_price", p["open_price"])
-            p["volume"] = q.get("volume", p["volume"])
-            # P1-1 修复：时间戳为每标的局部变量；自身取不到就保持原值，
-            # 绝不继承上一只股票的行情时间（停牌/无报价票曾显示别家时间戳）
-            qt = q.get("quote_time", "")
-            if qt and len(qt) >= 14:
-                qt_fmt = f"{qt[:4]}-{qt[4:6]}-{qt[6:8]} {qt[8:10]}:{qt[10:12]}:{qt[12:14]}"
-                p["quote_time"] = qt_fmt
-
-            # Update DB
-            conn.execute("""
-                UPDATE positions SET latest_price=?, change_pct=?, high=?, low=?,
-                open_price=?, volume=?, quote_time=?, updated_at=CURRENT_TIMESTAMP
-                WHERE code=?
-            """, (p["latest_price"], p["change_pct"], p["high"], p["low"],
-                  p["open_price"], p["volume"], p["quote_time"], code))
-    conn.commit()
-    conn.close()
-
+    accepted = await asyncio.to_thread(apply_quotes, positions, quotes)
     now = datetime.now(SHANGHAI)
+    # 报价可能晚到，但原始交易时间和成交量仍可用于补历史日 K。日 K 独立校验收盘日和缓存进度。
     await refresh_positions(positions, quotes, now)
 
     # 首次加载分批补公告。网络等待期间不持有数据库连接或写锁。
@@ -476,7 +464,7 @@ async def index(request: Request, _session: None = Depends(require_session)):
     # 首屏只回答「今天有什么变化」：三组证据入口，不把缺数当 0，不直接给交易指令。
     # 缓存报价继续显示在清单里，但不能把上次的涨跌算成今天的新变化。
     today = now.strftime("%Y%m%d")
-    current_codes = {code for code, quote in quotes.items()
+    current_codes = {code for code, quote in accepted.items()
                      if (quote.get("latest_price") or 0) > 0
                      and (quote.get("quote_time") or "").startswith(today)}
     changes = sorted(
@@ -494,7 +482,7 @@ async def index(request: Request, _session: None = Depends(require_session)):
         if p["quantity"] > 0:
             if p["list_price"] is None:
                 reasons.append("缺有效报价")
-            elif not (quotes.get(p["code"], {}).get("latest_price") or 0) > 0:
+            elif p["code"] not in accepted:
                 reasons.append("未取得新报价，显示上次行情")
         if p["quantity"] > 0 and not p.get("kline"):
             reasons.append("缺日 K，技术指标待补")
@@ -544,91 +532,40 @@ async def api_etf_moneyflow(_session: None = Depends(require_session)):
 @app.get("/api/positions/edit-data")
 def position_edit_data(_session: None = Depends(require_session)):
     """仅在打开编辑器时读取账户、成本和股数，首页不预载这些值。"""
-    with closing(get_db()) as conn:
-        positions = [dict(row) for row in conn.execute("""
-            SELECT code, name, COALESCE(sector, '') AS sector, quantity, cost_price, latest_price
-            FROM positions ORDER BY quantity * latest_price DESC, code
-        """)]
     return {
-        "account": get_account(),
-        "positions": positions,
+        **position_editor.snapshot(),
         "pool": [{"code": s["symbol"], "name": s["name"]} for s in STOCK_LIST],
     }
 
 
 @app.post("/api/positions/manual")
-async def update_manual(data: ManualUpdate, request: Request, _session: None = Depends(require_session)):
-    """手工更新持仓（增/改/删一体，返回变更摘要）"""
+async def update_manual(data: ManualUpdate, _session: None = Depends(require_session)):
+    """手工更新持仓。版本核对和写入使用同一个事务，行情请求在事务外完成。"""
     codes = [pos.code for pos in data.positions]
     if not all(re.fullmatch(r"[0-9]{6}", code) for code in codes):
         raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
     if len(codes) != len(set(codes)):
         raise HTTPException(status_code=400, detail="持仓中有重复股票代码")
-    conn = get_db()
+    if any(not 0 <= pos.quantity <= 2**53 - 1 or not math.isfinite(pos.cost_price)
+           or pos.cost_price < 0 for pos in data.positions):
+        raise HTTPException(400, "请填写有效的非负整数股数和非负成本价。")
+    if data.account and not all(math.isfinite(v) for v in (data.account.principal, data.account.total_asset)):
+        raise HTTPException(400, "账户数据应为有效数字。")
+    if not data.revision:
+        raise HTTPException(409, "编辑版本已过期，请刷新页面后重新编辑。")
 
-    old = {r["code"]: dict(r) for r in conn.execute("SELECT * FROM positions").fetchall()}
-    new_codes = set()
-
-    # 名称解析：持仓里已有的沿用旧名（保留用户自定义简称），新增代码查腾讯行情
-    need_names = [p.code for p in data.positions if p.code not in old]
-    resolved: dict[str, str] = {}
-    if need_names:
-        try:
-            quotes = await fetch_realtime_tencent(need_names)
-            for c in need_names:
-                info = quotes.get(c) or {}
-                if info.get("name"):
-                    resolved[c] = info["name"]
-        except Exception:
-            pass
-
-    added, updated, removed = [], [], []
-    for pos in data.positions:
-        new_codes.add(pos.code)
-        existing = old.get(pos.code)
-        if existing:
-            name = existing["name"] or pos.name or pos.code
-            sector = existing["sector"]
-        else:
-            name = pos.name or resolved.get(pos.code) or pos.code
-            sector = ""
-        qty = max(int(pos.quantity or 0), 0)
-        cost = max(float(pos.cost_price or 0), 0)
-        # P1-2 修复：原 INSERT OR REPLACE 是"先删后插"，未列出的 13 个
-        # 指标/行情列（latest_price/change_pct/ma*/kdj_*/macd_*/regime_label/
-        # volume_ratio/quote_time 等）全部回落 DEFAULT 被清零。
-        # 改为：已存在 → UPDATE 仅改用户可编辑字段；不存在 → INSERT 新行。
-        if existing:
-            conn.execute("""
-                UPDATE positions SET name=?, sector=?, quantity=?, cost_price=?,
-                    updated_at=CURRENT_TIMESTAMP
-                WHERE code=?
-            """, (name, sector, qty, cost, pos.code))
-        else:
-            conn.execute("""
-                INSERT INTO positions (code, name, sector, quantity, cost_price, updated_at)
-                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            """, (pos.code, name, sector, qty, cost))
-        if not existing:
-            added.append(name)
-        elif existing["quantity"] != qty or abs(float(existing["cost_price"] or 0) - cost) > 1e-6:
-            updated.append(name)
-
-    for c, row in old.items():
-        if c not in new_codes:
-            conn.execute("DELETE FROM positions WHERE code=?", (c,))
-            removed.append(row["name"] or c)
-
-    # Update account
-    if data.account:
-        principal = data.account.get("principal")
-        total_asset = data.account.get("total_asset")
-        if principal is not None and total_asset is not None:
-            conn.execute("UPDATE account SET principal=?, total_asset=? WHERE id=1",
-                         (principal, total_asset))
-
-    conn.commit()
-    conn.close()
+    try:
+        missing = await asyncio.to_thread(position_editor.names_needed, data)
+        names = {}
+        if missing:
+            try:
+                quotes = await fetch_realtime_tencent(missing)
+                names = {code: q["name"] for code, q in quotes.items() if q.get("name")}
+            except Exception as exc:
+                logger.warning("新增标的名称查询暂不可用 (%s)", type(exc).__name__)
+        added, updated, removed = await asyncio.to_thread(position_editor.save, data, names)
+    except position_editor.EditConflict:
+        raise HTTPException(409, "持仓或账户已在其他窗口更新。本次未保存，请重新打开编辑器核对。")
 
     def join(lst):
         return "、".join(lst[:5]) + (f" 等{len(lst)}只" if len(lst) > 5 else "")
@@ -760,12 +697,14 @@ async def _load_bars(code: str, period: str) -> list:
 @app.get("/api/backtest/strategies")
 def list_strategies(request: Request, _session: None = Depends(require_session)):
     """获取可用的回测策略"""
-    _, get_strategies = _load_backtest_engine("backtrader")
-    strategies = get_strategies()
-    _, get_vnpy = _load_backtest_engine("vnpy")
-    # vnpy_service 模块导入本身不依赖 vnpy 包（try/except 内置），
-    # get_vnpy_strategies() 已按 VNPY_AVAILABLE 过滤，未安装时返回空列表。
-    strategies += get_vnpy()
+    # 仅列出已接入真实 K 线的策略。安装 vnpy 包并不代表已具备回测数据源。
+    try:
+        _, get_strategies = _load_backtest_engine("backtrader")
+        strategies = get_strategies()
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        strategies = []  # 可选引擎缺失时，仍可使用不依赖它的信号同源回测。
     from app.services.signal_backtest import SUPPORTED_STRATEGIES, STRATEGY_LABELS
     strategies += [{
         "name": key,
@@ -778,16 +717,19 @@ def list_strategies(request: Request, _session: None = Depends(require_session))
     return strategies
 
 
+def _backtest_market(data):
+    code, period = data.get("code"), data.get("period", "1d")
+    if not isinstance(code, str) or not re.fullmatch(r"(?:sh|sz|bj)?[0-9]{6}", code):
+        raise HTTPException(400, "股票代码需为 6 位数字")
+    if period not in ("1d", "15m", "30m", "60m"):
+        raise HTTPException(400, "不支持的回测周期")
+    return code, period
+
+
 @app.post("/api/backtest/classify")
 async def classify_api(request: Request, _session: None = Depends(require_session)):
     """走势量化分类：判断选中股票是 区间型/趋势型/挤压待变/中性，并推荐策略"""
-    data = await request.json()
-    code = data.get("code")
-    period = data.get("period", "1d")
-
-    if not code:
-        raise HTTPException(status_code=400, detail="缺少股票代码")
-
+    code, period = _backtest_market(await _json_object(request))
     klines = await _fetch_backtest_klines(code, period)
     from app.services.regime import classify_regime, REGIME_ADVICE
     info = classify_regime(klines)
@@ -1122,15 +1064,16 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
     版本不匹配的旧口径缓存即使 TTL 内也触发重抓，
     重抓失败时旧缓存标 legacy（旧口径未核），不覆盖旧缓存文件。"""
     # 口径变更后隔离旧的资金流、榜单、净值和季度比较数据。
-    if name in {"funds", "rankings", "moneyflow"} or name.startswith("holdings_"):
+    if name == "moneyflow":
+        cache_version = 3
+    elif name in {"funds", "rankings"} or name.startswith("holdings_"):
         cache_version = 2
-    RESEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = RESEARCH_CACHE_DIR / f"research_{name}{suffix}.json"
     # 普通成员主动刷新时仍复用最近 30 秒的快照，管理员继续支持强制刷新。
     reuse_seconds = (30 if member else 0) if refresh else ttl_minutes * 60
     if reuse_seconds and cache_file.exists():
         try:
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            cached = _read_snapshot(cache_file)
             fetched = datetime.strptime(cached.get("fetchedAt", ""), "%Y-%m-%d %H:%M:%S")
             fresh = 0 <= (datetime.now() - fetched).total_seconds() < reuse_seconds
             if name == "pboc" and cache_version == PBOC_CACHE_VERSION:
@@ -1157,17 +1100,43 @@ async def _research_produce(name: str, ttl_minutes: int, refresh: int, produce, 
     return await asyncio.shield(task)
 
 
+def _read_snapshot(path):
+    # 历史文件可能含 NaN、Infinity 或超出浮点范围的指数值，均无法作为 JSON 响应。
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("缓存包含非有限数值")
+        return value
+
+    data = json.loads(path.read_text(encoding="utf-8"), parse_float=finite, parse_constant=finite)
+    if not isinstance(data, dict):
+        raise ValueError("缓存格式错误")
+    return data
+
+
+def _replace_snapshot(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        pending = Path(directory) / path.name
+        pending.write_bytes(content)
+        pending.replace(path)
+
+
 async def _fetch_research_snapshot(name, cache_file, cache_version, produce):
     try:
         result = await produce()
+        if not isinstance(result, dict):
+            raise ValueError("研究数据格式错误")
         if cache_version is not None:
             result["cache_version"] = cache_version
         if name == "moneyflow" and result.get("valid_count") == 0:
             raise RuntimeError("没有可核对的成交额和资金流记录")
+        # 先验证响应可序列化，再替换上一份可用快照。
+        content = json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except Exception as e:
         if cache_file.exists():
             try:
-                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                cached = _read_snapshot(cache_file)
                 cached["stale"] = True
                 cached["error"] = str(e)[:120]
                 if cache_version is not None and cached.get("cache_version") != cache_version:
@@ -1180,9 +1149,9 @@ async def _fetch_research_snapshot(name, cache_file, cache_version, produce):
                 pass
         raise HTTPException(status_code=502, detail=str(e)[:200])
     try:
-        cache_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass  # 落盘失败不影响返回
+        await asyncio.to_thread(_replace_snapshot, cache_file, content)
+    except OSError as exc:
+        logger.warning("研究快照未写入 (%s)", type(exc).__name__)
     return result
 
 
@@ -1252,7 +1221,7 @@ async def lookup_stock(code: str, request: Request, _session: None = Depends(req
 @app.post("/api/backtest/run")
 async def run_backtest_api(request: Request, _session: None = Depends(require_session)):
     """运行回测"""
-    return await _backtest_one(await request.json())
+    return await _backtest_one(await _json_object(request))
 
 
 @app.post("/api/backtest/batch")
@@ -1272,16 +1241,22 @@ async def backtest_batch(items: list[dict] = Body(min_length=1, max_length=6),
 
 
 async def _backtest_one(data: dict):
-    code = data.get("code")
+    code, period = _backtest_market(data)
     strategy = data.get("strategy", "ma")
     initial_cash = data.get("initial_cash", 100000)
     engine = data.get("engine", "backtrader")
     commission = data.get("commission", 0.001)  # 单边手续费率，默认千一
-    period = data.get("period", "1d")
-    params = data.get("params") or {}  # 策略参数变体（仅 backtrader 透传）
+    params = data.get("params")  # 策略参数变体（仅 backtrader 透传）
+    if params is None:
+        params = {}
 
-    if not code:
-        raise HTTPException(status_code=400, detail="缺少股票代码")
+    if engine not in ("quant", "backtrader", "zipline", "vnpy"):
+        raise HTTPException(400, "不支持的回测引擎")
+    if not isinstance(strategy, str) or not strategy or not isinstance(params, dict):
+        raise HTTPException(400, "请检查策略和参数格式")
+    if (type(initial_cash) not in (int, float) or not 0 < initial_cash < math.inf
+            or type(commission) not in (int, float) or not 0 <= commission < 1):
+        raise HTTPException(400, "起始资金应大于零，手续费率应在 0 至 1 之间且小于 1。")
 
     klines = await _fetch_backtest_klines(code, period)
 

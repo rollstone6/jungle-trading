@@ -64,10 +64,12 @@ function apiUrl(path) {
 }
 
 function readDecimal(value) {
-  const cleaned = String(value || "").replace(/,/g, "").trim();
-  if (!cleaned) return null;
-  const parsed = Number.parseFloat(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  // 只接受完整十进制数字。粘贴时允许正确分组的千分位。
+  if (!/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(raw)) return NaN;
+  const parsed = Number(raw.replace(/,/g, ""));
+  return Number.isFinite(parsed) ? parsed : NaN;
 }
 
 function pmEsc(value) {
@@ -96,6 +98,7 @@ function bindManualPositionForm() {
   const ORIGINAL = new Map();
   let POOL = [];
   let editRequest = null;
+  let revision = null;
   let saving = false;
   const DRAFT_KEY = "jungle-pm-draft-v1";
 
@@ -108,9 +111,9 @@ function bindManualPositionForm() {
     row.className = "manual-row";
     row.dataset.positionRow = "";
     const manual = item.manual === true || !item.code;
-    const qtyVal = item.quantity > 0 ? item.quantity : "";
-    const costVal = item.cost_price > 0 ? item.cost_price : "";
-    const canFill = !costVal && item.latest_price > 0;
+    const qtyVal = pmEsc(item.draftQty ?? (item.quantity > 0 ? item.quantity : ""));
+    const costVal = pmEsc(item.draftCost ?? (item.cost_price > 0 ? item.cost_price : ""));
+    const canFill = !costVal && Number.isFinite(item.latest_price) && item.latest_price > 0;
     row.innerHTML = `
       <div class="pm-id">${manual
         ? `<input name="code" class="pm-code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6位代码" aria-label="股票代码" value="${pmEsc(item.code || "")}" />`
@@ -270,8 +273,8 @@ function bindManualPositionForm() {
       if (!/^\d{6}$/.test(it.code)) { it.row.classList.add("pm-bad"); return `代码「${it.code}」不是 6 位数字`; }
       if (seen.has(it.code)) { it.row.classList.add("pm-bad"); return `${it.code} 重复出现`; }
       seen.add(it.code);
-      if (it.qty !== null && it.qty < 0) { it.row.classList.add("pm-bad"); return `${it.code} 数量不能为负`; }
-      if (it.cost !== null && it.cost < 0) { it.row.classList.add("pm-bad"); return `${it.code} 成本不能为负`; }
+      if (it.qty !== null && (!Number.isSafeInteger(it.qty) || it.qty < 0)) { it.row.classList.add("pm-bad"); return `${it.code} 数量须为非负整数`; }
+      if (it.cost !== null && (!Number.isFinite(it.cost) || it.cost < 0)) { it.row.classList.add("pm-bad"); return `${it.code} 成本须为非负数字`; }
     }
     return null;
   }
@@ -365,7 +368,7 @@ function bindManualPositionForm() {
       if (!o) return true;
       const q = (i.qty || "").trim();
       const c = (i.cost || "").trim();
-      return (q ? Number(q) : 0) !== (o.quantity || 0) || (c ? Number(c) : 0) !== (o.cost_price || 0);
+      return (readDecimal(q) ?? 0) !== (o.quantity || 0) || (readDecimal(c) ?? 0) !== (o.cost_price || 0);
     });
   }
 
@@ -375,7 +378,8 @@ function bindManualPositionForm() {
     if (!raw) return;
     let items;
     try { items = JSON.parse(raw); } catch (e) { try { localStorage.removeItem(DRAFT_KEY); } catch (_) {} return; }
-    if (!Array.isArray(items) || !items.length) return;
+    if (!Array.isArray(items) || !items.length || items.some(i => !i ||
+        typeof i.code !== "string" || typeof i.qty !== "string" || typeof i.cost !== "string")) return;
     if (!draftDiffers(items)) { try { localStorage.removeItem(DRAFT_KEY); } catch (_) {} return; }
     draftBar.querySelector("[data-pm-draft-text]").textContent =
       `发现上次未保存的编辑（${items.length} 行），是否恢复？`;
@@ -386,15 +390,14 @@ function bindManualPositionForm() {
   form.querySelector("[data-draft-restore]")?.addEventListener("click", () => {
     try {
       const items = JSON.parse(draftBar.dataset.draft || "[]");
-      rows.innerHTML = "";
-      items.forEach((i) => rows.appendChild(createPositionRow({
+      const restored = items.map((i) => createPositionRow({
         manual: i.manual,
         code: i.code,
         name: i.name || ORIGINAL.get(i.code)?.name || "",
-        quantity: readDecimal(i.qty),
-        cost_price: readDecimal(i.cost),
-        latest_price: ORIGINAL.get(i.code)?.latest_price || i.latest || 0,
-      })));
+        draftQty: i.qty, draftCost: i.cost,
+        latest_price: ORIGINAL.get(i.code)?.latest_price || Number(i.latest) || 0,
+      }));
+      rows.replaceChildren(...restored);
     } catch (e) { /* ignore */ }
     draftBar.hidden = true;
     updateChanges();
@@ -406,13 +409,14 @@ function bindManualPositionForm() {
 
   // ---- 打开/关闭 ----
   function fillServerState(data) {
-    if (!data?.account || !Array.isArray(data.positions) || !Array.isArray(data.pool)
+    if (!data?.account || typeof data.revision !== "string" || !data.revision || !Array.isArray(data.positions) || !Array.isArray(data.pool)
         || !Number.isFinite(data.account.principal) || !Number.isFinite(data.account.total_asset)
         || data.positions.some(p => !p?.code || !Number.isFinite(p.quantity) || !Number.isFinite(p.cost_price))) {
       throw new Error("持仓数据不完整，请重新加载。");
     }
     ORIGINAL.clear();
     for (const p of data.positions) ORIGINAL.set(p.code, p);
+    revision = data.revision;
     POOL = data.pool;
     renderPool();
     rows.replaceChildren(...data.positions.map(createPositionRow));
@@ -466,6 +470,7 @@ function bindManualPositionForm() {
     rows.replaceChildren();
     ORIGINAL.clear();
     POOL = [];
+    revision = null;
     changesBox.textContent = "";
     draftBar.hidden = true;
     delete draftBar.dataset.draft;
@@ -509,17 +514,21 @@ function bindManualPositionForm() {
     const items = collectRows();
     const err = validate(items);
     if (err) { showToast(err); return; }
+    const principal = readDecimal(form.elements.principal.value);
+    const totalAsset = readDecimal(form.elements.total_asset.value);
+    if (!Number.isFinite(principal) || !Number.isFinite(totalAsset)) {
+      showToast("请在账户设置中填写有效的本金和总资产。");
+      return;
+    }
     const removals = [...ORIGINAL.values()].filter((p) => !items.some((i) => i.code === p.code));
     if (removals.length && !window.confirm(`将清仓 ${removals.length} 只：${removals.map((r) => r.name || r.code).join("、")}。确认保存？`)) return;
     const payload = {
-      account: {
-        principal: readDecimal(form.elements.principal.value),
-        total_asset: readDecimal(form.elements.total_asset.value),
-      },
+      revision,
+      account: {principal, total_asset: totalAsset},
       positions: items.map((i) => ({
         code: i.code, name: i.name,
-        quantity: Math.max(i.qty === null ? 0 : Math.floor(i.qty), 0),
-        cost_price: Math.max(i.cost === null ? 0 : i.cost, 0),
+        quantity: i.qty ?? 0,
+        cost_price: i.cost ?? 0,
       })),
     };
     submitBtn.disabled = true;
@@ -532,7 +541,8 @@ function bindManualPositionForm() {
         body: JSON.stringify(payload),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail || "持仓更新失败。");
+      if (!response.ok) throw new Error(typeof result.detail === "string"
+        ? result.detail : "持仓更新失败，请核对输入。");
       try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
       showToast(result.message || "持仓已更新。");
       try { window.sessionStorage.setItem("jungle-scroll-restore", String(window.scrollY || 0)); } catch (_) {}
@@ -754,15 +764,9 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function fmtPrice(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? number.toFixed(2) : "--";
-}
-
 function fmtPercent(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "--";
-  return `${number >= 0 ? "+" : ""}${number.toFixed(2)}%`;
+  if (!Number.isFinite(value)) return "--";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
 function readKlinePoints(el) {
@@ -772,7 +776,9 @@ function readKlinePoints(el) {
   } catch (_) {
     points = [];
   }
+  if (!Array.isArray(points)) return [];
   return points
+    .filter(item => item != null)
     .map((item) => ({
       date: String(item.date ?? ""),
       open: Number(item.open),
@@ -784,10 +790,9 @@ function readKlinePoints(el) {
     .filter(
       (item) =>
         /^(?:\d{4}-?)?\d{2}-?\d{2}$/.test(item.date) &&
-        Number.isFinite(item.open) &&
-        Number.isFinite(item.high) &&
-        Number.isFinite(item.low) &&
-        Number.isFinite(item.close),
+        item.low > 0 && Number.isFinite(item.high) &&
+        item.low <= Math.min(item.open, item.close) &&
+        item.high >= Math.max(item.open, item.close),
     );
 }
 
@@ -1070,6 +1075,10 @@ function ensureKlineState(el) {
   const visible = Math.min(points.length, 60);
   el._klineState = {
     points,
+    // ETF 等品种的实际报价可能细至 0.001，图例、坐标轴和当前价保持相同精度。
+    decimals: points.some(p => [p.open, p.close, p.low, p.high].some(
+      v => Math.abs(v * 100 - Math.round(v * 100)) > 1e-8
+    )) ? 3 : 2,
     nine: kNineDisplay(points),
     visible,
     start: Math.max(0, points.length - visible),
@@ -1096,25 +1105,38 @@ function klineGeometry(el, state) {
 // 筹码分布（成本分布直方图）：把每根K线的量按三角权重摊到 [low, high] 的价格区间上
 function calcChipDistribution(points, binCount) {
   const empty = { dist: [], max: 0, lo: 0, hi: 0, width: 0, peakPrice: 0, avgCost: 0 };
-  if (!points || points.length < 5) return empty;
-  let lo = Infinity, hi = -Infinity;
-  for (const p of points) {
-    if (p.low > 0) lo = Math.min(lo, p.low);
-    if (p.high > 0) hi = Math.max(hi, p.high);
+  if (!points || points.length < 5 || !Number.isInteger(binCount) || binCount < 1) return empty;
+  const traded = points.filter(p => Number.isFinite(p.volume) && p.volume > 0);
+  if (!traded.length) return empty;
+  const lo = Math.min(...traded.map(p => p.low));
+  const hi = Math.max(...traded.map(p => p.high));
+  if (hi === lo) {
+    const volume = traded.reduce((sum, p) => sum + p.volume, 0);
+    return { dist: [volume], max: volume, lo, hi, width: 0, peakPrice: lo, avgCost: lo };
   }
-  if (!(hi > lo) || !isFinite(lo) || !isFinite(hi)) return empty;
   const binW = (hi - lo) / binCount;
   const dist = new Array(binCount).fill(0);
-  for (const p of points) {
-    if (!p.volume || !(p.high > p.low)) continue;
+  const weights = new Array(binCount);
+  for (const p of traded) {
+    const i0 = clamp(Math.floor((p.low - lo) / binW), 0, binCount - 1);
+    const i1 = clamp(Math.ceil((p.high - lo) / binW) - 1, i0, binCount - 1);
+    if (i0 === i1) { // 一字板和窄幅日的成交量也计入最近档。
+      dist[i0] += p.volume;
+      continue;
+    }
     const center = (p.low + p.high + p.close) / 3; // 日内成交重心近似
     const half = Math.max((p.high - p.low) / 2, 1e-6);
-    const i0 = clamp(Math.floor((p.low - lo) / binW), 0, binCount - 1);
-    const i1 = clamp(Math.floor((p.high - lo) / binW), 0, binCount - 1);
+    let total = 0;
     for (let i = i0; i <= i1; i++) {
-      const bp = lo + (i + 0.5) * binW;
-      const w = Math.max(0, 1 - Math.abs(bp - center) / half);
-      dist[i] += p.volume * (w + 0.12); // 底部0.12保证区间边缘也有分布
+      const left = Math.max(p.low, lo + i * binW);
+      const right = Math.min(p.high, lo + (i + 1) * binW);
+      const w = Math.max(0, 1 - Math.abs((left + right) / 2 - center) / half);
+      weights[i] = Math.max(0, right - left) * (w + 0.12);
+      total += weights[i];
+    }
+    // 每天只分配一次成交量，避免振幅大的交易日按覆盖档数重复放大。
+    for (let i = i0; i <= i1; i++) {
+      dist[i] += p.volume * weights[i] / total;
     }
   }
   const max = Math.max(...dist);
@@ -1142,6 +1164,7 @@ function renderKlineChart(el) {
   state.start = geom.start;
 
   const { width, height, pad, plotW, plotH } = geom;
+  const fmtPrice = value => value.toFixed(state.decimals);
   const view = points.slice(state.start, state.start + state.visible);
   const lows = view.map((item) => item.low);
   const highs = view.map((item) => item.high);
@@ -1174,7 +1197,7 @@ function renderKlineChart(el) {
     .map((ratio) => {
       const y = pad.top + plotH * ratio;
       const value = maxY - (maxY - minY) * ratio;
-      return `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${width - pad.right}" y2="${y.toFixed(1)}" class="k-grid"/><text x="4" y="${(y + 4).toFixed(1)}" class="k-axis">${value.toFixed(2)}</text>`;
+      return `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${width - pad.right}" y2="${y.toFixed(1)}" class="k-grid"/><text x="4" y="${(y + 4).toFixed(1)}" class="k-axis">${fmtPrice(value)}</text>`;
     })
     .join("");
 
@@ -1302,7 +1325,7 @@ function renderKlineChart(el) {
       .map((l) => {
         const v = l.slice[selectedLocal];
         if (v == null || !Number.isFinite(v)) return "";
-        return `<span style="color:${l.color}">${l.name}:${v.toFixed(2)}</span>`;
+        return `<span style="color:${l.color}">${l.name}:${fmtPrice(v)}</span>`;
       })
       .join("");
     // 策略形态状态读数
@@ -1317,7 +1340,7 @@ function renderKlineChart(el) {
       <span>收 ${fmtPrice(selected.close)}</span>
       <span>高 ${fmtPrice(selected.high)}</span>
       <span>低 ${fmtPrice(selected.low)}</span>
-      ${chips.max > 0 ? `<span class="k-chip-hint">峰 ${chips.peakPrice.toFixed(2)} · 均 ${chips.avgCost.toFixed(2)}</span>` : ""}
+      ${chips.max > 0 ? `<span class="k-chip-hint">峰 ${fmtPrice(chips.peakPrice)} · 均 ${fmtPrice(chips.avgCost)}</span>` : ""}
     `;
     return { tip, legend: stratLegend + legend, selectedX, selectedY };
   }
@@ -1348,7 +1371,7 @@ function renderKlineChart(el) {
       ${indicatorLayer}
       ${signalLayer}
       <line x1="${pad.left}" y1="${lastY.toFixed(1)}" x2="${width - pad.right}" y2="${lastY.toFixed(1)}" class="k-last"/>
-      <text x="${width - pad.right - 4}" y="${(lastY - 5).toFixed(1)}" text-anchor="end" class="k-last-label">${last.close.toFixed(2)}</text>
+      <text x="${width - pad.right - 4}" y="${(lastY - 5).toFixed(1)}" text-anchor="end" class="k-last-label">${fmtPrice(last.close)}</text>
       <line x1="${selectedX.toFixed(1)}" y1="${pad.top}" x2="${selectedX.toFixed(1)}" y2="${height - pad.bottom}" class="k-select"/>
       <circle cx="${selectedX.toFixed(1)}" cy="${selectedY.toFixed(1)}" r="3.2" class="k-selected-dot"/>
       <text x="${pad.left}" y="${height - 7}" class="k-date">${view[0].date}</text>

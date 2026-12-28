@@ -89,7 +89,7 @@
     </div>
     <script>
         const esc = value => String(value ?? '').replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
-        let inFlight = false;
+        let inFlight = false, lastSnapshot = '';
         async function load(refresh = false) {
             if (inFlight) return;
             inFlight = true;
@@ -99,41 +99,52 @@
                 const r = await fetch(`/api/research/moneyflow` + (refresh ? '?refresh=1' : ''));
                 const d = await r.json();
                 if (!r.ok) throw new Error(d.detail || '加载失败');
+                if (!Number.isInteger(d.valid_count) || d.valid_count <= 0
+                    || !Number.isInteger(d.signal_count) || d.signal_count < 0
+                    || !Array.isArray(d.signals) || (d.signal_count > 0 && !d.signals.length)) {
+                    throw new Error('未取得有效资金流记录');
+                }
                 document.getElementById('err-banner').hidden = true;
                 render(d);
+                lastSnapshot = d.fetchedAt || '未知时间';
                 document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${d.fetchedAt} 的缓存数据（${d.source || '东方财富'}）` : `更新于 ${d.fetchedAt} · 数据源 ${d.source || '东方财富'} · 缓存 5 分钟`;
                 document.getElementById('meta').textContent += d.source_total
                     ? ` · 已取 ${d.universe}/${d.source_total} 只，按净流入降序取样`
                     : ` · 已取 ${d.universe} 只，仅统计返回样本`;
             } catch (e) {
-                document.getElementById('meta').textContent = '数据源暂不可用';
-                for (const key of ['k-universe','k-signals']) document.getElementById(key).textContent = '—';
+                document.getElementById('meta').textContent = lastSnapshot
+                    ? `刷新失败，保留上次快照（${lastSnapshot}）` : '数据源暂不可用';
                 const b = document.getElementById('err-banner');
                 b.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9.5 17H2.5L12 3Z M12 10v4 M12 17.5v.5"></path></svg>数据源加载失败：${esc(e.message)}。<button id="err-retry" type="button">重试</button>`;
                 b.hidden = false;
                 document.getElementById('err-retry').addEventListener('click', () => load(true));
+                if (lastSnapshot) return;
+                for (const key of ['k-universe','k-signals']) document.getElementById(key).textContent = '—';
                 document.getElementById('signals').innerHTML = '<tr><td colspan="9" class="loading">数据未就绪</td></tr>';
                 document.getElementById('top').innerHTML = '<tr><td colspan="6" class="loading">数据未就绪</td></tr>';
             } finally { inFlight = false; btn.disabled = false; }
         }
         function render(d) {
-            document.getElementById('k-universe').textContent = d.valid_count ?? '-';
-            document.getElementById('k-signals').textContent = d.signal_count ?? 0;
-            document.getElementById('signals').innerHTML = (d.signals || []).map(s => `
+            const order = (v, known) => known === false || !Number.isFinite(v) ? '—' : v + '万';
+            const signals = d.signals.map(s => `
                 <tr>
-                    <td>${esc(s.code)}</td><td style="font-weight:600">${esc(s.name)}</td><td>${esc(s.price)}</td>
+                    <td>${esc(s.code)}</td><td style="font-weight:600">${esc(s.name)}</td><td>${esc(s.price ?? '—')}</td>
                     <td class="down">${s.chg}%</td>
                     <td class="up">${s.main_inflow_wan >= 0 ? '+' : ''}${s.main_inflow_wan}万</td>
                     <td>${s.inflow_rate}%</td>
-                    <td>${s.super_inflow_wan}万</td><td>${s.large_inflow_wan == null ? '—' : s.large_inflow_wan + '万'}</td>
+                    <td>${order(s.super_inflow_wan, s.super_inflow_known)}</td><td>${order(s.large_inflow_wan, s.large_inflow_known)}</td>
                     <td>${s.turnover_yi}亿</td>
                 </tr>`).join('') || '<tr><td colspan="9" class="loading">当前无背离信号</td></tr>';
-            document.getElementById('top').innerHTML = (d.inflow_top || []).map((s, i) => `
+            const top = (d.inflow_top || []).map((s, i) => `
                 <tr>
                     <td>${i + 1}</td><td>${esc(s.code)}</td><td style="font-weight:600">${esc(s.name)}</td>
                     <td class="${s.chg >= 0 ? 'up' : 'down'}">${s.chg}%</td>
                     <td class="up">+${s.main_inflow_wan}万</td><td>${s.inflow_rate}%</td>
                 </tr>`).join('') || '<tr><td colspan="6" class="loading">暂无数据</td></tr>';
+            document.getElementById('k-universe').textContent = d.valid_count;
+            document.getElementById('k-signals').textContent = d.signal_count;
+            document.getElementById('signals').innerHTML = signals;
+            document.getElementById('top').innerHTML = top;
         }
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();

@@ -210,7 +210,7 @@ async def ingest(universe: list[dict]) -> dict:
                     SELECT code, date::DATE, open, high, low, close, volume, source,
                            current_timestamp FROM tmp_k""")
                 con.unregister("tmp_k")
-            stats[code] = {"bars": len(rows), "source": source}
+            stats[code] = {"bars": len(df) if rows else 0, "source": source}
             await asyncio.sleep(0.3)  # 接口限速保护
     finally:
         con.close()
@@ -360,6 +360,11 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
         stats = asyncio.run(ingest(universe))
         results, failed = [], []
         for s in universe:
+            # 未取到本次行情时，不能把 DuckDB 的旧历史当作本次成功结果。
+            info = stats.get(s["symbol"], {})
+            if not info.get("bars"):
+                failed.append(s["symbol"])
+                continue
             df = load_kline_df(s["symbol"])
             if adaptive:
                 vol, er = _vol_er(df) if df is not None else (None, None)
@@ -368,8 +373,8 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
                 f, sl, bucket, vol, er = fast, slow, "固定参数", None, None
             r = run_vectorbt_backtest(s["symbol"], s["name"], df, f, sl)
             if r:
-                r["source"] = stats.get(s["symbol"], {}).get("source", "")
-                r["ingest_bars"] = stats.get(s["symbol"], {}).get("bars", 0)
+                r["source"] = info.get("source", "")
+                r["ingest_bars"] = info["bars"]
                 r["adaptive"] = {
                     "bucket": bucket, "ma": f"{f}/{sl}",
                     "vol60": _f((vol or 0) * 100, 1) if vol is not None else None,
@@ -378,6 +383,8 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
                 results.append(r)
             else:
                 failed.append(s["symbol"])
+        if not results:
+            raise RuntimeError("无可用回测结果，请检查行情源及样本长度")
         run_id = persist_run("ma_cross" if not adaptive else "ma_cross_adaptive",
                              ({"mode": "adaptive", "grid": "vol60+ER120",
                                "fees": FEES, "slippage": SLIPPAGE} if adaptive
@@ -397,7 +404,8 @@ def _run_pipeline(fast: int | None, slow: int | None, trigger: str, adaptive: bo
             "failed": failed,
         }
         _publish_result(payload)
-        log_job("pipeline", "ok", f"run_id={run_id} ok={len(results)} fail={len(failed)}")
+        log_job("pipeline", "partial" if failed else "ok",
+                f"run_id={run_id} ok={len(results)} fail={len(failed)}")
         return payload
     except Exception as exc:
         log_job("pipeline", "error", f"{type(exc).__name__}: {exc}")
@@ -430,7 +438,7 @@ def db_overview() -> dict:
     try:
         kline_rows = con.execute("SELECT COUNT(*) FROM kline_daily").fetchone()[0]
         per_code = con.execute(
-            "SELECT code, COUNT(*), MIN(date), MAX(date), MAX(source) "
+            "SELECT code, COUNT(*), MIN(date), MAX(date), arg_max(source, date) "
             "FROM kline_daily GROUP BY code ORDER BY code").fetchall()
         runs = con.execute(
             "SELECT run_id, ts, strategy, params, ok_count, note FROM bt_runs "

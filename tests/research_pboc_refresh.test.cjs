@@ -172,8 +172,20 @@ test('first response can display stale data without reporting success', async ()
     await tick();
     assert.match(el('refresh-status').textContent, /刷新失败.*显示.*旧缓存/);
     assert.doesNotMatch(el('refresh-status').textContent, /刷新成功/);
+    assert.match(el('state-tag').textContent, /旧缓存/);
+    assert.doesNotMatch(el('kpi').innerHTML, /今日投放|明日到期/);
     assert.match(el('kpi').innerHTML, /432/);
     assert.equal(el('refresh').disabled, false);
+});
+
+test('旧口径跨日缓存保留快照日期及不完整提示', async () => {
+    const {el, requests} = fixture();
+    requests[0].reply({...payload, stale: true, legacy: true,
+        today: {...payload.today, date: '2026-11-30'}, recent5: {complete: false}});
+    await tick();
+    assert.match(el('state-tag').textContent, /旧口径.*不完整/);
+    assert.match(el('kpi').innerHTML, /2026-11-30投放.*快照次日到期/s);
+    assert.doesNotMatch(el('kpi').innerHTML, /今日投放|明日到期/);
 });
 
 test('first request failure does not leave sections in loading state', async () => {

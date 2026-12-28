@@ -26,6 +26,53 @@ _INDICATORS = (
 )
 
 
+def apply_quotes(positions, quotes):
+    """首页和定时刷新共用更新条件。晚到的响应不能让报价倒退。"""
+    if not quotes:
+        return {}
+    updated = {}
+    fields = ("latest_price", "change_pct", "high", "low", "open_price", "volume")
+    with closing(get_db()) as conn, conn:
+        for position in positions:
+            code = position["code"]
+            q = quotes.get(code) or {}
+            stamp = q.get("quote_time")
+            if not isinstance(stamp, str) or len(stamp) != 14 or not stamp.isdigit():
+                continue
+            try:
+                tick = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            price = q.get("latest_price")
+            if not isinstance(price, (int, float)) or not isfinite(price) or price <= 0:
+                continue
+            values = [q.get(key, position.get(key, 0)) for key in fields]
+            if not all(isinstance(v, (int, float)) and isfinite(v) for v in values):
+                continue
+            label = tick.isoformat(" ")
+            # 兼容旧库的紧凑时间戳和首页使用的标准日期时间。
+            changed = conn.execute("""
+                UPDATE positions SET latest_price=?, change_pct=?, high=?, low=?, open_price=?,
+                    volume=?, quote_time=?, updated_at=CURRENT_TIMESTAMP
+                WHERE code=? AND CASE
+                    WHEN length(quote_time)=14 AND quote_time NOT GLOB '*[^0-9]*' THEN quote_time
+                    ELSE coalesce(strftime('%Y%m%d%H%M%S', quote_time), '') END <= ?
+            """, (*values, label, code, stamp))
+            if changed.rowcount:
+                position.update(zip(fields, values))
+                position["quote_time"] = label
+                updated[code] = q
+            else:
+                # 读取行情期间另一请求可能已写入更晚的报价，同时校正页面中的快照。
+                newer = conn.execute("""
+                    SELECT latest_price, change_pct, high, low, open_price, volume, quote_time
+                    FROM positions WHERE code=?
+                """, (code,)).fetchone()
+                if newer:
+                    position.update(dict(newer))
+    return updated
+
+
 def _ending_date(bars: list[dict]) -> str:
     return str(bars[-1].get("date", "")) if bars else ""
 

@@ -1060,7 +1060,9 @@ function renderLabResult() {
         lab$("lab-bt-tbody").innerHTML = emptyRow(12, '尚未运行管线', '点击上方「跑管线」，或等交易日 15:35 定时任务自动执行');
         return;
     }
-    lab$("lab-kpi-status").innerHTML = `<span class="run-badge ok">run#${LAB_RESULT.run_id} · ${LAB_RESULT.trigger}</span>`;
+    const missed = LAB_RESULT.failed?.length || 0;
+    const badge = missed ? "info" : "ok";
+    lab$("lab-kpi-status").innerHTML = `<span class="run-badge ${badge}">run#${LAB_RESULT.run_id} · ${LAB_RESULT.trigger}${missed ? " · " + missed + " 只失败" : ""}</span>`;
     lab$("lab-kpi-time").textContent = LAB_RESULT.generated_at;
     const tb = lab$("lab-bt-tbody");
     tb.innerHTML = LAB_RESULT.stocks.map(s => {
@@ -1144,15 +1146,18 @@ lab$("lab-inp-adaptive").addEventListener("change", () => {
     const on = lab$("lab-inp-adaptive").checked;
     lab$("lab-ctrl").classList.toggle("adaptive-on", on);
     lab$("lab-run-hint").textContent = on
-        ? "全池 8 只，约 20–30 秒；自适应按波动率+ER自动选参（手动快慢线暂不生效）"
-        : "全池 8 只，约 20–30 秒；策略：快线上穿慢线持有，下穿空仓";
+        ? "自适应按波动率+ER自动选参（手动快慢线暂不生效）"
+        : "策略：快线上穿慢线持有，下穿空仓";
 });
 
 // 手动触发管线
 lab$("lab-btn-run").addEventListener("click", async () => {
     const adaptive = lab$("lab-inp-adaptive").checked;
-    const fast = parseInt(lab$("lab-inp-fast").value, 10), slow = parseInt(lab$("lab-inp-slow").value, 10);
-    if (!(fast >= 2 && slow > fast && slow <= 250)) { labError("参数需满足 2 ≤ 快线 < 慢线 ≤ 250"); return; }
+    const fast = Number(lab$("lab-inp-fast").value), slow = Number(lab$("lab-inp-slow").value);
+    if (!adaptive && !(Number.isInteger(fast) && Number.isInteger(slow) && fast >= 2 && slow > fast && slow <= 250)) {
+        labError("快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。");
+        return;
+    }
     const btn = lab$("lab-btn-run");
     btn.disabled = true;
     lab$("lab-run-hint").textContent = adaptive
@@ -1162,11 +1167,14 @@ lab$("lab-btn-run").addEventListener("click", async () => {
     try {
         const resp = await fetch(`/api/lab/run`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ fast, slow, mode: adaptive ? "adaptive" : "fixed" }),
+            body: JSON.stringify(adaptive ? {mode: "adaptive"} : {mode: "fixed", fast, slow}),
         });
         const d = await resp.json();
         if (!resp.ok) throw new Error(d.detail || resp.status);
-        lab$("lab-run-hint").textContent = `完成：run#${d.run_id}，${d.stocks} 只成功。`;
+        const failed = d.failed?.length || 0;
+        lab$("lab-run-hint").textContent = failed
+            ? `部分完成，${d.stocks} 只成功，${failed} 只失败（${d.failed.join("、")}）。`
+            : `完成：run#${d.run_id}，${d.stocks} 只成功。`;
         await loadLab();
     } catch (e) {
         labError("管线失败：" + e.message);

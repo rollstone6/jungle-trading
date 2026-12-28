@@ -93,4 +93,17 @@ test('real inline script switches method, rejects late responses, shows exact ma
   callbacks['jt-theme-change']();
   assert.equal(rendered[2].series.length, 4);
   assert.equal(requests.length, 3);
+  node('sel-index').value = '中证500';
+  const switching = node('sel-index').listeners.change();
+  assert.match(node('valuation-coverage').textContent, /正在加载 中证500.*仍显示 沪深300/);
+  requests[3].reply({...payloads.rank_rebound, symbol: '上证50'});
+  await switching;
+  assert.match(node('err-banner').textContent, /不匹配.*保留上次结果/);
+  assert.match(node('valuation-coverage').textContent, /沪深300.*45 个自然日/);
+  assert.equal(rendered.length, 3);
+  const updated = node('btn-run').listeners.click();
+  requests[4].reply({...payloads.rank_rebound, symbol: '中证500'});
+  await updated;
+  assert.match(node('valuation-coverage').textContent, /^中证500 收盘截至/);
+  assert.equal(rendered.length, 4);
 });

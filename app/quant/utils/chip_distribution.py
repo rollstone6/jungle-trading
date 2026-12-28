@@ -49,7 +49,7 @@ class ChipDistributionAnalyzer:
         if price_max <= price_min:
             return None, None
 
-        # 创建价格网格（步长为价格区间的0.5%）
+        # 使用配置的最低价比例创建价格网格。
         step = max(price_min * self.cfg.chip_price_step, 0.001)
         prices = np.arange(price_min, price_max + step, step)
         n_prices = len(prices)
@@ -83,7 +83,7 @@ class ChipDistributionAnalyzer:
         # ===== 顺序累积筹码（纯 numpy，无 Python 行循环） =====
         chip_dist = np.zeros(n_prices)
         for i in range(n_days):
-            if volumes[i] <= 0:
+            if not np.isfinite(volumes[i]) or volumes[i] <= 0:
                 continue
             t = to[i]
             chip_dist *= (1.0 - t)
@@ -91,10 +91,9 @@ class ChipDistributionAnalyzer:
 
         # 归一化
         total = chip_dist.sum()
-        if total > 0:
-            chip_dist /= total
-
-        return prices, chip_dist
+        if total <= 0:
+            return None, None
+        return prices, chip_dist / total
 
     def _triangle_distribution_matrix(self, lows, highs, prices):
         """
@@ -121,14 +120,8 @@ class ChipDistributionAnalyzer:
         PK = peaks[:, None]
         W = widths[:, None]
 
-        flat_mask = widths <= 0    # 涨停/跌停
-        normal_mask = ~flat_mask
-
-        # 一字板：全部筹码落在最近价格点
-        if flat_mask.any():
-            flat_rows = np.where(flat_mask)[0]
-            nearest = np.argmin(np.abs(P - lows[flat_mask][:, None]), axis=1)
-            dist[flat_rows, nearest] = 1.0
+        nearest_mask = widths == 0
+        normal_mask = widths > 0
 
         # 正常交易日：向量化三角分布
         if normal_mask.any():
@@ -142,9 +135,15 @@ class ChipDistributionAnalyzer:
             vals[left] = lv[left]
             vals[right] = rv[right]
             row_sum = vals.sum(axis=1, keepdims=True)
+            nearest_mask[normal_mask] = row_sum[:, 0] <= 0
             row_sum[row_sum <= 0] = 1.0
             vals /= row_sum
             dist[normal_mask] = vals
+
+        # 一字板或窄幅日没有网格点落在区间内部，不能只衰减旧筹码而丢掉当天成交。
+        if nearest_mask.any():
+            nearest = np.argmin(np.abs(P - peaks[nearest_mask, None]), axis=1)
+            dist[np.flatnonzero(nearest_mask), nearest] = 1.0
 
         return dist
 

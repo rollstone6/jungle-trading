@@ -321,6 +321,7 @@ function editorFixture(search = '') {
   vm.runInNewContext(app.slice(app.indexOf('function apiUrl('), app.indexOf('bindManualPositionForm();') + 'bindManualPositionForm();'.length), {
     document: doc, window: win, URL, URLSearchParams, AbortController, clearTimeout,
     localStorage: { getItem: () => null },
+    showToast: message => {node("toast").textContent = message;},
     fetch(url, options) { return new Promise(resolve => requests.push({ url, options, resolve })); },
   });
   return {
@@ -361,7 +362,7 @@ test('editor fetches on demand and an incomplete response cannot submit an empty
 
 test('update link opens the editor, closing drops account data and ignores late replies', async () => {
   const f = editorFixture('?update=1');
-  const data = { account: { principal: 120, total_asset: 80 }, positions: [], pool: [] };
+  const data = { revision: 'initial', account: { principal: 120, total_asset: 80 }, positions: [], pool: [] };
   assert.equal(f.requests.length, 1);
   f.node('[data-close-position-modal]').fire('click');
   assert.ok(f.requests[0].options.signal.aborted);
@@ -375,4 +376,48 @@ test('update link opens the editor, closing drops account data and ignores late 
   assert.equal(f.form.elements.principal.value, '');
   f.submit();
   assert.equal(f.requests.length, 2);
+});
+
+test('持仓金额与数量只接受完整数字，空白字段保持可区分', () => {
+  const src = fs.readFileSync('static/app.js', 'utf8');
+  const read = vm.runInNewContext(src.slice(src.indexOf('function readDecimal('), src.indexOf('function pmEsc(')) + 'readDecimal');
+  assert.equal(read(' '), null);
+  assert.equal(read('0'), 0);
+  assert.equal(read('1,000.034'), 1000.034);
+  for (const raw of ['20x', 'abc', '1,2', '1.2.3', 'Infinity']) assert.ok(Number.isNaN(read(raw)));
+});
+
+test('编辑器携带打开时的持仓版本，保存冲突时保留编辑内容', async () => {
+  const f = editorFixture('?update=1');
+  await f.resolve(0, {revision:'v1', account:{principal:100, total_asset:200}, positions:[], pool:[]});
+  f.submit();
+  const first = JSON.parse(f.requests[1].options.body);
+  assert.equal(first.revision, 'v1');
+  assert.deepEqual(first.account, {principal:100, total_asset:200});
+  await f.resolve(1, {detail:'请重新打开编辑器'},409);
+  assert.equal(f.form.hidden,false);
+  assert.equal(f.form.elements.principal.value,100);
+  assert.match(f.node('toast').textContent, /重新打开/);
+});
+
+test('非法股数和成本不会转换为 0 或截断后保存', async () => {
+  const f = editorFixture('?update=1');
+  await f.resolve(0, {revision:'v2', account:{principal:100,total_asset:100}, positions:[], pool:[]});
+  const row = new Element({code: '600001'});
+  const qty = new Element(), cost = new Element();
+  row.children.set('.pm-qty', qty);
+  row.children.set('.pm-cost', cost);
+  f.node('[data-position-rows]').querySelectorAll = key => key === '[data-position-row]' ? [row] : [];
+  for (const [q,c] of [['2.8','1.02'],['20x','1.02'],['20','abc'],['25','1,2']]) {
+    qty.value = q;
+    cost.value = c;
+    f.submit();
+  }
+  assert.equal(f.requests.length, 1);
+  qty.value = '2,000';
+  cost.value = '1.234';
+  f.submit();
+  const sent = JSON.parse(f.requests[1].options.body).positions[0];
+  assert.equal(sent.quantity, 2000);
+  assert.equal(sent.cost_price, 1.234);
 });

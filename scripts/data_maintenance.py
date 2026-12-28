@@ -35,7 +35,7 @@
 
 安全约定: 清理 = 白名单 glob 命中 + mtime 超期 双条件；删除前先 copy2 到
 --backup-dir（默认 /root/backups/data-maint-<UTC+8 ts>/），备份失败即中止。
-提交 = 仅 git add 白名单快照路径，message 走 chore(data)，绝不 push。
+提交 = git commit --only 限定白名单快照路径，保留其他暂存内容，绝不 push。
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import subprocess
 import sys
 import time
@@ -138,25 +139,29 @@ def fmt_age(seconds: float) -> str:
     return f"{d:.1f}天" if d >= 1 else f"{seconds/3600:.1f}小时"
 
 
-def audit(data_dir: Path, repo: Path, now: float, stale_days: float) -> list[dict]:
+def audit(data_dir: Path, repo: Path, now: float, stale_days: float, max_age_days: float) -> list[dict]:
     rows = []
     for p in sorted(data_dir.iterdir()):
-        if not p.is_file():
+        if p.is_symlink() or not p.is_file():
             continue
         rel = f"data/{p.name}"
         cls = classify(p.name)
-        age = now - p.stat().st_mtime
+        stat = p.stat()
+        age = now - stat.st_mtime
         tracked = git_tracked(repo, rel)
         ignored = git_ignored(repo, rel) if not tracked else False
         if cls == "cache":
-            expect = "gitignored" if ignored else "⚠ 应被 ignore 但未被"
+            expect = "tracked" if tracked else ("gitignored" if ignored else "⚠ 应被 ignore 但未被")
         elif cls == "snapshot":
             expect = "tracked" if tracked else "⚠ 应被 git 跟踪但未跟踪"
         else:
             expect = "tracked" if tracked else ("ignored" if ignored else "untracked")
-        expired = age > stale_days * 86400
+        # 体检预警阈值不能缩短缓存保留期。
+        expired = age > max_age_days * 86400 and not tracked
         rows.append({
-            "name": p.name, "cls": cls, "size": p.stat().st_size,
+            "name": p.name, "cls": cls, "size": stat.st_size,
+            "stamp": (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size),
+            "stale": age > stale_days * 86400,
             "age_s": age, "fresh": read_freshness(p), "git": expect,
             "action": action_for(cls, expired, tracked),
             "expired": expired,
@@ -166,7 +171,9 @@ def audit(data_dir: Path, repo: Path, now: float, stale_days: float) -> list[dic
 
 def action_for(cls: str, expired: bool, tracked: bool) -> str:
     if cls == "cache":
-        return "过期→可清理" if expired else "新鲜→保留"
+        if tracked:
+            return "已跟踪→保留"
+        return "过期→可清理" if expired else "未达清理阈值→保留"
     if cls == "snapshot":
         return "保留（git 数据资产）"
     if cls == "protected":
@@ -180,7 +187,7 @@ def print_report(rows: list[dict], stale_days: float, apply_mode: bool) -> None:
     for r in sorted(rows, key=lambda x: (order[x["cls"]], x["name"])):
         print(f"  [{r['cls']:>9}] {r['name']:<45} {human_size(r['size']):>8}  "
               f"mtime {fmt_age(r['age_s']):>7}前  git:{r['git']:<10} {r['fresh']}")
-        print(f"              → {r['action']}")
+        print(f"              → {'超过体检阈值，' if r['stale'] else ''}{r['action']}")
     n_clean = sum(1 for r in rows if r["cls"] == "cache" and r["expired"])
     n_cache = sum(1 for r in rows if r["cls"] == "cache")
     n_unknown = sum(1 for r in rows if r["cls"] == "unknown")
@@ -210,10 +217,14 @@ def clean_expired(rows: list[dict], data_dir: Path, backup_dir: Path,
     for r in targets:
         src = data_dir / r["name"]
         dst = backup_dir / r["name"]
-        shutil.copy2(src, dst)               # 备份先行
-        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
-            print(f"  ✗ 备份校验失败，中止且不删除: {r['name']}")
-            return removed
+        # 缓存可由后台任务原子替换。不要删除体检后生成的新版，也不要覆盖同名备份。
+        with src.open("rb") as reader, dst.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+        shutil.copystat(src, dst)
+        stat = src.lstat()
+        if ((stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size) != r["stamp"]
+                or dst.stat().st_size != r["size"]):
+            raise OSError(f"备份校验失败或缓存已更新，中止且不删除: {r['name']}")
         src.unlink()
         removed += 1
         print(f"  ✓ 已备份并清理 data/{r['name']}")
@@ -223,10 +234,16 @@ def clean_expired(rows: list[dict], data_dir: Path, backup_dir: Path,
 
 def commit_snapshots(rows: list[dict], repo: Path, data_dir: Path,
                      apply_mode: bool) -> int:
-    """对白名单快照做 chore(data) 提交。仅 git add 明确路径，绝不 push。"""
+    """只提交白名单快照的工作树版本，保留其他暂存内容。"""
     snap_names = [r["name"] for r in rows if r["cls"] == "snapshot"]
+    if not snap_names:
+        return 0
+    if data_dir.resolve() != (repo / "data").resolve():
+        print("提交快照时数据目录必须是当前仓库的 data 目录", file=sys.stderr)
+        return 1
     rels = [f"data/{n}" for n in snap_names]
-    status = git(repo, "status", "--porcelain", "--", *rels)
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", *rels],
+                            capture_output=True, text=True, timeout=30, check=True).stdout
     changed = [line[3:] for line in status.splitlines() if line[3:].strip()]
     if not changed:
         print("\n[提交] 白名单快照无 diff，跳过。")
@@ -241,14 +258,11 @@ def commit_snapshots(rows: list[dict], repo: Path, data_dir: Path,
         for c in changed:
             print(f"  - {c}")
         return 0
-    # 双保险：add 路径逐一复核在白名单内
-    safe = [c for c in changed if classify(Path(c).name) == "snapshot"
-            and git_tracked(repo, c)]
+    safe = [c for c in changed if c in rels and git_tracked(repo, c)]
     if not safe:
         print("\n[提交] diff 文件均不在快照白名单，拒绝提交。")
         return 1
-    subprocess.run(["git", "-C", str(repo), "add", "--", *safe], check=True)
-    res = subprocess.run(["git", "-C", str(repo), "commit", "-m", msg],
+    res = subprocess.run(["git", "-C", str(repo), "commit", "--only", "-m", msg, "--", *safe],
                          capture_output=True, text=True)
     print(f"\n[提交] git commit rc={res.returncode}: {res.stdout.strip().splitlines()[0] if res.stdout.strip() else res.stderr.strip()}")
     print("[提交] 未执行 push（按约定由人工/终验卡决定）。")
@@ -274,6 +288,8 @@ def main() -> int:
     repo = Path(args.repo).resolve()
     data_dir = Path(args.data_dir).resolve() if args.data_dir else repo / "data"
     stale_days = args.stale_days if args.stale_days is not None else args.max_age_days
+    if not all(math.isfinite(days) and days >= 0 for days in (stale_days, args.max_age_days)):
+        ap.error("天数必须为有限的非负数")
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_dir = Path(args.backup_dir) if args.backup_dir else Path(f"/root/backups/data-maint-{ts}")
 
@@ -283,15 +299,18 @@ def main() -> int:
     print(f"repo={repo}\ndata={data_dir}\nmode={'APPLY' if apply_mode else 'DRY-RUN'}")
 
     now = time.time()
-    rows = audit(data_dir, repo, now, stale_days)
+    rows = audit(data_dir, repo, now, stale_days, args.max_age_days)
     print_report(rows, stale_days, apply_mode)
 
-    rc = 0
-    if args.clean or apply_mode:
-        clean_expired(rows, data_dir, backup_dir, apply_mode)
-    if args.commit_snapshots:
-        rc = commit_snapshots(rows, repo, data_dir, apply_mode)
-    return rc
+    try:
+        if args.clean or apply_mode:
+            clean_expired(rows, data_dir, backup_dir, apply_mode)
+        if args.commit_snapshots:
+            return commit_snapshots(rows, repo, data_dir, apply_mode)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"维护失败，已中止: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

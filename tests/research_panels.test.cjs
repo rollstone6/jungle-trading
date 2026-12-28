@@ -66,6 +66,25 @@ test('资金流读取失败后能重试，缺失数据不显示成零信号', as
   assert.match(node('signals').innerHTML, /当前无背离信号/);
 });
 
+test('资金流缺报不伪装成零，刷新失败保留上次完整快照及其时间', async () => {
+  const data = {fetchedAt, universe: 3, valid_count: 2, signal_count: 1, signals: [
+    {...signal, price: null, super_inflow_wan: 0, super_inflow_known: false,
+      large_inflow_wan: 0, large_inflow_known: true},
+  ], inflow_top: [signal]};
+  const {node} = await panel('moneyflow', {}, data, {detail: '网络中断'}, {...data, inflow_top: [null]});
+  assert.equal(node('k-signals').textContent, '—');
+  await node('err-retry').click();
+  const previous = node('signals').innerHTML;
+  assert.match(previous, /<td>—<\/td>\s*<td>0万<\/td>/);
+  for (let i = 0; i < 2; i++) {
+    await node('refresh').click();
+    assert.equal(node('signals').innerHTML, previous);
+    assert.match(node('meta').textContent, /刷新失败.*保留.*2026-12-23 15:05:00/);
+    assert.equal(node('k-signals').textContent, 1);
+    assert.equal(node('refresh').disabled, false);
+  }
+});
+
 test('组合排行分别展示上榜次数与去重后的买卖组合数，过期时标注缓存', async () => {
   const data = {fetchedAt, available: 1, top: 30, dims: [
     {label: '日收益', items: [{rank: 1, name: '组合甲', op: '卖出', stock: '电科网安'}]},

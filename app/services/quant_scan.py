@@ -560,19 +560,9 @@ def chip_detail(symbol: str) -> dict:
     metrics = analyzer.calc_concentration(prices, dist) or {}
     metrics["pass"] = analyzer._check_filter(metrics)
 
-    # 分布曲线降采样到 ~120 个点，网页画图足够且 payload 小
-    def sample_distribution(price_values, dist_values):
-        step = max(1, len(price_values) // 120)
-        return [
-            {"price": round(float(price_values[i]), 2),
-             "ratio": round(float(dist_values[i]) * 100, 4)}
-            for i in range(0, len(price_values), step)
-        ]
-
-    sampled = sample_distribution(prices, dist)
-
     # 同一价格坐标比较相邻两个交易日：价格走近旧峰不等于形成新峰。
     previous = None
+    series = [(prices, dist)]
     if len(df) > 30:
         prior_df = df.iloc[:-1].copy()
         prior_prices, prior_dist = analyzer.calc_chip_distribution(prior_df)
@@ -582,8 +572,29 @@ def chip_detail(symbol: str) -> dict:
                 "date": str(prior_df.iloc[-1]["date"])[:10],
                 "close": round(float(prior_df.iloc[-1]["close"]), 2),
                 "metrics": prior_metrics,
-                "distribution": sample_distribution(prior_prices, prior_dist),
             }
+            series.append((prior_prices, prior_dist))
+
+    # 仅在绘图时合并相邻档，完整分布仍用于指标计算。两天共用价格网格，
+    # 每个原始价位的权重均计入最近档，避免跳点采样漏掉峰值或损失筹码。
+    grid = None
+    if max(len(p) for p, _ in series) > 120:
+        grid = np.linspace(min(p[0] for p, _ in series), max(p[-1] for p, _ in series), 120)
+        boundaries = (grid[1:] + grid[:-1]) / 2
+
+    def sample_distribution(price_values, dist_values):
+        if grid is not None:
+            indices = np.searchsorted(boundaries, price_values)
+            dist_values = np.bincount(indices, weights=dist_values, minlength=len(grid))
+            price_values = grid
+        return [
+            {"price": round(float(price), 6), "ratio": round(float(ratio) * 100, 6)}
+            for price, ratio in zip(price_values, dist_values)
+        ]
+
+    sampled = sample_distribution(*series[0])
+    if previous is not None:
+        previous["distribution"] = sample_distribution(*series[1])
 
     recent = df.tail(60)[["date", "close"]]
     kline = [

@@ -370,11 +370,14 @@
             document.getElementById('meta').textContent =
                 `数据更新时间: ${d.fetchedAt} | 数据来源: 中国人民银行官网` + (d.parse_errors ? `（${d.parse_errors} 条解析失败）` : '');
             document.getElementById('day-detail-card').style.display = 'none';
-            document.getElementById('state-tag').textContent = d.recent5?.complete === false ? '近 5 日数据不完整' : '已更新';
+            const warning = d.legacy ? '旧口径缓存，未经核对' : d.stale ? '旧缓存' : '';
+            const incomplete = d.recent5?.complete === false ? '近 5 日数据不完整' : '';
+            document.getElementById('state-tag').textContent = [warning, incomplete].filter(Boolean).join(' · ') || '已更新';
             const t = d.today || {}, bal = d.balance || {};
             const net = t.inflow == null || t.maturity == null ? null : t.inflow - t.maturity;
             const day = !d.legacy && (d.daily || []).some(x => x.date === t.date && !x.future) ? t.date : null;
-            const label = t.date && t.date !== shanghaiDate.format(new Date()) ? t.date.slice(5) : '今日';
+            const outdated = t.date ? t.date !== shanghaiDate.format(new Date()) : d.stale;
+            const label = outdated ? (t.date || '快照日') : '今日';
             const cls = v => v > 0 ? 'red' : (v < 0 ? 'green' : 'dark');
             const sign = v => (v > 0 ? '+' : '') + fmt(v);
             document.getElementById('kpi').innerHTML = [
@@ -382,7 +385,7 @@
                 [label + '到期(推算)', fmt(t.maturity), '亿', 'green', true],
                 [label + '净投放', net == null ? '待确认' : sign(net), net == null ? '' : '亿', cls(net), true],
                 ['存量余额', fmt(bal.total), '亿', 'dark', false],
-                ['明日到期', fmt(d.tomorrow_maturity), '亿', 'green', false],
+                [outdated ? '快照次日到期' : '明日到期', fmt(d.tomorrow_maturity), '亿', 'green', false],
             ].map(k => `<div class="kpi"${k[4] && day ? ` style="cursor:pointer" onclick="showDay('${day}')" title="点击查看逐笔来源明细"` : ''}><div class="l">${k[0]}</div><div class="v ${k[3]}">${k[1]}<span class="u">${k[2]}</span></div></div>`).join('');
 
             const p = d.points || {};
