@@ -501,11 +501,13 @@
         .sweep-heat-title { font-size: 13px; font-weight: 600; color: var(--text-soft); margin-bottom: 8px; }
         .sweep-heat-title small { font-weight: 400; color: var(--muted); margin-left: 6px; }
         .sweep-heat-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-        .sweep-heat { border-collapse: collapse; min-width: 420px; width: 100%; }
+        /* 收益填色最深达 36%，数字需在最深一格仍保持足够对比。 */
+        .sweep-heat { border-collapse: collapse; min-width: 420px; width: 100%; --red: #8e1b14; --green: #07533b; }
+        :root[data-theme="dark"] .sweep-heat { --red: #ffccc7; --green: #94f2d2; }
         .sweep-heat th, .sweep-heat td { padding: 7px 9px; font-size: 12.5px; text-align: center; border: 1px solid var(--panel-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .sweep-heat th { background: var(--panel-2); color: var(--muted-2); font-weight: 600; }
         .sweep-heat td .hv { font-weight: 700; font-size: 13px; }
-        .sweep-heat td .hs { display: block; font-size: 10px; color: var(--muted); margin-top: 1px; }
+        .sweep-heat td .hs { display: block; font-size: 12px; color: var(--text); margin-top: 2px; }
         .sweep-heat td.star { outline: 2px solid var(--accent); outline-offset: -2px; }
         .sweep-heat td.cur { box-shadow: inset 0 0 0 1.5px var(--warn); }
         .sweep-dist { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; font-size: 12px; }
@@ -540,6 +542,7 @@
         .backtest-container :is(.mini-link-btn,.sc-gear,.sc-del-var,.st-x,.sc-toggle,.mtx-sort) { min-height:30px; min-width:30px; }
         .backtest-container .hist-desc, .backtest-container .st-info, #strategy-picked, .backtest-container .st-chip { white-space:normal; overflow-wrap:anywhere; min-width:0; }
         .backtest-container .hist-open { min-width:0; }
+        .backtest-container .st-pick { min-height: 44px; scroll-margin-block: 16px; }
         .backtest-container .st-pick.picked:hover { color:#fff; }
         .backtest-container .st-chip { max-width:100%; }
         .backtest-container .st-pick.picked::before { content:"✓ "; }

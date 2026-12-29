@@ -1,6 +1,7 @@
 """后台扫描在手动刷新、失败和预热交错时只能发布正确一轮的结果。"""
 import asyncio
 import json
+import secrets
 import threading
 
 import pytest
@@ -13,6 +14,34 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(jobs.qs, "DATA_DIR", tmp_path)
     for name, value in [("_JOBS", {}), ("_RESULTS", {}), ("_TASKS", set()), ("_GATE", None)]:
         monkeypatch.setattr(jobs, name, value)
+
+
+def test_warm_job_publishes_on_event_loop_without_replacing_active_scan(monkeypatch):
+    monkeypatch.setenv("SITE_PASSWORD", secrets.token_urlsafe(24))
+    from app import main
+    event_thread = threading.get_ident()
+    published = []
+    prime = jobs.prime
+
+    def record(key, payload):
+        published.append((key, threading.get_ident()))
+        prime(key, payload)
+
+    def scan(*args):
+        assert threading.get_ident() != event_thread
+        return {"total": 1}
+
+    monkeypatch.setattr(jobs, "prime", record)
+    monkeypatch.setattr(jobs.qs, "invalidate_pool_cache", lambda: None)
+    for name in ("scan_signals", "scan_trend", "scan_box", "scan_chip"):
+        monkeypatch.setattr(jobs.qs, name, scan)
+    monkeypatch.setattr(main.qp, "log_job", lambda *args: None)
+    active = jobs._JOBS["chip_v2_pool"] = {"status": "running"}
+    asyncio.run(main._quant_warm_job())
+    assert len(published) == 7 and all(t == event_thread for _, t in published)
+    assert jobs._JOBS["chip_v2_pool"] is active
+    assert "chip_v2_pool" not in jobs._RESULTS
+    assert jobs._RESULTS["box_pool"][1]["total"] == 1
 
 
 @pytest.mark.parametrize("cache", ["memory", "disk"])
