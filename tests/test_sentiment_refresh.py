@@ -137,6 +137,27 @@ def test_older_index_never_overwrites_last_good_cache(market, tmp_path):
     assert disk == prior
 
 
+@pytest.mark.parametrize("days_later", [1, 4])  # 次日盘前、周六
+def test_calendar_rollover_does_not_finalize_an_unconfirmed_quote(market, monkeypatch, days_later):
+    clock, feed, flow, _ = market
+    later = datetime(2026, 12, 29, 8) + timedelta(days=days_later)
+    monkeypatch.setattr(clock, "now", classmethod(lambda cls, tz=None: later.replace(tzinfo=tz)))
+    flow[TODAY] = 2
+    snap = ms.compute_sentiment()
+    assert snap["asOf"] == TODAY and snap["intraday"] and snap["indexPending"]
+    assert ms.index_preview()["intraday"]
+    assert snap["backtest"]["sample_end"] == PRIOR
+    assert snap["experimental"]["markers"][-1] is None
+    assert snap["latest"]["finger"] is None
+    assert ms.refresh_after_seconds(snap, later) == 300
+    feed["qt"]["sh000001"][30] = "20261229150001"
+    completed = ms.compute_sentiment()
+    assert not completed["intraday"] and not completed["indexPending"]
+    assert not ms.index_preview()["intraday"]
+    assert completed["latest"]["finger"] == "gold"
+    assert completed["backtest"]["sample_end"] == TODAY
+
+
 @pytest.mark.parametrize("hour,minute,second,expected", [
     (9, 29, 45, 15), (9, 30, 0, 60), (11, 30, 0, 60), (11, 32, 0, 88 * 60),
     (12, 59, 50, 10), (13, 0, 0, 60), (14, 59, 51, 9), (15, 0, 0, 300), (16, 0, 0, 8 * 3600),

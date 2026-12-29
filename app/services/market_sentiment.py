@@ -380,9 +380,9 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
     n = len(close)
 
-    # 当日未收盘时仍画行情，但不发确认信号、不纳入已到期样本。
-    live = dates[-1] == now.date().isoformat() and (
-        now.hour < PROVISIONAL_CUTOFF_HOUR or pending_close)
+    # 跨日不能代替收盘确认。过夜的盘中报价仍只能展示，不能进入信号或回测。
+    live = pending_close or (
+        dates[-1] == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR)
     finished = n - int(live)
     sample_from = (pd.Timestamp(now.date()) - pd.DateOffset(years=years)).date().isoformat()
     # 趋势线 MA20
@@ -757,8 +757,8 @@ def index_preview() -> dict:
         return {"status": "unavailable"}
     now = datetime.now(SHANGHAI)
     last = series[-1]["date"]
-    live = last == now.date().isoformat() and (
-        now.hour < PROVISIONAL_CUTOFF_HOUR or not stamp or stamp.hour < PROVISIONAL_CUTOFF_HOUR)
+    live = not stamp or stamp.hour < PROVISIONAL_CUTOFF_HOUR or (
+        last == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR)
     return {"status": "index", "asOf": last, "intraday": live, "series": series}
 
 
@@ -866,10 +866,10 @@ def compute_sentiment() -> dict:
                             pending_close=pending_close)
     payload["indexSource"] = "tencent" if extended else "sina"
     payload["indexTime"] = tick.isoformat() if tick else None
-    payload["indexPending"] = (
-        started.weekday() < 5 and (started.hour, started.minute) >= (9, 30)
-        and (payload["asOf"] != started.date().isoformat()
-             or (started.hour >= PROVISIONAL_CUTOFF_HOUR and payload["intraday"])))
+    earlier_day = payload["asOf"] != started.date().isoformat()
+    awaiting_close = payload["intraday"] and (earlier_day or started.hour >= PROVISIONAL_CUTOFF_HOUR)
+    payload["indexPending"] = awaiting_close or (
+        earlier_day and started.weekday() < 5 and (started.hour, started.minute) >= (9, 30))
     # 数据覆盖统计使用已收盘的整个窗口（包括尚未满 20 天的交易日），只说明数据来源。
     bt = payload["backtest"]
     daily = breadth.get("daily", {})
@@ -919,6 +919,8 @@ def refresh_after_seconds(payload, now=None) -> int:
             expiry = min(stamp + timedelta(minutes=5), expiry)
         elif payload.get("indexSource") == "tencent":
             expiry = min(stamp + timedelta(minutes=30), expiry)
+    if payload.get("intraday") and payload.get("indexPending"):
+        expiry = min(expiry, stamp + timedelta(minutes=5))
     return max(0, math.ceil((expiry - now).total_seconds()))
 
 
