@@ -161,6 +161,7 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
     let delay = sentiment ? 300 : 3000;
     let previewShown = false;
     if (sentiment) {
+        clearTimeout(sentCheckTimer);
         document.getElementById('sent-err').hidden = true;
         showSentProgress('正在更新…');
     } else {
@@ -173,6 +174,7 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
             showSentProgress('更新失败');
             document.getElementById('sent-err-text').textContent = message;
             document.getElementById('sent-err').hidden = false;
+            planSentCheck(null);
         } else {
             meta.textContent = message;
             scanPlaceholder(section, 'error');
@@ -180,17 +182,27 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
     };
     const step = async () => {
         if (my !== st.token) return;   // 已被更新的请求接管
+        if (sentiment && !sentVisible()) {
+            // 只暂停浏览器轮询，服务端共享计算继续；切回后普通查询即可接上。
+            btn.disabled = false;
+            sentCheckAt = 0;
+            return;
+        }
         let d;
-        try { d = await fetchJSON(pollUrl); }
+        try {
+            d = await fetchJSON(pollUrl, sentiment ? {
+                cache: 'no-store', signal: window.AbortSignal?.timeout?.(15000),
+            } : undefined);
+        }
         catch (e) {
-            if (my === st.token) fail('加载失败：' + e.message);
+            if (my === st.token) fail(e.name === 'TimeoutError' ? '请求超时，请稍后重试' : '加载失败：' + e.message);
             return;
         }
         if (my !== st.token) return;
         pollUrl = sentiment ? '/api/quant/sentiment?refresh=0&poll=1'
                             : url.replace('refresh=1', 'refresh=0');
         // 更新失败后的冷却期也可以显示旧图，保留日期和失败提示。
-        if (sentiment && !previewShown && d.preview) {
+        if (sentiment && !previewShown && d.preview && !olderSentQuote(d.preview)) {
             previewShown = true;
             try {
                 if (!sentSnapshot?.generatedAt || sentSnapshot.generatedAt !== d.preview.generatedAt) renderFn(d.preview);
@@ -201,8 +213,8 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
             if (sentiment) {
                 if (!previewShown && !sentData && d.indexPreview) {
                     previewShown = true;
-                    fetchJSON('/api/quant/sentiment?preview=1').then(index => {
-                        if (my === st.token && !sentData && index.status === 'index') {
+                    fetchJSON('/api/quant/sentiment?preview=1', {cache: 'no-store'}).then(index => {
+                        if (my === st.token && btn.disabled && !sentData && index.status === 'index') {
                             showIndexSketch(index);
                         }
                     }).catch(() => {});  // 辅助预览失败时仍等待正式结果。
@@ -219,20 +231,26 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
             fail('扫描失败：' + (d.error || '未知错误') + (sentiment ? '' : ' —— 点「重新扫描」重试'));
             return;
         }
+        btn.disabled = false;
         try {
-            if (sentiment && d.status !== 'ready') throw new Error('未收到完整数据');
+            if (sentiment && (d.status !== 'ready' || !d.asOf)) throw new Error('未收到完整数据');
+            if (sentiment && olderSentQuote(d)) throw new Error('行情源返回了更早的行情，已保留原数据');
             if (!sentiment || !d.generatedAt || d.generatedAt !== sentSnapshot?.generatedAt ||
-                d.expired !== sentSnapshot?.expired) renderFn(d);
+                d.expired !== sentSnapshot?.expired || d.indexPending !== sentSnapshot?.indexPending) renderFn(d);
             if (sentiment) {
-                // 休市时服务端可确认较早的快照仍有效，同一版本不重复绘制。
-                const generated = Date.parse(d.generatedAt);
-                sentCheckedAt = Date.now() - generated >= 300000 ? Date.now() : generated;
-                document.getElementById('sent-preview').hidden = true;
+                const banner = document.getElementById('sent-preview');
+                banner.hidden = !d.expired && !d.indexPending;
+                if (!banner.hidden) {
+                    banner.textContent = d.expired ? '本次计算跨过有效期，稍后自动重试。'
+                        : d.intraday ? '盘中快照，待收盘数据确认。'
+                        : '暂未取得今日指数，休市日沿用最近交易日。';
+                }
+                planSentCheck(d);
             }
         } catch (e) {
             if (!sentiment) throw e;
             fail('加载失败：' + e.message);
-        } finally { btn.disabled = false; }
+        }
     };
     await step();
 }
@@ -858,8 +876,47 @@ document.getElementById('chip-search').addEventListener('submit', event => {
 });
 
 // ---------- 5. 大盘点金（智能点金） ----------
-let sentInited = false, sentChart = null, sentData = null;
-let sentChartPending = false, sentChartDirty = false, sentCheckedAt = 0;
+let sentChart = null, sentData = null, sentSnapshot = null;
+let sentChartPending = false, sentChartDirty = false;
+let sentCheckAt = 0, sentCheckTimer = null;
+
+function sentVisible() {
+    return !document.hidden && document.getElementById('panel-sentiment').classList.contains('active');
+}
+function olderSentQuote(d) {
+    if (!sentSnapshot) return false;
+    return d.asOf < sentSnapshot.asOf || (d.asOf === sentSnapshot.asOf &&
+        (Date.parse(d.indexTime) < Date.parse(sentSnapshot.indexTime) ||
+         Date.parse(d.generatedAt) < Date.parse(sentSnapshot.generatedAt)));
+}
+function planSentCheck(d) {
+    const now = Date.now();
+    if (!d || d.expired) {
+        sentCheckAt = now + 30000;
+    } else if (Number.isFinite(d.refreshAfterSeconds)) {
+        // 使用服务端的剩余有效期，避免读取缓存后又多等一个完整刷新周期。
+        sentCheckAt = now + Math.max(1, Math.min(86400, d.refreshAfterSeconds)) * 1000;
+    } else {
+        // 兼容尚未升级的服务端，跨收盘时不等满 5 分钟。
+        const generated = Date.parse(d.generatedAt);
+        const age = now - generated;
+        sentCheckAt = (age >= 0 && age < 300000 ? generated : now) + 300000;
+        const close = Date.parse(d.asOf + 'T15:00:00+08:00');
+        if (d.intraday && close > now) sentCheckAt = Math.min(sentCheckAt, close);
+    }
+    checkSentiment();
+}
+function checkSentiment() {
+    clearTimeout(sentCheckTimer);
+    if (!sentVisible() || document.getElementById('sent-refresh').disabled) return;
+    const remaining = sentCheckAt - Date.now();
+    if (remaining <= 0) return loadSentiment(false);
+    sentCheckTimer = setTimeout(checkSentiment, remaining);
+}
+document.addEventListener('visibilitychange', checkSentiment);
+window.addEventListener('pageshow', checkSentiment);
+window.addEventListener('focus', checkSentiment);
+
 // 行情与完整图表库独立到达。首屏只画指数 K 线，不推算广度、力道或信号。
 function showIndexSketch(d) {
     const rows = d.series?.slice(-90);
@@ -916,18 +973,9 @@ function showSentProgress(message) {
 }
 function initSentIfNeeded() {
     prepareSentChart();
-    if (sentInited) {
-        if (sentChart) resizeSentChart();
-        if (sentChartDirty) scheduleSentChart();
-        const close = sentData?.intraday ? Date.parse(sentData.asOf + 'T15:00:00+08:00') : Infinity;
-        if (sentData?.expired || Date.now() >= close ||
-            (sentData?.generatedAt && Date.now() - sentCheckedAt >= 300000)) {
-            return loadSentiment(false);
-        }
-        return;
-    }
-    sentInited = true;
-    return loadSentiment(false);
+    if (sentChart) resizeSentChart();
+    if (sentChartDirty) scheduleSentChart();
+    return checkSentiment();
 }
 async function loadSentiment(refresh) {
     const meta = document.getElementById('sent-meta');
@@ -936,49 +984,56 @@ async function loadSentiment(refresh) {
     const url = `/api/quant/sentiment` + (refresh ? '?refresh=1' : '');
     return pollScan('sentiment', url, renderSentiment, meta, btn, '首次约10-30秒');
 }
-let sentSnapshot = null;
+function sentClock(iso) {
+    const stamp = Date.parse(iso);
+    if (!Number.isFinite(stamp)) return '';
+    return new Date(stamp + 8 * 3600000).toISOString().slice(5, 19).replace('T', ' ');
+}
 function renderSentiment(payload) {
-    sentSnapshot = payload;
     const useTrend = document.getElementById('sent-rule').value === 'experimental';
     const d = sentimentView(payload, useTrend);
+    const first = !sentSnapshot;
+    sentSnapshot = payload;
     sentData = d;
     if (!window.echarts) showIndexSketch(d);
     // 广度降级横幅：unavailable=退回指数自身口径（显著标注）；stale=沿用旧缓存+截至日
     // provisional=盘中暂定值披露（诚实性红线 t_73d0235d：盘中值不得冒充收盘定稿）
     const bw = document.getElementById('sent-breadth-warn');
     const bd = d.breadth || {};
-    const provTxt = (d.yangSource === 'hs300_breadth' && bd.provisionalDate)
-        ? `⚠ ${bd.provisionalDate} 广度为盘中暂定值（非收盘定稿），收盘后刷新确认` : '';
+    const notices = [];
     if (d.yangSource === 'index_self') {
-        bw.hidden = false;
-        bw.textContent = '⚠ 广度源不可用，阳谱改用指数上涨日占比。原规则统计与广度口径不可直接比较。';
-    } else if (bd.status === 'stale') {
-        bw.hidden = false;
-        bw.textContent = `⚠ 广度增量更新失败，沿用旧缓存：广度数据截至 ${bd.asOf || '未知'}（指数已更新至 ${d.asOf}）。` + (provTxt ? ` 注意：${provTxt}。` : '');
-    } else if (provTxt) {
-        bw.hidden = false;
-        bw.textContent = provTxt + '。';
+        notices.push('广度源不可用，阳谱改用指数上涨日占比。原规则统计与广度口径不可直接比较。');
     } else {
-        bw.hidden = true;
-        bw.textContent = '';
+        if (bd.historyGapDays > 0) {
+            notices.push(`广度截至 ${bd.asOf || '未知'}，历史缺 ${bd.historyGapDays} 个交易日，缺口附近暂停确认原规则信号。`);
+        } else if (bd.status === 'stale') {
+            notices.push(`广度增量更新失败，沿用截至 ${bd.asOf || '未知'} 的缓存。指数截至 ${d.asOf}。`);
+        }
+        if (bd.provisionalDate) notices.push(`${bd.provisionalDate} 广度为盘中暂定值，待收盘确认。`);
     }
+    bw.hidden = !notices.length;
+    bw.textContent = notices.length ? '⚠ ' + notices.join(' ') : '';
     const meta = document.getElementById('sent-meta');
     const yangTag = d.yangSource === 'hs300_breadth'
-        ? `阳谱口径 <b>广度·HS300上涨家数占比</b>${d.breadth && d.breadth.asOf && d.breadth.asOf !== d.asOf ? `（广度截至 ${d.breadth.asOf}）` : ''}${bd.provisionalDate ? ' <span style="color:var(--amber)">盘中暂定值</span>' : ''}`
+        ? `阳谱口径 <b>广度·HS300上涨家数占比</b>${bd.asOf && bd.asOf !== d.asOf ? `（广度截至 ${esc(bd.asOf)}）` : ''}${bd.provisionalDate ? ' <span style="color:var(--amber)">盘中暂定值</span>' : ''}`
         : `阳谱口径 <b style="color:var(--amber)">指数自身（降级）</b>`;
+    const source = d.indexSource === 'tencent' ? '腾讯' : d.indexSource === 'sina' ? '新浪' : '';
+    const quoteTime = sentClock(d.indexTime), generated = sentClock(d.generatedAt);
     meta.innerHTML = metaHTML([
-        `数据截至 <b>${d.asOf}</b>`, d.index, `窗口 <b>${d.series.length}</b> 个交易日`,
+        `数据截至 <b>${esc(d.asOf)}</b>`, esc(d.index),
+        quoteTime ? `${source}指数时间 <b>${quoteTime}</b>` : source && `指数来自${source}`,
+        generated && `计算时间 ${generated}（北京时间）`, `窗口 <b>${d.series.length}</b> 个交易日`,
         yangTag, useTrend ? '趋势确认（实验）' : '原规则',
-        d.intraday ? '盘中行情，收盘后刷新确认信号' : '',
+        d.intraday && !d.indexPending ? '盘中行情，收盘后确认信号' : '',
+        d.forceAsOf && d.forceAsOf !== d.asOf ? `力道截至 ${esc(d.forceAsOf)}` : '',
         d.forceSource === 'none' && !useTrend ? '力道缺失，原规则仅用双重确认' : '',
         d.forcePending && !useTrend ? '当日资金流待补齐，原规则暂停确认' : '',
-        d.expired ? '本次计算跨过有效期，请刷新确认最新数据' : '',
     ]);
     const L = d.latest;
     const noForce = d.forceSource === 'none';
     const forceTxt = L.force == null ? (noForce ? '源不可达' : '—') : (L.force > 0 ? '+' : '') + L.force.toFixed(2) + '%';
     document.getElementById('sent-kpi').innerHTML = `
-        <div class="k"><div class="l">${d.intraday ? '最新' : '收盘'}（${L.date.slice(5)}）</div><div class="v">${L.close}</div></div>
+        <div class="k"><div class="l">${d.intraday ? '盘中' : '收盘'}（${L.date.slice(5)}）</div><div class="v">${L.close}</div></div>
         <div class="k"><div class="l">趋势线（MA20）</div><div class="v" style="color:${L.trendRed ? 'var(--red)' : 'var(--green)'}">${L.trendRed ? '红 · 多头' : '绿 · 空头'}</div></div>
         <div class="k"><div class="l">阳谱 / 阴谱</div><div class="v"><span style="color:var(--red)">${L.yang.toFixed(1)}%</span> / <span style="color:var(--green)">${L.yin.toFixed(1)}%</span></div></div>
         <div class="k"><div class="l">机构力道（3日EMA）</div><div class="v" style="color:${L.force == null ? 'var(--muted-2)' : (L.force > 0 ? 'var(--red)' : 'var(--green)')};${noForce ? 'font-size:13px' : ''}">${forceTxt}</div></div>`;
@@ -1009,7 +1064,7 @@ function renderSentiment(payload) {
     document.getElementById('sent-table').innerHTML = html;
     // 默认滚到最右：最新两列（高亮）首屏可见
     const tw = document.querySelector('.sent-table-wrap');
-    if (tw) tw.scrollLeft = tw.scrollWidth;
+    if (tw && first) tw.scrollLeft = tw.scrollWidth;
     document.getElementById('sent-note').textContent = useTrend
         ? '实验规则只看指数收盘。金手指要求上穿 MA20、仍低于 MA120 且高于 5 日前，银手指反向。每次符合条件的穿越各记一次，阳谱和机构力道只作背景。'
         : d.note || '';
@@ -1117,6 +1172,8 @@ function renderSentChart(d) {
     } : null).filter(Boolean);
     // 窄屏抽稀标注防重叠（保留最近一个），桌面全显
     const narrow = el.clientWidth < 560;
+    // 自动更新时保留用户正在查看的区间，首次绘图或切换屏幕宽度才使用默认比例。
+    const zoom = sentNarrow === narrow ? sentChart.getOption?.().dataZoom?.[0] : null;
     sentNarrow = narrow;
     const markPts = narrow ? markPtsAll.filter((_, i) => i % 3 === 0 || i === markPtsAll.length - 1) : markPtsAll;
     sentChart.setOption({
@@ -1125,7 +1182,7 @@ function renderSentChart(d) {
         tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, confine: true, backgroundColor: T.dark ? T.panel2 : 'rgba(255,255,255,0.96)', borderColor: T.line, textStyle: { color: T.text },
             formatter: (ps) => {
                 const i = ps[0].dataIndex, r = rows[i];
-                let t = `<b>${r.date}</b><br>收盘 ${r.close} · MA20 ${r.ma20 ?? '—'}<br>`;
+                let t = `<b>${r.date}</b><br>${d.intraday && d.asOf === r.date ? '盘中' : '收盘'} ${r.close} · MA20 ${r.ma20 ?? '—'}<br>`;
                 t += `<span style="color:${T.red}">阳谱 ${r.yang.toFixed(1)}%</span> / <span style="color:${T.green}">阴谱 ${r.yin.toFixed(1)}%</span><br>`;
                 t += `机构力道 ${r.force == null ? '—（无资金流数据）' : r.force.toFixed(2) + '%'}`;
                 if (r.mark) t += ` · 标记【${r.mark}】`;
@@ -1148,7 +1205,7 @@ function renderSentChart(d) {
             { gridIndex: 2, scale: true, axisLabel: { fontSize: 10, color: T.axis, formatter: '{value}%' }, splitLine: { lineStyle: { color: T.grid } } }
         ],
         dataZoom: [
-            { type: 'inside', xAxisIndex: [0, 1, 2], start: narrow ? 40 : 0, end: 100 },
+            { type: 'inside', xAxisIndex: [0, 1, 2], start: zoom?.start ?? (narrow ? 40 : 0), end: zoom?.end ?? 100 },
             { type: 'slider', xAxisIndex: [0, 1, 2], bottom: 2, height: narrow ? 22 : 16, borderColor: T.line, fillerColor: rgba(T.accent, T.dark ? 0.2 : 0.12), handleStyle: { color: T.accent }, textStyle: { color: T.axis }, handleSize: narrow ? '110%' : '80%' }
         ],
         series: [
@@ -1710,6 +1767,7 @@ lab$("lab-btn-run").addEventListener("click", async () => {
 const loadedScans = new Set();
 function loadActivePanel() {
     const tab = document.querySelector('#tab-row .tab-btn.active').dataset.tab;
+    if (tab !== 'sentiment') clearTimeout(sentCheckTimer);
     if (tab === 'signals' && document.querySelector('#scan-subtabs .sub-tab-btn.on').dataset.scan === 'overview') return loadOverview();
     cancelOverviewRead();
     if (tab === 'lab') return initLabIfNeeded();

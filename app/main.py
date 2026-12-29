@@ -1407,7 +1407,9 @@ async def quant_sentiment_api(request: Request, _session: None = Depends(require
                               refresh: int = 0, poll: int = 0, preview: int = 0):
     """冷启动可单独请求无信号的指数预览。轮询至多异步等待 4 秒，不阻塞其他页面。"""
     from app.services import quant_jobs
-    from app.services.market_sentiment import CACHE_KEY, compute_sentiment_cached, index_preview, snapshot_fresh
+    from app.services.market_sentiment import (
+        CACHE_KEY, compute_sentiment_cached, index_preview, refresh_after_seconds, snapshot_fresh,
+    )
     if preview:
         return await _shared_chart_request(("sent-index",), lambda: asyncio.to_thread(index_preview))
     result = await quant_jobs.run_snapshot(
@@ -1417,6 +1419,8 @@ async def quant_sentiment_api(request: Request, _session: None = Depends(require
         result["waiting"] = True
         if not poll and "preview" not in result:
             result["indexPreview"] = True
+    elif result["status"] == "ready":
+        result["refreshAfterSeconds"] = refresh_after_seconds(result)
     return result
 
 

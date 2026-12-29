@@ -20,20 +20,24 @@ function fixture() {
     return nodes.get(id);
   };
   const requests = [], timers = [], frames = [], rendered = [], charts = [];
+  let now = Date.parse('2026-10-13T14:59:00+08:00');
+  const listeners = {};
+  const addEventListener = (name, fn) => { listeners[name] = fn; };
   const ctx = {
-    window: {echarts:{}}, prepareSentChart() {},
-    document: {getElementById: node}, active: true, console,
+    Date: class extends Date { static now() { return now; } },
+    window: {echarts:{}, addEventListener}, prepareSentChart() {},
+    document: {getElementById: node, addEventListener}, active: true, console,
     setTimeout(fn, ms) { timers.push({fn, ms}); return fn; },
     clearTimeout(fn) { const i = timers.findIndex(t => t.fn === fn); if (i >= 0) timers.splice(i, 1); },
     requestAnimationFrame(fn) { frames.push(fn); },
-    fetchJSON(url) { return new Promise((resolve, reject) => requests.push({url, resolve, reject})); },
+    fetchJSON(url, options) { return new Promise((resolve, reject) => requests.push({url, options, resolve, reject})); },
     renderSentChart(d) { charts.push(d.asOf); },
     record(d) { rendered.push(d.asOf); node('sent-meta').textContent = d.asOf; },
   };
   vm.runInNewContext(section('const scanState =', '// ---------- 全市场开关') +
-    section('let sentInited =', 'function renderSentiment(') +
+    section('let sentChart =', 'function renderSentiment(') +
     'function renderSentiment(d) { sentSnapshot = sentData = d; record(d); scheduleSentChart(); }', ctx);
-  return {ctx, node, requests, timers, frames, rendered, charts};
+  return {ctx, node, requests, timers, frames, rendered, charts, listeners, advance(ms) { now += ms; }};
 }
 const cached = {asOf: '2026-10-12'};
 const ready = {status: 'ready', asOf: '2026-10-13'};
@@ -85,7 +89,7 @@ test('迟到的指数预览不覆盖完整结果，也不复用到下一个请�
 
 test('首次激活才请求，重入复用，预览保留日期并按 300ms 起步轮询', async () => {
   const {ctx, requests, timers, frames, rendered, charts, node} = fixture();
-  assert.ok(source.indexOf('restoreQuantView();') > source.indexOf('let sentInited ='));
+  assert.ok(source.indexOf('restoreQuantView();') > source.indexOf('let sentChart ='));
   assert.equal(requests.length, 0);
   const init = ctx.initSentIfNeeded();
   ctx.initSentIfNeeded();
@@ -110,7 +114,7 @@ test('首次激活才请求，重入复用，预览保留日期并按 300ms 起�
   assert.deepEqual(rendered, [cached.asOf, ready.asOf]);
   assert.equal(node('sent-refresh').disabled, false);
   assert.equal(node('sent-preview').hidden, true);
-  assert.equal(timers.length, 0);
+  assert.deepEqual(timers.map(t => t.ms), [300000]); // 只保留下次刷新，停止轮询
   frames.shift()();
   assert.deepEqual(charts, rendered);
 });
@@ -172,8 +176,8 @@ test('冷启动请求异常可重试，其他扫描保持原三秒间隔', async
   const other = ctx.pollScan('box', '/api/quant/box?refresh=1', () => {}, node('meta'), node('btn'), '测试');
   requests[1].resolve(scanning);
   await other;
-  assert.equal(timers[0].ms, 3000);
-  const step = timers[0].fn();
+  assert.deepEqual(timers.map(t => t.ms), [30000, 3000]);
+  const step = timers[1].fn();
   assert.equal(requests[2].url, '/api/quant/box?refresh=0');
   requests[2].resolve(ready);
   await step;
@@ -198,16 +202,97 @@ test('切换实验规则时同步替换信号和图表，原始快照不受影�
 });
 
 test('14:59 之后跨收盘重新进入时，即使未满五分钟也请求定稿', async () => {
-  const {ctx, requests} = fixture();
+  const {ctx, requests, advance, timers} = fixture();
   const initial = ctx.initSentIfNeeded();
   const intraday = {...ready, intraday: true, generatedAt: ready.asOf + 'T14:59:00+08:00'};
   requests[0].resolve(intraday);
   await initial;
-  ctx.Date = {now: () => Date.parse(ready.asOf + 'T15:01:00+08:00'), parse: Date.parse};
+  assert.deepEqual(timers.map(t => t.ms), [60000]);
+  advance(120000);
   const next = ctx.initSentIfNeeded();
   assert.equal(requests.length, 2);
   requests[1].resolve(ready);
   await next;
+});
+
+test('停留时按服务端剩余有效期自动刷新，切回、聚焦、恢复事件不重复计算', async () => {
+  const {ctx, requests, rendered, advance, timers, listeners} = fixture();
+  const first = ctx.initSentIfNeeded();
+  const snapshot = {...ready, generatedAt: ready.asOf + 'T14:58:19+08:00', refreshAfterSeconds: 19};
+  requests[0].resolve(snapshot);
+  await first;
+  assert.deepEqual(timers.map(t => t.ms), [19000]);
+  advance(19000);
+  const update = timers.shift().fn();
+  listeners.focus(); listeners.pageshow(); listeners.visibilitychange(); ctx.initSentIfNeeded();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, '/api/quant/sentiment');
+  assert.equal(requests[1].options.cache, 'no-store');
+  requests[1].resolve({...snapshot, refreshAfterSeconds: 3600});
+  await update;
+  assert.deepEqual(rendered, [ready.asOf]);
+  assert.deepEqual(timers.map(t => t.ms), [3600000]);
+  ctx.document.hidden = true;
+  listeners.visibilitychange();
+  advance(3600001);
+  assert.equal(timers.length, 0);
+  listeners.focus();
+  assert.equal(requests.length, 2);
+  ctx.document.hidden = false;
+  const resume = listeners.visibilitychange();
+  listeners.pageshow();
+  assert.equal(requests.length, 3);
+  requests[2].resolve({...snapshot, generatedAt: ready.asOf + 'T16:00:00+08:00'});
+  await resume;
+  assert.equal(rendered.length, 2);
+});
+
+test('隐藏面板暂停未完成的轮询，返回时接续普通查询，过期结果与失败会延迟重试', async () => {
+  const {ctx, requests, advance, timers, node} = fixture();
+  const init = ctx.initSentIfNeeded();
+  requests[0].resolve(scanning);
+  await init;
+  ctx.active = false;
+  await timers.shift().fn();
+  assert.equal(requests.length, 1);
+  assert.equal(timers.length, 0);
+  ctx.active = true;
+  const resume = ctx.initSentIfNeeded();
+  assert.equal(requests[1].url, '/api/quant/sentiment');
+  requests[1].resolve({...ready, expired: true, refreshAfterSeconds: 1});
+  await resume;
+  assert.match(node('sent-preview').textContent, /有效期/);
+  for (const response of [{status:'error', error:'超时'}, ready]) {
+    assert.deepEqual(timers.map(t => t.ms), [30000]);
+    advance(30000);
+    const next = timers.shift().fn();
+    assert.equal(requests.at(-1).url, '/api/quant/sentiment');
+    requests.at(-1).resolve(response);
+    await next;
+  }
+  assert.equal(node('sent-err').hidden, true);
+  assert.equal(node('sent-preview').hidden, true);
+});
+
+test('缓存预览、正式结果均不可覆盖更晚的行情，休市及收盘待确认需明确标注', async () => {
+  const {ctx, node, requests, timers, rendered} = fixture();
+  const init = ctx.initSentIfNeeded();
+  requests[0].resolve({...cached, status:'ready', indexPending:true});
+  await init;
+  assert.match(node('sent-preview').textContent, /休市/);
+  const update = ctx.loadSentiment(true);
+  const intraday = {...ready, intraday:true, indexPending:true, indexTime:'2026-10-13T14:59:00+08:00'};
+  requests[1].resolve(intraday);
+  await update;
+  assert.match(node('sent-preview').textContent, /盘中快照/);
+  const refresh = ctx.loadSentiment(true);
+  requests[2].resolve(scanning);
+  await refresh;
+  const step = timers.shift().fn();
+  requests[3].resolve({...intraday, indexTime:'2026-10-13T14:57:00+08:00'});
+  await step;
+  assert.match(node('sent-err-text').textContent, /更早的行情/);
+  assert.deepEqual(rendered, [cached.asOf, ready.asOf]);
 });
 
 test('尚未初始化的策略页不覆盖已保存的选择', () => {
