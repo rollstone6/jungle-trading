@@ -92,9 +92,10 @@ def test_seed_warmup_and_provisional_refresh(monkeypatch):
 def test_snapshot_expiry_and_close_in_shanghai():
     stamp = datetime(2024, 1, 8, 14, 58, tzinfo=ms.SHANGHAI)
     snap = dict(generatedAt=stamp.isoformat(), asOf="2024-01-08")
-    assert ms.snapshot_fresh(snap, stamp + timedelta(minutes=1))
+    assert ms.snapshot_fresh(snap, stamp + timedelta(seconds=59))
+    assert not ms.snapshot_fresh(snap, stamp + timedelta(minutes=1))
     assert not ms.snapshot_fresh(snap, stamp + timedelta(minutes=2))
-    stamp = stamp.replace(hour=15)
+    stamp = stamp.replace(hour=16)
     snap["generatedAt"] = stamp.isoformat()
     assert ms.snapshot_fresh(snap, stamp + timedelta(hours=1))
     snap["asOf"] = "2024-01-05"
@@ -206,6 +207,7 @@ def test_authenticated_api_preview_and_refresh(monkeypatch, tmp_path):
             await asyncio.gather(*jobs._TASKS)
             ready = (await client.get(path + "?refresh=1&poll=1")).json()
             assert ready["status"] == "ready" and ready["asOf"] == snap["asOf"]
+            assert ready["expired"] and ready["refreshAfterSeconds"] == 0
             assert ready["experimental"]["long"] == snap["experimental"]["long"]
             jobs._RESULTS.clear()
             cold = (await client.get(path)).json()

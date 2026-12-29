@@ -83,6 +83,7 @@ def test_index_and_breadth_akshare_compatibility(monkeypatch, modern):
         "stock_zh_a_hist_sina" if modern else "stock_zh_a_daily": stock,
     })
     monkeypatch.setitem(sys.modules, "akshare", ak)
+    monkeypatch.setattr(ms, "_index_tail", lambda: ([], None))
     last = frame["date"].iloc[-1].date().isoformat()
     monkeypatch.setattr(ms, "update_breadth", lambda _: {"daily": {last: 0}})
     monkeypatch.setattr(ms, "_load_force", lambda: {last: -1.28})

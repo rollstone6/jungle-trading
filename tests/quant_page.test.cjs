@@ -108,6 +108,24 @@ test('大盘行情与组件并行，库失败仍有表格，单独重试不重�
   assert.equal(requests.length, 1);
 });
 
+test('点金行情、计算与资金流时间分开标注，广度已更新时仍说明历史缺口', async () => {
+  const {node, requests, engines, options, flush} = fixture('sentiment');
+  const row = {date:'2026-10-14', close:10, yang:60, yin:40, force:null};
+  requests[0].reply({status:'ready', latest:row, series:[row], table:[row], signals:[],
+    backtest:{gold:{}, silver:{}}, experimental:{}, asOf:row.date,
+    indexSource:'tencent', indexTime:'2026-10-14T14:59:35+08:00', intraday:true, indexPending:true,
+    generatedAt:'2026-10-14T07:00:52Z', forceAsOf:'2026-10-13', forcePending:true,
+    yangSource:'hs300_breadth', breadth:{status:'stale', historyGapDays:4, asOf:row.date, provisionalDate:row.date}});
+  engines[0].ready();
+  await tick();
+  flush();
+  assert.match(node('sent-meta').innerHTML, /腾讯指数时间.*14:59:35.*计算时间.*15:00:52.*力道截至 2026-10-13/);
+  assert.match(node('sent-breadth-warn').textContent, /广度截至 2026-10-14.*缺 4 个交易日.*暂停确认原规则.*盘中暂定值/);
+  assert.match(node('sent-kpi').innerHTML, /盘中/);
+  assert.match(options[0].tooltip.formatter([{dataIndex:0}]), /盘中 10/);
+  assert.equal(node('sent-preview').hidden, false);
+});
+
 test('筹码先渲染 10 行，其余只追加一次，重复点击合并，切股丢弃旧行情', async () => {
   const {ctx, node, requests, engines, fills, flush} = fixture('chip');
   assert.equal(engines.length, 0);

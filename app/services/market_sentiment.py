@@ -1,7 +1,7 @@
 """大盘情绪·智能点金（2026-11-16 上线；2026-11-21 t_ba8ee005 广度阳谱改造）。
 
 数据源（真实接口）：
-- 上证指数正式日线：AKShare 新浪指数；无缓存时另取腾讯近 90 日作只读预览
+- 上证指数：新浪历史日线，腾讯近 90 日补齐尾部及盘中行情，并提供只读预览
 - 大盘资金流：东财大盘资金日线（约120个交易日）
 - 市场广度：data/sentiment_breadth.json（沪深300成分股当日上涨家数占比日序缓存；
   种子由 scripts/build_breadth_seed.py 从研究卡历史数据生成，运行时每日增量：
@@ -147,8 +147,9 @@ def _today_breadth(cons: list[str]) -> float | None:
     口径与种子一致：未复权价，最新价>昨收 计涨；成交量0（停牌）不计入分母。
     """
     import httpx
-    pairs, total, up = [], 0, 0
-    today = datetime.now(SHANGHAI).strftime("%Y%m%d")
+    total, up = 0, 0
+    now = datetime.now(SHANGHAI)
+    today = now.strftime("%Y%m%d")
 
     def fetch(chunk):
         q = ",".join(_sina_sym(c) for c in chunk)
@@ -165,21 +166,21 @@ def _today_breadth(cons: list[str]) -> float | None:
             if "=" not in line:
                 continue
             fields = line.split("=", 1)[1].strip('";\n').split("~")
-            if len(fields) <= 30 or fields[30][:8] != today:
+            if len(fields) <= 30 or len(fields[30]) != 14 or fields[30][:8] != today:
                 continue
             try:
+                # 15 点后的请求仍可能命中 14:59 的上游缓存，不能将其写成收盘值。
+                quote = datetime.strptime(fields[30], "%Y%m%d%H%M%S")
+                if now.hour >= PROVISIONAL_CUTOFF_HOUR > quote.hour:
+                    continue
                 last, prev, vol = float(fields[3]), float(fields[4]), float(fields[6])
             except ValueError:
                 continue
             if not all(math.isfinite(v) and v > 0 for v in (last, prev, vol)):
                 continue
-            pairs.append((last, prev, vol))
-    for last, prev, vol in pairs:
-        if vol <= 0:
-            continue  # 停牌：不计入分母（与种子日线缺行语义一致）
-        total += 1
-        if last > prev:
-            up += 1
+            total += 1
+            if last > prev:
+                up += 1
     if total < MIN_VALID_STOCKS:
         return None
     return round(up / total * 100, 2)
@@ -244,7 +245,7 @@ class BreadthUpdateFailed(RuntimeError):
 def update_breadth(idx_dates: list[str]) -> dict:
     """增量维护广度缓存，返回 {"status","asOf","daily","error"?}，永不抛异常。
 
-    status: ok=覆盖最新交易日 | stale=沿用旧缓存（标注截至日）| unavailable=无缓存。
+    status: ok=已覆盖 | stale=刷新失败或历史有缺口 | unavailable=无缓存。
     """
     now = datetime.now(SHANGHAI)
     try:
@@ -272,49 +273,71 @@ def update_breadth(idx_dates: list[str]) -> dict:
         seed = min((k for k, v in daily.items() if _valid_ratio(v)), default=idx_last)
         tail = [x for x in idx_dates if x >= seed and
                 (not _valid_ratio(daily.get(x)) or x == d.get("provisional_date"))]
-        if tail:
+        hist = [t for t in tail if t != today]
+        over_limit = len(hist) > BACKFILL_MAX_DAYS
+        need_today = idx_last == today and today in tail
+        errors = []
+        cons = []
+        if over_limit:
+            errors.append(f"广度缺口{len(hist)}日超回补上限{BACKFILL_MAX_DAYS}，需手动重播种")
+            # 无种子成分股时不为超限缺口重拉列表；有缓存列表则仍可取当日行情。
+            if need_today:
+                cons = [str(c).zfill(6) for c in d.get("cons") or []]
+        elif tail:
             try:
-                hist = [t for t in tail if t != today]
-                if len(hist) > BACKFILL_MAX_DAYS:
-                    raise BreadthUpdateFailed(
-                        f"广度缺口{len(hist)}日超回补上限{BACKFILL_MAX_DAYS}，需手动重播种")
                 cons = _ensure_cons(d)
                 if not cons:
                     raise BreadthUpdateFailed("成分股列表不可用")
-                if hist:
-                    filled = _backfill_days(cons, hist)
-                    if not filled:
-                        raise BreadthUpdateFailed("广度回补0日成功")
-                    daily.update(filled)
-                    changed = True
-                if idx_last == today and today in tail:
-                    r = _today_breadth(cons)
-                    if r is None:
-                        raise BreadthUpdateFailed("当日实时批量行情不可用")
-                    daily[today] = r
-                    changed = True
-                    if now.hour < PROVISIONAL_CUTOFF_HOUR:
-                        d["provisional_date"] = today
-                d["updated_at"] = today
-                _save_breadth(d)
-            except BreadthUpdateFailed as exc:
-                if changed:
-                    _save_breadth(d)
-                cov = max((k for k in daily if _valid_ratio(daily[k])), default=None)
-                return {"status": "stale", "asOf": cov, "daily": daily,
-                        "provisionalDate": d.get("provisional_date"), "error": str(exc)}
-            except Exception as exc:  # noqa: BLE001  红线：网络层失败2次即停，不重试风暴
-                logger.warning("广度增量更新异常: %s", exc)
-                if changed:
-                    _save_breadth(d)
-                cov = max((k for k in daily if _valid_ratio(daily[k])), default=None)
-                return {"status": "stale", "asOf": cov, "daily": daily,
-                        "provisionalDate": d.get("provisional_date"), "error": str(exc)}
-        covered = {k for k, v in daily.items() if _valid_ratio(v)}
+            except Exception as exc:
+                errors.append(str(exc))
+        # 两个来源分别处理。历史缺报不挡今日更新，今日缺报也不丢弃成功的历史回补。
+        if cons and need_today:
+            try:
+                r = _today_breadth(cons)
+                if not _valid_ratio(r):
+                    raise BreadthUpdateFailed("当日实时批量行情不可用")
+                daily[today] = r
+                changed = True
+                if now.hour < PROVISIONAL_CUTOFF_HOUR:
+                    d["provisional_date"] = today
+            except Exception as exc:
+                errors.append(str(exc))
+        # 逐股补历史代价高。失败或只补到一部分时，在重启、手动刷新和盘中轮询之间
+        # 共用 30 分钟冷却期。实时广度不受此限制。
+        try:
+            last_attempt = datetime.fromisoformat(d["backfill_attempt_at"])
+            cooling = timedelta(0) <= now - last_attempt < timedelta(minutes=30)
+        except (KeyError, TypeError, ValueError):
+            cooling = False
+        if cons and hist and not over_limit and not cooling:
+            try:
+                filled = _backfill_days(cons, hist)
+                for day in hist:
+                    if _valid_ratio(filled.get(day)):
+                        daily[day] = filled[day]
+            except Exception as exc:
+                errors.append(str(exc))
+            # 冷却与已有成分股列表一并保存，无可复用列表时让下次重新获取。
+            if d.get("cons") and any(not _valid_ratio(daily.get(day)) for day in hist):
+                d["backfill_attempt_at"] = datetime.now(SHANGHAI).isoformat()
+            else:
+                d.pop("backfill_attempt_at", None)
+            changed = True
+        if changed:
+            d["updated_at"] = today
+            _save_breadth(d)
+        covered = {k: v for k, v in daily.items() if _valid_ratio(v)}
+        gap = sum(t not in covered for t in hist)
+        if gap and not over_limit:
+            errors.append(f"广度历史仍缺{gap}日")
         as_of = max(covered, default=None)
-        status = "ok" if as_of and as_of >= idx_last else "stale"
-        return {"status": status, "asOf": as_of, "daily": {k: daily[k] for k in covered},
-                "provisionalDate": d.get("provisional_date")}
+        result = {"status": "ok" if idx_last in covered and not errors else "stale",
+                  "asOf": as_of, "daily": covered, "historyGapDays": gap,
+                  "provisionalDate": d.get("provisional_date")}
+        if errors:
+            result["error"] = "；".join(errors)
+            logger.warning("广度增量更新异常: %s", result["error"])
+        return result
     except Exception as exc:  # noqa: BLE001  广度层任何异常不许炸掉整个面板
         logger.exception("广度数据层异常")
         return {"status": "unavailable", "asOf": None, "daily": {}, "error": str(exc)}
@@ -329,7 +352,7 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
                   now: datetime | None = None,
                   force_pre_smoothed: bool = False,
                   years: int = YEARS,
-                  include_long: bool = False) -> dict:
+                  include_long: bool = False, pending_close: bool = False) -> dict:
     """force_pre_smoothed=True：force_map 已是力道值（跳过3日EMA）。仅供离线
     复算/测试与研究卡同口径比对；生产走原始净占比→EMA3。
     years=窗口年数（3=面板主窗口；5=长窗口统计）。
@@ -357,8 +380,9 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
     n = len(close)
 
-    # 当日未收盘时仍画行情，但不发确认信号、不纳入已到期样本。
-    live = dates[-1] == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR
+    # 跨日不能代替收盘确认。过夜的盘中报价仍只能展示，不能进入信号或回测。
+    live = pending_close or (
+        dates[-1] == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR)
     finished = n - int(live)
     sample_from = (pd.Timestamp(now.date()) - pd.DateOffset(years=years)).date().isoformat()
     # 趋势线 MA20
@@ -370,6 +394,18 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
     # 阳谱：优先广度口径（HS300上涨家数占比→EMA5，缺失日 warm-up 50，与研究卡同口径）
     daily = (breadth or {}).get("daily") or {}
     breadth_status = (breadth or {}).get("status", "unavailable")
+    gap_days = (breadth or {}).get("historyGapDays", 0)
+    seed_start = next((i for i, d in enumerate(dates) if _valid_ratio(daily.get(d))), n) if gap_days else 0
+
+    def breadth_ready(i):
+        if not daily:
+            return True
+        if not _valid_ratio(daily.get(dates[i])):
+            return False
+        # 历史回补未完成时，缺口后先等满一个平滑窗口。种子前的预热日不算缺报。
+        start = max(seed_start, i + 1 - SMOOTH)
+        return not gap_days or all(_valid_ratio(daily.get(d)) for d in dates[start:i])
+
     if daily:
         raw_spec = [float(v) if _valid_ratio(v := daily.get(d)) else 50.0
                     for d in dates]
@@ -432,7 +468,7 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
                 (not gold and close[i] > ma120[i] and close[i] < lag5[i])):
             confirmed[i] = kind
         # 缺失广度的中性占位值不能通过 50 阈值，力道缺报不能沿用前日值。
-        if daily and not _valid_ratio(daily.get(dates[i])):
+        if not breadth_ready(i):
             continue
         if force[i] is None:
             if i >= first_force:
@@ -538,7 +574,7 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
                                                  dual=None if force[i] is not None else dual_reason,
                                                  baseline=baseline, long_ctx=long_ctx)})
         elif (trend_red[i] and force[i] is not None and force[i] > 0
-              and (not daily or _valid_ratio(daily.get(dates[i])))
+              and breadth_ready(i)
               and yang[i] < 50 and i - last_rebound >= 5 and ma20[i] is not None):
             signals.append({"date": dates[i], "type": "opportunity", "tag": "反弹",
                             "finger": None, "seg": None,
@@ -576,9 +612,11 @@ def _compute_core(df: pd.DataFrame, breadth: dict | None,
         "table": series[-14:],   # 智能点金表：最近14日
         "signals": signals[:60],
         "forceSource": force_source,
+        "forceAsOf": dates[indices[-1]] if indices else None,
         "forcePending": bool(indices and force[-1] is None),
         "yangSource": yang_src,
         "breadth": {"status": breadth_status, "asOf": b_asof,
+                    "historyGapDays": gap_days,
                     "provisionalDate": b_prov,
                     "error": (breadth or {}).get("error")},
         "randomBaseline": baseline,
@@ -673,8 +711,8 @@ def _signal_text(kind: str, stats: dict, seg: str, dual: str | None = None,
 LONG_YEARS = 5  # 长窗口：银手指降级句与随机基线对比的主证据窗（研究卡实证窗）
 
 
-def index_preview() -> dict:
-    """完整结果未就绪时独立展示指数。只读行情，绝不生成信号、统计或写回正式缓存。"""
+def _index_tail() -> tuple[list[dict], datetime | None]:
+    """腾讯日线带独立的实时行情时间。只把能跟末根 K 线对上的时刻用于收盘确认。"""
     try:
         response = requests.get(
             "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
@@ -689,19 +727,58 @@ def index_preview() -> dict:
                 op, close, high, low = map(float, item[1:5])
             except (TypeError, ValueError, IndexError):
                 continue
-            if day > now.date():
+            if (day > now.date() or day.weekday() >= 5
+                    or day == now.date() and (now.hour, now.minute) < (9, 30)):
                 continue
             if not (0 < low <= min(op, close) <= max(op, close) <= high < math.inf):
                 continue
             rows[day] = dict(date=day.isoformat(), open=op, close=close, low=low, high=high)
-        if len(rows) >= 2:
-            last = max(rows)
-            return {"status": "index", "asOf": last.isoformat(),
-                    "intraday": last == now.date() and now.hour < PROVISIONAL_CUTOFF_HOUR,
-                    "series": [rows[d] for d in sorted(rows)[-90:]]}
+        series = [rows[d] for d in sorted(rows)[-90:]]
     except (requests.RequestException, ValueError, TypeError, IndexError, KeyError, AttributeError):
-        logger.debug("上证指数预览不可用", exc_info=True)
-    return {"status": "unavailable"}
+        logger.warning("腾讯上证指数行情不可用", exc_info=True)
+        return [], None
+    try:
+        quote = source["qt"]["sh000001"]
+        stamp = datetime.strptime(quote[30], "%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI)
+        if (quote[2] == "000001" and len(quote[30]) == 14 and stamp.date() == max(rows)
+                and (stamp.hour, stamp.minute) >= (9, 30)
+                and stamp <= now + timedelta(seconds=5)
+                and math.isclose(float(quote[3]), series[-1]["close"], abs_tol=.01)):
+            return series, stamp
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    return series, None
+
+
+def index_preview() -> dict:
+    """独立的只读预览，不生成信号和统计。"""
+    series, stamp = _index_tail()
+    if len(series) < 2:
+        return {"status": "unavailable"}
+    now = datetime.now(SHANGHAI)
+    last = series[-1]["date"]
+    live = not stamp or stamp.hour < PROVISIONAL_CUTOFF_HOUR or (
+        last == now.date().isoformat() and now.hour < PROVISIONAL_CUTOFF_HOUR)
+    return {"status": "index", "asOf": last, "intraday": live, "series": series}
+
+
+def _extend_index(df, tail, now):
+    """只拼接与新浪历史相交、前收一致的增量，保留历史精度及原有回测窗口。"""
+    series, stamp = tail
+    today = now.date().isoformat()
+    if df.empty or not series or series[-1]["date"] > today:
+        return df, None, False
+    anchor = df.iloc[-1]
+    last = anchor.date.date().isoformat()
+    if series[-1]["date"] <= last:
+        return df, None, False
+    overlap = next((r for r in series if r["date"] == last), None)
+    if not overlap or not math.isclose(float(anchor.close), overlap["close"], abs_tol=.02):
+        logger.warning("腾讯上证指数与历史末日 %s 不匹配，保留原日线", last)
+        return df, None, False
+    extra = pd.DataFrame([r for r in series if r["date"] > last])
+    extra["date"] = pd.to_datetime(extra["date"])
+    return pd.concat([df, extra], ignore_index=True), stamp, True
 
 
 def _load_force() -> dict[str, float]:
@@ -734,22 +811,65 @@ def _load_force() -> dict[str, float]:
     return force_map
 
 
+_HISTORY = None
+
+
+def _index_history(started):
+    """复用进程内已收盘的长历史，盘中仍每次独立取腾讯报价。"""
+    import akshare as ak
+
+    global _HISTORY
+    get_index = getattr(ak, "index_zh_daily_sina", None) or ak.stock_zh_index_daily
+    cached = _HISTORY
+    if cached and cached[0] is get_index:
+        _, fetched, frame = cached
+        # 15:00 后未取到当日日线时要继续检查新浪，不能让盘中缓存掩盖新收盘价。
+        current = started.hour < PROVISIONAL_CUTOFF_HOUR or frame.iloc[-1].date.date() == started.date()
+        if current and fetched.date() == started.date() and timedelta(0) <= started - fetched < timedelta(minutes=30):
+            return frame
+    try:
+        history = get_index(symbol="sh000001")
+    except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+        # 网络瞬断时，优先沿用最近一次完整历史，首次加载仅重试一次。
+        if cached and cached[0] is get_index and timedelta(0) <= started - cached[1] < timedelta(days=1):
+            return cached[2]
+        history = get_index(symbol="sh000001")
+    df = history[["date", "open", "close", "high", "low"]].copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[df.date <= pd.Timestamp(started.date())].sort_values(
+        "date", kind="stable").drop_duplicates("date", keep="last")
+    # 不能复用今天盘中尚会变化的行，或长时间缺报的数据。
+    if len(df) >= 120:
+        age = (started.date() - df.iloc[-1].date.date()).days
+        settled = 0 < age <= 3 or (age == 0 and started.hour >= PROVISIONAL_CUTOFF_HOUR)
+        closes = df["close"].astype(float)
+        if settled and closes.gt(0).all() and closes.map(math.isfinite).all():
+            _HISTORY = (get_index, started, df)
+    return df
+
+
 def compute_sentiment() -> dict:
     started = datetime.now(SHANGHAI)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        # AKShare 首次导入较慢，先取有独立超时的资金流。
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # 新浪长历史通常盘后才有当天这根。并行请求短日线和资金流。
         future = pool.submit(_load_force)
-        import akshare as ak
-        get_index = getattr(ak, "index_zh_daily_sina", None) or ak.stock_zh_index_daily
-        df = get_index(symbol="sh000001").copy()
-        df["date"] = pd.to_datetime(df["date"])
-        df = df[df.date <= pd.Timestamp(started.date())].sort_values(
-            "date", kind="stable").drop_duplicates("date", keep="last")
+        tail = pool.submit(_index_tail)
+        df = _index_history(started)
+        df, tick, extended = _extend_index(df, tail.result(), started)
         dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
         breadth = update_breadth(dates)
         force_map = future.result()
 
-    payload = _compute_core(df, breadth, force_map, now=started, include_long=True)
+    # 15:00 后如果只拿到了盘中报价，仍画出最新价，但不让它进入回测或发出信号。
+    pending_close = extended and (not tick or tick.hour < PROVISIONAL_CUTOFF_HOUR)
+    payload = _compute_core(df, breadth, force_map, now=started, include_long=True,
+                            pending_close=pending_close)
+    payload["indexSource"] = "tencent" if extended else "sina"
+    payload["indexTime"] = tick.isoformat() if tick else None
+    earlier_day = payload["asOf"] != started.date().isoformat()
+    awaiting_close = payload["intraday"] and (earlier_day or started.hour >= PROVISIONAL_CUTOFF_HOUR)
+    payload["indexPending"] = awaiting_close or (
+        earlier_day and started.weekday() < 5 and (started.hour, started.minute) >= (9, 30))
     # 数据覆盖统计使用已收盘的整个窗口（包括尚未满 20 天的交易日），只说明数据来源。
     bt = payload["backtest"]
     daily = breadth.get("daily", {})
@@ -764,27 +884,48 @@ def compute_sentiment() -> dict:
     return payload
 
 
-def snapshot_fresh(payload, now=None):
+def refresh_after_seconds(payload, now=None) -> int:
+    """同一上海时间到期点供服务端缓存和浏览器使用，避免命中旧缓存后再等一整轮。"""
     now = now or datetime.now(SHANGHAI)
     now = now.astimezone(SHANGHAI) if now.tzinfo else now.replace(tzinfo=SHANGHAI)
     try:
         stamp = datetime.fromisoformat(payload["generatedAt"]).astimezone(SHANGHAI)
     except (KeyError, TypeError, ValueError):
-        return False
+        return 0
     if stamp.date() != now.date() or stamp > now:
-        return False
-    if "backtest" in payload and not (payload.get("backtest") or {}).get("coverage"):
-        return False  # 旧版点金仍可作带日期的预览，后台更新覆盖数据与力道来源。
-    if stamp.hour < 15 <= now.hour:
-        return False
-    # 盘中和收盘后源尚未追上交易日时短缓存；休市期间按生成日期复用。
-    if now.weekday() < 5 and now.hour >= 9 and (
-        now.hour < 15 or payload.get("asOf") != now.date().isoformat()
-        or payload.get("breadth", {}).get("status") in ("stale", "unavailable")
-        or payload.get("forcePending") or payload.get("forceSource") == "none"
-    ):
-        return (now - stamp).total_seconds() < 300
-    return True
+        return 0
+    if "backtest" in payload and (not (payload.get("backtest") or {}).get("coverage")
+                                  or "indexSource" not in payload):
+        return 0  # 旧版本磁盘快照只可作预览。
+    midnight = stamp.replace(hour=0, minute=0, second=0, microsecond=0)
+    expiry = midnight + timedelta(days=1)
+    if stamp.weekday() < 5:
+        opening = midnight.replace(hour=9, minute=30)
+        afternoon = midnight.replace(hour=13)
+        close = midnight.replace(hour=PROVISIONAL_CUTOFF_HOUR)
+        if stamp < opening:
+            expiry = opening
+        elif stamp < midnight.replace(hour=11, minute=31):
+            expiry = stamp + timedelta(seconds=60)
+        elif stamp < afternoon:
+            expiry = min(afternoon, stamp + timedelta(minutes=5)) if payload.get("indexPending") else afternoon
+        elif stamp < close:
+            expiry = min(stamp + timedelta(seconds=60), close)
+        # 收盘刚过，资金流可能继续修订。腾讯补点也要等长历史追上后再缓存到次日。
+        elif (stamp.hour == PROVISIONAL_CUTOFF_HOUR
+              or payload.get("asOf") != stamp.date().isoformat() or payload.get("intraday")
+              or payload.get("breadth", {}).get("status") in ("stale", "unavailable")
+              or payload.get("forcePending") or payload.get("forceSource") == "none"):
+            expiry = min(stamp + timedelta(minutes=5), expiry)
+        elif payload.get("indexSource") == "tencent":
+            expiry = min(stamp + timedelta(minutes=30), expiry)
+    if payload.get("intraday") and payload.get("indexPending"):
+        expiry = min(expiry, stamp + timedelta(minutes=5))
+    return max(0, math.ceil((expiry - now).total_seconds()))
+
+
+def snapshot_fresh(payload, now=None):
+    return refresh_after_seconds(payload, now) > 0
 
 
 CACHE_KEY = "market_sentiment_v2"
@@ -793,5 +934,18 @@ CACHE_KEY = "market_sentiment_v2"
 def compute_sentiment_cached() -> dict:
     from app.services import quant_scan as qs
     payload = compute_sentiment()
+    # 上游偶发超时或旧报价不能把进程和磁盘上较新的行情覆盖掉。
+    path = qs.DATA_DIR / f"quant_scan_{CACHE_KEY}.json"
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = None
+    if isinstance(previous, dict) and previous.get("indexSource") and previous.get("series"):
+        last = previous.get("asOf")
+        older_day = isinstance(last, str) and payload["asOf"] < last
+        older_tick = (last == payload["asOf"] and payload["intraday"] and (
+            not previous.get("intraday") or (previous.get("indexTime") or "") > (payload["indexTime"] or "")))
+        if older_day or older_tick:
+            raise RuntimeError("本次指数报价早于已保存的行情，保留上次数据，稍后重试")
     qs._save_cache(CACHE_KEY, payload)
     return payload
