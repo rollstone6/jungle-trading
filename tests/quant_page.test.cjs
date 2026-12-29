@@ -126,6 +126,41 @@ test('点金行情、计算与资金流时间分开标注，广度已更新时�
   assert.equal(node('sent-preview').hidden, false);
 });
 
+test('筹码列表区分扫描时间与逐股行情日期，成交额粗筛按需更新', async () => {
+  const {node, requests, timers} = fixture('chip');
+  const row = {name:'样本', symbol:'600000', close:8, metrics:{peak_price:8, conc_90:4, conc_70:3, peak_ratio:10, score:1}};
+  const stocks = [
+    {...row, date:'2026-12-28', chipShift:{available:true, confirmed:true, triggered:true, strengthPp:3.6}},
+    {...row, symbol:'600001', chipShift:{date:'2026-12-25'}},
+    {...row, symbol:'600002'},
+  ];
+  const result = {status:'ready', stocks, passedCount:0, asOf:'2026-12-29', fetchedAt:'2026-12-29 15:52:30'};
+  requests[0].reply({...result, scope:'pool', poolSize:3});
+  await tick();
+  assert.match(node('chip-meta').innerHTML, /上次扫描.*2026-12-29 15:52:30.*周一至周五 15:45.*刷新页面/);
+  assert.doesNotMatch(node('chip-meta').innerHTML, /数据日期/);
+  assert.match(html, /<th>股票<\/th><th>行情日期<\/th><th>日线价格<\/th>/);
+  const rows = node('chip-body').innerHTML.split('</tr>').slice(0, 3);
+  assert.ok(rows.every(row => row.match(/<td\b/g).length === 10));
+  assert.match(rows[0], /600000[\s\S]*>2026-12-28<[\s\S]*已触发.*3\.60 个百分点/);
+  assert.match(rows[1], />2026-12-25</);
+  assert.match(rows[2], />—</);
+  assert.doesNotMatch(node('chip-body').innerHTML, /2026-12-29/);
+  assert.equal(timers.length, 0);
+  node('mk-chip').checked = true;
+  node('chip-refresh').click();
+  assert.equal(requests[1].url, '/api/quant/chip?refresh=1&full=1');
+  requests[1].reply({status:'scanning'});
+  await tick();
+  timers.shift()();
+  assert.equal(requests[2].url, '/api/quant/chip?refresh=0&full=1');
+  requests[2].reply({...result, scope:'market', poolSize:300});
+  await tick();
+  assert.match(node('chip-meta').innerHTML, /成交额粗筛 300.*按需扫描/);
+  assert.doesNotMatch(node('chip-meta').innerHTML, /15:45/);
+  assert.equal(timers.length, 0);
+});
+
 test('筹码先渲染 10 行，其余只追加一次，重复点击合并，切股丢弃旧行情', async () => {
   const {ctx, node, requests, engines, fills, flush} = fixture('chip');
   assert.equal(engines.length, 0);
@@ -142,13 +177,13 @@ test('筹码先渲染 10 行，其余只追加一次，重复点击合并，切�
   const next = ctx.showChipDetail('600002', '乙');
   assert.equal(requests.length, 3);
   assert.equal(requests[1].signal.aborted, true);
-  const payload = {metrics:{peak_price:11}, distribution:[{price:11,ratio:5}], close: 12};
+  const payload = {asOf:'2026-12-28', metrics:{peak_price:11}, distribution:[{price:11,ratio:5}], close: 12};
   requests[2].reply(payload);
   await next;
   requests[1].reply({...payload, close: 22});
   await first;
   flush();
-  assert.match(node('chip-detail-sub').innerHTML, /现价 12/);
+  assert.match(node('chip-detail-sub').innerHTML, /行情日期 2026-12-28.*日线价格 12/);
   assert.equal(fills.length, 1);
   const stale = ctx.showChipDetail('600003', '丙');
   node('chip-detail-close').click();

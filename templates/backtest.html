@@ -5,15 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>量化回测 - 持仓工作台</title>
     {% include "_theme_init.html" %}
-    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
+    <link rel="stylesheet" href="/static/styles.css?v=20261229g">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
-        .backtest-container {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-        
         .backtest-header {
             background: var(--accent-grad);
             color: white;
@@ -507,11 +501,13 @@
         .sweep-heat-title { font-size: 13px; font-weight: 600; color: var(--text-soft); margin-bottom: 8px; }
         .sweep-heat-title small { font-weight: 400; color: var(--muted); margin-left: 6px; }
         .sweep-heat-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-        .sweep-heat { border-collapse: collapse; min-width: 420px; width: 100%; }
+        /* 收益填色最深达 36%，数字需在最深一格仍保持足够对比。 */
+        .sweep-heat { border-collapse: collapse; min-width: 420px; width: 100%; --red: #8e1b14; --green: #07533b; }
+        :root[data-theme="dark"] .sweep-heat { --red: #ffccc7; --green: #94f2d2; }
         .sweep-heat th, .sweep-heat td { padding: 7px 9px; font-size: 12.5px; text-align: center; border: 1px solid var(--panel-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .sweep-heat th { background: var(--panel-2); color: var(--muted-2); font-weight: 600; }
         .sweep-heat td .hv { font-weight: 700; font-size: 13px; }
-        .sweep-heat td .hs { display: block; font-size: 10px; color: var(--muted); margin-top: 1px; }
+        .sweep-heat td .hs { display: block; font-size: 12px; color: var(--text); margin-top: 2px; }
         .sweep-heat td.star { outline: 2px solid var(--accent); outline-offset: -2px; }
         .sweep-heat td.cur { box-shadow: inset 0 0 0 1.5px var(--warn); }
         .sweep-dist { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; font-size: 12px; }
@@ -546,11 +542,18 @@
         .backtest-container :is(.mini-link-btn,.sc-gear,.sc-del-var,.st-x,.sc-toggle,.mtx-sort) { min-height:30px; min-width:30px; }
         .backtest-container .hist-desc, .backtest-container .st-info, #strategy-picked, .backtest-container .st-chip { white-space:normal; overflow-wrap:anywhere; min-width:0; }
         .backtest-container .hist-open { min-width:0; }
+        .backtest-container .st-pick { min-height: 44px; scroll-margin-block: 16px; }
         .backtest-container .st-pick.picked:hover { color:#fff; }
         .backtest-container .st-chip { max-width:100%; }
         .backtest-container .st-pick.picked::before { content:"✓ "; }
         .backtest-container .sc-params, .backtest-container #compare-wrap { overflow-wrap:anywhere; }
         .backtest-form .strategy-cards { grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr)); }
+        @media (min-width: 1024px) {
+            .backtest-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+            .backtest-form > * { grid-column: 1 / -1; min-width: 0; }
+            .backtest-form > :is(.bt-pair, .run-button) { grid-column: auto; }
+            .backtest-form > .run-button.run-all { margin-top: 0; }
+        }
         .backtest-form .strategy-card .sc-editor { cursor:auto; }
         .backtest-form :is(.st-search-box,.mp-wrap) input { min-width:0; }
         .backtest-form .mp-wrap input { width:18px; padding:0; }
@@ -577,7 +580,7 @@
 </head>
 <body>
     <a class="skip-content" href="#workbench">跳到主要内容</a>
-    <div class="backtest-container">
+    <div class="backtest-container workbench-shell">
         <div class="backtest-header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2 M8.5 2h7 M7 15h10"/></svg> 量化回测实验室</h1>
             <p>使用历史数据验证交易策略</p>
@@ -596,7 +599,7 @@
         <!-- 回测表单 -->
         <div class="backtest-form">
             <div id="signal-source" role="note" style="display:none;padding:12px 14px;margin-bottom:14px;border:1px solid var(--line);border-radius:8px;line-height:1.7;"></div>
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <div class="bt-label">1 · 选择股票 <small style="color:var(--muted-2); font-weight:400;">（可多只，与策略交叉对比）
                     <button type="button" id="st-clear" class="mini-link-btn" style="color:var(--muted-2);">清空</button>
                 </small></div>
@@ -621,7 +624,7 @@
                 <script id="pool-data" type="application/json">{{ pool_json | safe }}</script>
             </div>
             
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="period-select">2 · K 线周期</label>
                 <select id="period-select" aria-label="回测周期">
                     <option value="1d">日线（约 1.5 年历史）</option>
@@ -653,13 +656,13 @@
                 <small id="strategy-picked" role="status" style="color:var(--muted-2);"></small>
             </div>
             
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="initial-cash">4 · 初始资金（元，最低 0.01）</label>
                 <input type="number" id="initial-cash" required inputmode="decimal" value="100000" min="0.01" step="0.01" aria-describedby="initial-cash-error">
                 <small class="field-error" id="initial-cash-error"></small>
             </div>
 
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="commission">手续费率（单边）</label>
                 <input type="number" id="commission" required inputmode="decimal" value="0.001" min="0" step="any" aria-describedby="commission-hint commission-error">
                 <small class="field-error" id="commission-error"></small>

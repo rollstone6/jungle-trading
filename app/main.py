@@ -83,19 +83,22 @@ async def _quant_warm_job():
     """
     from app.services import quant_jobs, quant_scan as qs
 
+    # 后台线程只做计算，缓存与手动扫描状态在同一事件循环内发布。
+    loop = asyncio.get_running_loop()
+
     def compute_all():
         qs.invalidate_pool_cache()
         outs = []
         for strategy in ("breakout", "mean_reversion", "accumulation", "ma_cross"):
             key = f"signals_{strategy}_pool"
             p = qs.scan_signals(strategy, True, False)
-            quant_jobs.prime(key, p)
+            loop.call_soon_threadsafe(quant_jobs.prime, key, p)
             outs.append(f"{key}:{p.get('total')}")
         for key, fn in (("trend_strong_pool", lambda: qs.scan_trend("strong", True, False)),
                         ("box_pool", lambda: qs.scan_box(True, False)),
                         ("chip_v2_pool", lambda: qs.scan_chip(True, False))):
             p = fn()
-            quant_jobs.prime(key, p)
+            loop.call_soon_threadsafe(quant_jobs.prime, key, p)
             outs.append(f"{key}:{p.get('total', p.get('passedCount', len(p.get('stocks', []))))}")
         return " ".join(outs)
 
@@ -1042,7 +1045,7 @@ async def research_moneyflow_page(request: Request, _session: None = Depends(req
 
 @app.get("/api/research/moneyflow")
 async def research_moneyflow_api(request: Request, _session: None = Depends(require_research), refresh: int = 0):
-    """价资背离信号 + 主力净流入榜（实时数据，缓存5分钟）"""
+    """价资背离信号与净流入榜（东财主力净额或新浪净额，缓存 5 分钟）"""
     from app.services import research as rs
 
     async def produce():

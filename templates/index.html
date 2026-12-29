@@ -8,18 +8,11 @@
     {% set chart_title = '日 K 图' if period == '1d' else period_choices[period] ~ '图' %}
     <title>{{ chart_title if charts_page else "持仓清单" }} · 持仓工作台</title>
     {% include "_theme_init.html" %}
-    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
-    {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261229d">{% endif %}
+    <link rel="stylesheet" href="/static/styles.css?v=20261229g">
+    {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261229g">{% endif %}
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <!-- ===== 量化回测实验室 UI 风格覆盖层 ===== -->
     <style>
-        /* 容器 */
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-
         /* Hero 渐变顶栏（紧凑单行，全站统一规格） */
         .topbar {
             position: static;
@@ -120,7 +113,7 @@
         }
 
         /* K线卡 */
-        .position-charts { margin-top: 24px; }
+        .position-charts { margin-top: 4px; }
 
         .position-charts .kline-card {
             background: var(--tint-violet-bg);
@@ -185,6 +178,16 @@
         #chart-periods button:hover { background: var(--tint-blue-bg); }
         #chart-periods button[aria-pressed="true"] { color: #fff; background: var(--accent-grad); }
         #chart-status { flex: 1 1 170px; color: var(--text-mid); font-variant-numeric: tabular-nums; }
+        .chart-auto {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--text-mid);
+            min-height: 40px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        #chart-auto { width: 18px; height: 18px; accent-color: var(--blue); }
         @media (max-width: 650px) {
             #chart-periods { width: 100%; }
             #chart-periods button { min-height: 44px; padding-inline: 2px; }
@@ -598,7 +601,7 @@
 </head>
 <body>
     <a class="skip-content" href="#workbench">跳到主要内容</a>
-    <div class="container">
+    <div class="container workbench-shell">
         <header class="topbar">
             <h1>持仓工作台</h1>
             <p class="subtitle">数据驱动 · 理性决策</p>
@@ -652,6 +655,7 @@
                     <p class="chart-status" id="chart-status" role="status">
                         {% if not chart_data %}正在加载{{ chart_title }}…{% elif chart_data.latest_date %}最新交易日 {{ chart_data.latest_date }}{% else %}暂无{{ chart_title }}数据{% endif %}
                     </p>
+                    <label class="chart-auto"><input type="checkbox" id="chart-auto" checked>交易时段每 15 分钟检查更新</label>
                     <button type="button" class="desk-action" id="chart-retry" hidden>重试加载</button>
                 </div>
                 <div class="mini-kline" id="position-kline" role="group" aria-label="{{ chart_title }}走势" aria-describedby="chart-instructions"></div>
@@ -666,7 +670,7 @@
                         <span id="chart-range" role="status"></span>
                     </div>
                 </div>
-                <p id="chart-instructions" class="chart-status">点选蜡烛或移动滑块查看数据。滑块支持方向键，按 Home 或 End 跳到第一根或最后一根。</p>
+                <p id="chart-instructions" class="chart-status">日 K 收盘确认后更新，分钟线盘中更新。筹码按成交量估算，随行情重算。用滑块或方向键回看时暂停更新，点「回到最新」恢复。</p>
                 <section class="chart-regime" aria-labelledby="chart-regime-heading">
                     <div class="chart-regime-head">
                         <h3 id="chart-regime-heading">走势 × 波动</h3>
@@ -844,6 +848,6 @@
 
     <script src="/static/theme.js?v=20261229d"></script>
     {% if not charts_page %}<script src="/static/holdings.js?v=20261229d"></script>{% endif %}
-    <script src="/static/app.js?v=20261229f"></script>
+    <script src="/static/app.js?v=20261229g"></script>
 </body>
 </html>

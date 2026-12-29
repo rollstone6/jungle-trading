@@ -2,7 +2,7 @@
 
 1. 基金经理跟踪（fund-managers-tracker）：天天基金历史净值与季度持仓
 2. 东方财富模拟组合排行榜（eastmoney-rankings）：simqry2 JSON API
-3. 资金流向背离监测（cn-finance-data Part E）：push2 实时资金流 API
+3. 资金流向背离监测（cn-finance-data Part E）：东财 push2 主力净流入，备用新浪净流入
 4. 央行流动性仪表板（pboc-liquidity-dashboard）：pbc.gov.cn 公开市场操作公告
 """
 import asyncio
@@ -329,7 +329,7 @@ _push2_breaker_until = 0.0
 
 
 async def fetch_money_flow() -> dict:
-    """按实际取回的标的筛选资金流和价资背离信号（跌>1% 且主力净流入占比>1.5% 且成交额>5000万）"""
+    """按实际取回的标的筛选价资背离（跌>1% 且净流入额占该股当日成交额>1.5% 且成交额>5000万）。"""
     global _push2_breaker_until
     headers = {**UA, "Referer": "https://data.eastmoney.com/"}
     rows = []
@@ -390,8 +390,8 @@ async def fetch_money_flow() -> dict:
     for r in rows:
         code, name = str(r.get("f12") or ""), str(r.get("f14") or "")
         chg = _finite_number(r.get("f3"))
-        inflow = _finite_number(r.get("f62"))    # 主力净流入（元）
-        turnover = _finite_number(r.get("f6"))   # 成交额（元）
+        inflow = _finite_number(r.get("f62"))    # 东财主力净流入或新浪 netamount（元）
+        turnover = _finite_number(r.get("f6"))   # 该股当日累计成交额（元）
         if not code or chg is None or inflow is None or turnover is None or turnover <= 0:
             continue
         rate = inflow / turnover * 100

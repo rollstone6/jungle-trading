@@ -1251,7 +1251,8 @@ function ensureKlineState(el) {
 
 function klineGeometry(el, state) {
   const width = Math.max(160, Math.floor(el.clientWidth || 320));
-  const height = clamp(Math.round(width * 0.48), 176, 380);
+  const maxHeight = clamp(Math.round((globalThis.innerHeight || 900) * 0.49), 350, 580);
+  const height = clamp(Math.round(width * 0.48), 176, maxHeight);
   const pad = { top: 8, right: 6, bottom: 20, left: 36 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
@@ -1767,6 +1768,10 @@ function bindPositionChart() {
   const search = document.getElementById("chart-search");
   const filterResult = document.getElementById("chart-filter-result");
   const retry = document.getElementById("chart-retry");
+  const auto = document.getElementById("chart-auto");
+  const autoKey = "jungle-chart-auto-refresh";
+  const refreshInterval = 15 * 60 * 1000;
+  let lastCheck = 0;
   const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
   const initialCode = [...stock.options].find(option => option.defaultSelected).value;
   const periods = [...document.querySelectorAll("#chart-periods [data-period]")];
@@ -1775,16 +1780,23 @@ function bindPositionChart() {
   const recent = new Map();
   let request;
 
-  async function showStock(cached, force = false) {
+  function followingLatest() {
+    const state = chart._klineState;
+    return !state?.points.length || (!state.pointers.size && !state.drag && !state.pinch &&
+      state.selected === state.points.length - 1 && state.start + state.visible >= state.points.length);
+  }
+
+  async function showStock(cached, force = false, automatic = false) {
     request?.abort();
+    lastCheck = Date.now();
     const controller = new AbortController();
     request = controller;
     const period = active.dataset.period;
     const minute = period !== "1d";
     const label = active.textContent.trim();
-    retry.hidden = !minute;
+    if (!automatic) retry.hidden = !minute;
     retry.disabled = true;
-    retry.textContent = minute ? "刷新行情" : "重试加载日 K";
+    if (!automatic) retry.textContent = minute ? "刷新行情" : "重试加载日 K";
     const option = stock.selectedOptions[0];
     const code = option.value;
     const held = option.hasAttribute("data-held");
@@ -1806,10 +1818,16 @@ function bindPositionChart() {
       const serialized = JSON.stringify(data?.kline || []);
       if (chart.dataset.kline !== serialized || chart.dataset.period !== period ||
           chart.dataset.intraday !== String(provisional)) {
+        const visible = automatic && chart._klineState?.visible;
         chart.dataset.kline = serialized;
         chart.dataset.period = period;
         chart.dataset.intraday = String(provisional);
         delete chart._klineState;
+        if (visible) {
+          const state = ensureKlineState(chart);
+          state.visible = Math.min(visible, state.points.length);
+          state.start = state.points.length - state.visible;
+        }
         renderKlineChart(chart);
       }
       renderChartRegime(option, data, true, minute);
@@ -1832,10 +1850,16 @@ function bindPositionChart() {
 
     try {
       if (minute || force || !data || (held && !cached)) {
-        display(data ? "正在核对缓存" : `正在加载${label}…`);
+        if (!automatic) display(data ? "正在核对缓存" : `正在加载${label}…`);
         const refresh = force && (minute || held) ? (minute ? "&refresh=1" : "?refresh=1") : "";
         data = await load(endpoint + refresh);
         if (controller.signal.aborted) return;
+        // 新数据返回前可能已经开始拖动或回看历史，这时保持原图及光标。
+        if (automatic) {
+          if (!auto.checked || document.hidden || !followingLatest()) return;
+          retry.hidden = !minute;
+          retry.textContent = minute ? "刷新行情" : "重试加载日 K";
+        }
       }
       if (!minute && !force && held && data.needs_refresh) {
         display("正在检查更新");
@@ -1915,6 +1939,19 @@ function bindPositionChart() {
     });
   }
   retry.addEventListener("click", () => showStock(null, true));
+  try { auto.checked = localStorage.getItem(autoKey) !== "off"; } catch (_) {}
+  function refreshLatest(resumed = false) {
+    if (!auto.checked || document.hidden || retry.disabled || !followingLatest()) return;
+    if (Date.now() - lastCheck < refreshInterval) return;
+    // 预留一轮午间收线检查。后台标签恢复后也补查一次，避免错过收盘。
+    if (resumed || isCnTradingRefreshWindow(15)) showStock(null, true, true);
+  }
+  auto.addEventListener("change", () => {
+    try { localStorage.setItem(autoKey, auto.checked ? "on" : "off"); } catch (_) {}
+    if (auto.checked) refreshLatest(true);
+  });
+  window.setInterval(() => refreshLatest(), 60 * 1000);
+  document.addEventListener("visibilitychange", () => refreshLatest(true));
   search.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
@@ -1928,6 +1965,10 @@ function bindPositionChart() {
   stock.addEventListener("change", changeStock);
   document.getElementById("chart-settings").addEventListener("click", openKlineSettings);
   bindKlineInteraction(chart);
+  document.querySelector('#chart-controls [data-k-action="reset"]')?.addEventListener("click", () => {
+    // 先让图表处理回到最新，再检查回看期间错过的更新。
+    queueMicrotask(() => refreshLatest(true));
+  });
   window.addEventListener("resize", () => scheduleKlineRender(chart));
 
   const linkedCode = window.location.hash.replace(/^#kcard-/, "");
@@ -2343,7 +2384,7 @@ function bindRegimeScan() {
 
 bindRegimeScan();
 
-function isCnTradingRefreshWindow() {
+function isCnTradingRefreshWindow(lunchGrace = 1) {
   const now = new Date();
   const cn = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Shanghai" }));
   const day = cn.getDay();
@@ -2351,7 +2392,7 @@ function isCnTradingRefreshWindow() {
 
   const minutes = cn.getHours() * 60 + cn.getMinutes();
   const morningOpen = 9 * 60 + 30;
-  const middayRefresh = 11 * 60 + 31;
+  const middayRefresh = 11 * 60 + 30 + lunchGrace;
   const afternoonOpen = 13 * 60;
   const afterCloseRefresh = 15 * 60 + 31;
   return (minutes >= morningOpen && minutes <= middayRefresh) || (minutes >= afternoonOpen && minutes <= afterCloseRefresh);

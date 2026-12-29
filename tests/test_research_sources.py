@@ -35,6 +35,7 @@ def test_eastmoney_fields_and_pagination(monkeypatch):
     monkeypatch.setattr(rs, '_push2_breaker_until', 0.)
     data = asyncio.run(rs.fetch_money_flow())
     assert pages == ['1', '2', '3']
+    assert data['source'] == '东方财富'
     assert (data['valid_count'], data['source_total']) == (3, 5)
     assert [r['code'] for r in data['signals']] == ['600101','600102']
     first = data['signals'][0]
@@ -56,6 +57,9 @@ def test_sina_uses_decliners_and_does_not_invent_a_large_order_value(monkeypatch
     assert data['universe'] == data['signal_count'] == 1
     assert data['source'] == '新浪财经' and data['signals'][0]['large_inflow_wan'] is None
     assert data['signals'][0]['chg'] == -2
+    for row in (data['signals'][0], data['inflow_top'][0]):
+        assert row['main_inflow_wan'] == 200 and row['inflow_rate'] == 2
+        assert row['super_inflow_wan'] == 150
 
 
 def test_flow_keeps_finite_data_and_distinguishes_zero_from_missing(monkeypatch):
