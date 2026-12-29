@@ -1,3 +1,7 @@
+// URL、搜索服务和本机保存的名称只作为文本展示。
+const escapeText = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
+}[c]));
 const signalQuery = new URLSearchParams(window.location.search);
 const signalEntry = {
     code: signalQuery.get('code') || '',
@@ -22,10 +26,15 @@ function saveSelStocks() {
 function renderStockChips() {
     const el = document.getElementById('stock-chips');
     el.innerHTML = selStocks.map((s, i) =>
-        `<span class="st-chip${s.custom ? ' custom' : ''}" title="${s.code}">${s.name}<small style="font-weight:400;opacity:.75">${s.code}</small><button type="button" class="st-x" data-i="${i}" aria-label="移除 ${s.name}">×</button></span>`
+        `<span class="st-chip${s.custom ? ' custom' : ''}" title="${escapeText(s.code)}">${escapeText(s.name)}<small>${escapeText(s.code)}</small><button type="button" class="st-x" data-i="${i}" aria-label="移除 ${escapeText(s.name)}">×</button></span>`
     ).join('');
     el.querySelectorAll('.st-x').forEach(btn => {
-        btn.addEventListener('click', () => { selStocks.splice(Number(btn.dataset.i), 1); saveSelStocks(); renderStockChips(); syncPoolChips(); classifyRegime(); });
+        btn.addEventListener('click', () => {
+            const i = Number(btn.dataset.i);
+            selStocks.splice(i, 1);
+            saveSelStocks(); renderStockChips(); syncPoolChips(); classifyRegime();
+            (el.querySelectorAll('.st-x')[Math.min(i, selStocks.length - 1)] || stSearch).focus();
+        });
     });
 }
 function addStock(code, name, custom = false, classify = true) {
@@ -48,28 +57,39 @@ const stSuggest = document.getElementById('st-suggest');
 const stInfo = document.getElementById('st-info');
 let sgItems = [], sgIdx = -1, sgTimer = null, sgReq = 0;
 
-function closeSuggest() { stSuggest.style.display = 'none'; sgItems = []; sgIdx = -1; stSearch.setAttribute('aria-expanded', 'false'); }
+function closeSuggest() {
+    clearTimeout(sgTimer);
+    sgReq++;
+    sgItems = []; sgIdx = -1;
+    stSuggest.style.display = 'none';
+    stSearch.removeAttribute('aria-activedescendant');
+    stSearch.setAttribute('aria-expanded', 'false');
+}
 function renderSuggest() {
     if (!sgItems.length) { closeSuggest(); return; }
     stSuggest.innerHTML = sgItems.map((s, i) => {
         const inPool = POOL_MAP[s.code];
         const added = selStocks.some(x => x.code === s.code);
-        return `<div class="sg-item${i === sgIdx ? ' on' : ''}" data-i="${i}" role="option">
-            <span class="sg-name">${s.name}</span><span class="sg-code">${s.code}</span>
+        return `<div class="sg-item${i === sgIdx ? ' on' : ''}" id="st-option-${i}" data-i="${i}" role="option" aria-selected="${i === sgIdx}">
+            <span class="sg-name">${escapeText(s.name)}</span><span class="sg-code">${escapeText(s.code)}</span>
             <span class="sg-tag${inPool ? ' pool' : ''}">${inPool ? inPool.group : (added ? '已加入' : '池外')}</span></div>`;
     }).join('');
     stSuggest.style.display = 'block';
     stSearch.setAttribute('aria-expanded', 'true');
+    stSearch.setAttribute('aria-activedescendant', 'st-option-' + sgIdx);
+    stSuggest.querySelector('.sg-item.on')?.scrollIntoView({block:'nearest'});
     stSuggest.querySelectorAll('.sg-item').forEach(el => {
-        el.addEventListener('mousedown', e => { e.preventDefault(); chooseSuggest(sgItems[Number(el.dataset.i)]); });
+        el.addEventListener('mousedown', e => e.preventDefault());
+        el.addEventListener('click', () => chooseSuggest(sgItems[Number(el.dataset.i)]));
     });
 }
 function chooseSuggest(s) {
     if (!s) return;
-    clearTimeout(sgTimer); sgReq++;   // 取消挂起的搜索，防止下拉重弹
     const pool = POOL_MAP[s.code];
     addStock(s.code, s.name, !pool);
-    stSearch.value = ''; closeSuggest(); stInfo.className = 'st-info'; stInfo.textContent = '';
+    stSearch.value = ''; closeSuggest(); stInfo.className = 'st-info';
+    stInfo.textContent = `已加入 ${s.name}，已选 ${selStocks.length} 只`;
+    stSearch.focus();
 }
 async function doSearch(q) {
     const seq = ++sgReq;
@@ -77,32 +97,38 @@ async function doSearch(q) {
         const resp = await fetch(`/api/backtest/search?q=${encodeURIComponent(q)}`);
         const data = await resp.json();
         if (seq !== sgReq) return;   // 丢弃过期响应
+        if (!resp.ok) throw new Error('搜索失败');
         sgItems = data.results || [];
         sgIdx = sgItems.length ? 0 : -1;
         renderSuggest();
-        if (!sgItems.length) { stInfo.className = 'st-info err'; stInfo.textContent = '无匹配'; }
-    } catch (e) { if (seq === sgReq) { stInfo.className = 'st-info err'; stInfo.textContent = '搜索失败'; } }
+        stInfo.textContent = sgItems.length ? `找到 ${sgItems.length} 只，按回车加入当前项` : '没有匹配结果，请换一个名称或代码。';
+    } catch (e) { if (seq === sgReq) { stInfo.className = 'st-info err'; stInfo.textContent = '搜索失败，请重新输入或展开股票池。'; } }
 }
 async function lookupByCode(code) {
+    closeSuggest();
+    const seq = sgReq;
     stInfo.className = 'st-info'; stInfo.textContent = '查询中…';
     try {
         const resp = await fetch(`/api/backtest/lookup?code=${code}`);
         const data = await resp.json();
+        if (seq !== sgReq) return;
         if (!resp.ok) throw new Error(data.detail || '查询失败');
         chooseSuggest({ code: data.code, name: data.name });
-        stInfo.textContent = '';
     } catch (e) {
+        if (seq !== sgReq) return;
         stInfo.className = 'st-info err'; stInfo.textContent = e.message;
     }
 }
-stSearch.addEventListener('input', () => {
-    clearTimeout(sgTimer);
+stSearch.addEventListener('input', e => {
+    closeSuggest();
     stInfo.textContent = '';
     const q = stSearch.value.trim();
-    if (!q) { closeSuggest(); return; }
+    if (!q || e.isComposing) return;
     sgTimer = setTimeout(() => doSearch(q), 250);
 });
+stSearch.addEventListener('compositionend', () => stSearch.dispatchEvent(new Event('input')));
 stSearch.addEventListener('keydown', e => {
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!sgItems.length) return;
         e.preventDefault();
@@ -113,38 +139,52 @@ stSearch.addEventListener('keydown', e => {
         if (sgIdx >= 0 && sgItems[sgIdx]) { chooseSuggest(sgItems[sgIdx]); return; }
         const q = stSearch.value.trim().replace(/^(sh|sz|bj)/i, '');
         if (/^\d{6}$/.test(q)) lookupByCode(q);
+        else if (q) { clearTimeout(sgTimer); doSearch(q); }
     } else if (e.key === 'Escape') {
         closeSuggest();
     }
 });
-stSearch.addEventListener('blur', () => setTimeout(closeSuggest, 150));
+stSearch.addEventListener('blur', closeSuggest);
 
 // ===== 股票池快捷点选（默认折叠）=====
 (function initPoolChips() {
     const grpLabel = t => `<span class="st-pool-grp">${t}</span>`;
-    const chip = s => `<button type="button" class="st-pick${selStocks.some(x => x.code === s.code) ? ' picked' : ''}" data-code="${s.code}" data-name="${s.name}" data-custom="${POOL_MAP[s.code] ? '' : '1'}" title="${s.code}">${s.name}</button>`;
+    const chip = s => `<button type="button" class="st-pick${selStocks.some(x => x.code === s.code) ? ' picked' : ''}" data-code="${escapeText(s.code)}" data-name="${escapeText(s.name)}" data-custom="${POOL_MAP[s.code] ? '' : '1'}" title="${escapeText(s.code)}">${escapeText(s.name)}</button>`;
     document.getElementById('st-quick-held').innerHTML = grpLabel('持仓') + POOL.held.map(chip).join('');
     document.getElementById('st-quick-pool').innerHTML = grpLabel('量化股票池') + POOL.pool.map(chip).join('');
     document.getElementById('st-pool-detail').addEventListener('click', e => {
         const btn = e.target.closest('.st-pick');
         if (!btn) return;
-        addStock(btn.dataset.code, btn.dataset.name, !!btn.dataset.custom);
-        syncPoolChips();
+        if (selStocks.some(s => s.code === btn.dataset.code)) {
+            selStocks = selStocks.filter(s => s.code !== btn.dataset.code);
+            saveSelStocks(); renderStockChips(); syncPoolChips(); classifyRegime();
+        } else {
+            addStock(btn.dataset.code, btn.dataset.name, !!btn.dataset.custom);
+        }
     });
     const detail = document.getElementById('st-pool-detail'), toggle = document.getElementById('st-toggle-pool');
     toggle.addEventListener('click', () => {
         const open = detail.style.display !== 'none';
         detail.style.display = open ? 'none' : 'block';
-        toggle.textContent = open ? '展开股票池' : '收起';
+        toggle.textContent = open ? '展开股票池' : '收起股票池';
+        toggle.setAttribute('aria-expanded', String(!open));
     });
 })();
 function syncPoolChips() {
-    document.querySelectorAll('#st-pool-detail .st-pick').forEach(btn =>
-        btn.classList.toggle('picked', selStocks.some(x => x.code === btn.dataset.code)));
+    document.querySelectorAll('#st-pool-detail .st-pick').forEach(btn => {
+        const on = selStocks.some(x => x.code === btn.dataset.code);
+        btn.classList.toggle('picked', on);
+        btn.setAttribute('aria-pressed', String(on));
+    });
 }
 
-document.getElementById('st-clear').addEventListener('click', () => { selStocks = []; saveSelStocks(); renderStockChips(); syncPoolChips(); });
+document.getElementById('st-clear').addEventListener('click', () => {
+    selStocks = []; saveSelStocks(); renderStockChips(); syncPoolChips(); classifyRegime();
+    stInfo.textContent = '已清空所选股票';
+    stSearch.focus();
+});
 renderStockChips();
+syncPoolChips();
 
 function updatePickedLabel() {
     const pk = document.getElementById('strategy-picked');
@@ -177,17 +217,26 @@ function buildParamEditor(name) {
         `<input class="se-name" placeholder="变体名称（如：布林带(10,1.5)）" id="edn-${name}" aria-label="策略变体名称">` +
         `<div class="se-btns"><button type="button" class="sev-btn" data-save="${name}">存为变体并选中</button>` +
         `<button type="button" class="sev-btn ghost" data-close="${name}">收起</button></div>`;
-    ed.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); ed.style.display = 'none'; });
+    const gear = ed.closest('.strategy-card').querySelector('.sc-gear');
+    const close = () => {
+        ed.style.display = 'none';
+        gear.setAttribute('aria-expanded', 'false');
+        gear.focus();
+    };
+    ed.onkeydown = event => { if (event.key === 'Escape') close(); };
+    ed.querySelector('[data-close]').addEventListener('click', close);
     ed.querySelector('[data-save]').addEventListener('click', (e) => {
         e.stopPropagation();
         const params = {};
-        let bad = false;
+        let bad;
         ed.querySelectorAll('input[data-p]').forEach(inp => {
             const num = Number(inp.value);
-            if (!Number.isFinite(num) || num <= 0) { bad = true; inp.style.borderColor = '#d92d20'; }
-            params[inp.dataset.p] = Number.isInteger(num) ? num : num;
+            const invalid = !Number.isFinite(num) || num <= 0;
+            inp.setAttribute('aria-invalid', String(invalid));
+            if (invalid && !bad) bad = inp;
+            params[inp.dataset.p] = num;
         });
-        if (bad) { showError('参数需为正数'); return; }
+        if (bad) { bad.setCustomValidity('参数需为正数'); bad.reportValidity(); bad.oninput = () => bad.setCustomValidity(''); return; }
         const vkey = variantKey(name, params);
         const pstr = Object.values(params).map(v => (Number.isInteger(v) ? v : Math.round(v * 100) / 100)).join(',');
         const display = (document.getElementById(`edn-${name}`).value.trim()) || `${meta.display}(${pstr})`;
@@ -195,7 +244,8 @@ function buildParamEditor(name) {
             variants.set(vkey, { base: name, display, params, category: '自定义' });
             saveVariants();
         }
-        ed.style.display = 'none';
+        close();
+        applyCatFilter('all');
         addVariantCard(variants.get(vkey), true);
     });
 }
@@ -203,33 +253,37 @@ function buildParamEditor(name) {
 function addVariantCard(v, select = false) {
     const container = document.getElementById('strategy-cards');
     if (!container) return;
-    const existing = container.querySelector(`.strategy-card[data-vkey="${v.vkey || ''}"]`);
-    if (existing) { if (select) toggleCard(existing, true); return; }
     const vkey = variantKey(v.base, v.params);
+    const existing = [...container.querySelectorAll('.is-variant')].find(c => c.dataset.vkey === vkey);
+    if (existing) {
+        if (select) { toggleCard(existing, true); existing.querySelector('.sc-toggle').focus(); }
+        return;
+    }
     const card = document.createElement('div');
     card.className = 'strategy-card is-variant';
-    card.tabIndex = 0;
-    card.setAttribute('role', 'button');
-    card.setAttribute('aria-pressed', 'false');
     card.dataset.name = v.base;
     card.dataset.vkey = vkey;
     card.dataset.engine = 'backtrader';
     card.dataset.category = '自定义';
     const fmt = Object.entries(v.params).map(([k, val]) => `${k}=${val}`).join(' ');
     card.innerHTML = `<span class="sc-check">✓</span>
-        <div class="sc-head"><h3>${v.display}</h3><button type="button" class="sc-del-var" data-del="${vkey}">删除</button></div>
-        <div style="margin-bottom:4px;"><span class="sc-cat-tag">自定义</span><small style="color:var(--muted-2);font-size:11px;margin-left:6px;">基于 ${stratMeta[v.base]?.display || v.base}</small></div>
-        <p>自定义参数变体</p><div class="sc-params">${fmt}</div>`;
+        <div class="sc-head"><h3><button type="button" class="sc-toggle" aria-pressed="false">${escapeText(v.display)}</button></h3>
+            <button type="button" class="sc-del-var" data-del="${escapeText(vkey)}" aria-label="删除变体 ${escapeText(v.display)}">删除</button></div>
+        <div style="margin-bottom:4px;"><span class="sc-cat-tag">自定义</span><small style="color:var(--muted-2);font-size:11px;margin-left:6px;">基于 ${escapeText(stratMeta[v.base]?.display || v.base)}</small></div>
+        <p>自定义参数变体</p><div class="sc-params">${escapeText(fmt)}</div>`;
     card.addEventListener('click', (e) => { if (!e.target.dataset.del) toggleCard(card); });
     card.querySelector('[data-del]').addEventListener('click', (e) => {
         e.stopPropagation();
+        if (!confirm(`删除此浏览器保存的变体“${v.display}”？`)) return;
         variants.delete(vkey); saveVariants();
         if (picked.has(vkey)) { picked.delete(vkey); updatePickedLabel(); }
         card.remove();
+        updateCatCounts();
+        document.querySelector('#strat-cats .on')?.focus();
     });
     container.appendChild(card);
     updateCatCounts();
-    if (select) toggleCard(card, true);
+    if (select) { toggleCard(card, true); card.querySelector('.sc-toggle').focus(); }
 }
 
 function renderVariantCards() {
@@ -248,28 +302,26 @@ function toggleCard(card, forceOn = null) {
             params: vkey ? (variants.get(vkey) || {}).params : null,
         });
         card.classList.add('selected');
-        card.setAttribute('aria-pressed', 'true');
+        card.querySelector('.sc-toggle').setAttribute('aria-pressed', 'true');
     } else {
         picked.delete(vkey || name);
         card.classList.remove('selected');
-        card.setAttribute('aria-pressed', 'false');
+        card.querySelector('.sc-toggle').setAttribute('aria-pressed', 'false');
     }
     updatePickedLabel();
 }
-// 键盘可达：Enter/Space 切换选中（div[role=button] 原生不响应按键）
-document.addEventListener('keydown', e => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    const card = e.target.closest ? e.target.closest('.strategy-card') : null;
-    if (!card || e.target !== card) return;   // 焦点在卡内部按钮时不拦截
-    e.preventDefault();
-    toggleCard(card);
-});
+const strategyRetry = document.getElementById('retry-strategies');
+strategyRetry.addEventListener('click', loadStrategies);
 
 // 加载策略列表
 async function loadStrategies() {
+    const status = document.getElementById('strategy-status');
+    strategyRetry.hidden = true;
+    status.textContent = '正在加载可用策略…';
     try {
         const response = await fetch(`/api/backtest/strategies`);
         const strategies = await response.json();
+        if (!response.ok || !Array.isArray(strategies) || !strategies.length) throw new Error('暂无可用策略');
 
         const container = document.getElementById('strategy-cards');
         const fmtParams = p => Object.entries(p || {}).map(([k, v]) => `${k}=${v}`).join(' ');
@@ -280,12 +332,12 @@ async function loadStrategies() {
             const vnpy = engine === 'vnpy';
             const cat = s.category || '其他';
             const gear = (engine === 'backtrader' && s.name !== 'zipline' && Object.keys(s.params || {}).length)
-                ? `<button type="button" class="sc-gear" data-gear="${s.name}" title="修改参数并存为变体"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> 改参数</button>` : '';
+                ? `<button type="button" class="sc-gear" aria-expanded="false" aria-controls="ed-${s.name}" aria-label="修改${escapeText(s.display_name)}参数" data-gear="${s.name}" title="修改参数并存为变体"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> 改参数</button>` : '';
             return `
-            <div class="strategy-card" tabindex="0" role="button" aria-pressed="false" data-name="${s.name}" data-engine="${engine}" data-category="${cat}">
+            <div class="strategy-card" data-name="${s.name}" data-engine="${engine}" data-category="${cat}">
                 <span class="sc-check">✓</span>
                 <div class="sc-head">
-                    <h3>${s.display_name}</h3>
+                    <h3><button type="button" class="sc-toggle" aria-pressed="false">${escapeText(s.display_name)}</button></h3>
                     <span class="engine-badge ${vnpy ? 'vnpy' : ''}">${engine === 'backtrader' ? 'Backtrader' : (engine === 'quant' ? '信号同源' : engine)}</span>
                 </div>
                 <div style="margin-bottom:4px;"><span class="sc-cat-tag">${cat}</span>${gear}</div>
@@ -303,7 +355,12 @@ async function loadStrategies() {
                 const ed = document.getElementById(`ed-${name}`);
                 const open = ed.style.display !== 'none';
                 container.querySelectorAll('.sc-editor').forEach(x => { x.style.display = 'none'; });
-                if (!open) { buildParamEditor(name); ed.style.display = 'block'; }
+                container.querySelectorAll('.sc-gear').forEach(x => x.setAttribute('aria-expanded', String(!open && x === btn)));
+                if (!open) {
+                    if (!ed.childElementCount) buildParamEditor(name);
+                    ed.style.display = 'block';
+                    ed.querySelector('input')?.focus();
+                }
             });
         });
 
@@ -324,7 +381,9 @@ async function loadStrategies() {
 
         // 点击=多选切换（再次点击取消）
         document.querySelectorAll('.strategy-card').forEach(card => {
-            card.addEventListener('click', () => toggleCard(card));
+            card.addEventListener('click', event => {
+                if (!event.target.closest('.sc-editor, .sc-gear')) toggleCard(card);
+            });
         });
         renderVariantCards();   // 恢复已保存的自定义变体卡
         document.getElementById('pick-all').addEventListener('click', () => {
@@ -332,15 +391,17 @@ async function loadStrategies() {
         });
         document.getElementById('pick-none').addEventListener('click', () => {
             picked.clear();
-            document.querySelectorAll('.strategy-card').forEach(c => { c.classList.remove('selected'); c.setAttribute('aria-pressed', 'false'); });
+            document.querySelectorAll('.strategy-card').forEach(c => { c.classList.remove('selected'); c.querySelector('.sc-toggle').setAttribute('aria-pressed', 'false'); });
             updatePickedLabel();
         });
         if (fromSignal) {
             const target = container.querySelector(`.strategy-card[data-name="${signalEntry.strategy}"][data-engine="quant"]`);
             if (target) toggleCard(target, true);
         }
+        status.textContent = '';
     } catch (error) {
-        console.error('加载策略失败:', error);
+        status.textContent = '策略列表加载失败，已选股票和费用仍保留。';
+        strategyRetry.hidden = false;
     }
 }
 
@@ -362,12 +423,13 @@ function updateCatCounts() {
     const catsEl = document.getElementById('strat-cats');
     if (!catsEl) return;
     const active = catsEl.querySelector('.sc-cat.on');
-    const cur = active ? active.dataset.cat : 'all';
+    let cur = active ? active.dataset.cat : 'all';
     const counts = new Map();
     document.querySelectorAll('.strategy-card').forEach(c => {
         const cat = c.dataset.category || '其他';
         counts.set(cat, (counts.get(cat) || 0) + 1);
     });
+    if (cur !== 'all' && !counts.has(cur)) { cur = 'all'; applyCatFilter(cur); }
     const total = [...counts.values()].reduce((a, b) => a + b, 0);
     catsEl.innerHTML = `<button type="button" class="sc-cat all${cur === 'all' ? ' on' : ''}" data-cat="all" aria-pressed="${cur === 'all'}">全部<small>${total}</small></button>` +
         [...counts.entries()].map(([c, n]) =>
@@ -383,7 +445,7 @@ function scrollToEl(id) {
     const el = document.getElementById(id);
     if (!el) return;
     const y = el.getBoundingClientRect().top + window.scrollY - 70;  // 避开 sticky quicknav
-    window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    window.scrollTo({ top: Math.max(0, y), behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
 
 // 收集全部候选股票（持仓 + 股票池 + 已查询添加的池外股）
@@ -413,12 +475,14 @@ const mpSel = new Set(['1d', '30m']);   // 默认：日线 + 30分钟
 (function initMpBox() {
     const box = document.getElementById('multi-period-box');
     box.innerHTML = Object.entries(PERIOD_LABELS).map(([k, v]) =>
-        `<button type="button" class="cat-pill${mpSel.has(k) ? ' on' : ''}" data-p="${k}" onclick="mpToggle(this)">${v}</button>`).join('');
+        `<button type="button" class="cat-pill${mpSel.has(k) ? ' on' : ''}" aria-pressed="${mpSel.has(k)}" data-p="${k}" onclick="mpToggle(this)">${v}</button>`).join('');
 })();
 function mpToggle(btn) {
     const k = btn.dataset.p;
     if (mpSel.has(k)) { if (mpSel.size > 1) mpSel.delete(k); } else { if (mpSel.size >= 4) { showError('最多同时对比 4 个周期'); return; } mpSel.add(k); }
-    document.querySelectorAll('#multi-period-box .cat-pill').forEach(el => el.classList.toggle('on', mpSel.has(el.dataset.p)));
+    const selected = mpSel.has(k);
+    btn.classList.toggle('on', selected);
+    btn.setAttribute('aria-pressed', String(selected));
 }
 function mpPeriods() { return ['1d', '60m', '30m', '15m'].filter(k => mpSel.has(k)); }
 document.getElementById('multi-period').addEventListener('change', e => {
@@ -431,8 +495,10 @@ const HIST_KEY='jungle…y-v1';
 const HIST_MAX = 10;
 function histLight(res) {
     if (!res || !res.success) return { success: false, error: (res && res.error) || '失败' };
-    const { total_return, annual_return, sharpe_ratio, max_drawdown, total_trades, win_rate, initial_cash, final_value, start_date, end_date, total_days } = res;
-    return { success: true, total_return, annual_return, sharpe_ratio, max_drawdown, total_trades, win_rate, initial_cash, final_value, start_date, end_date, total_days };
+    const { total_return, annual_return, sharpe_ratio, max_drawdown, total_trades, win_rate, initial_cash, final_value, start_date, end_date, total_days,
+        benchmark_return, commission_rate, fee_model, sample_signals, validation_note, out_of_sample } = res;
+    return { success: true, total_return, annual_return, sharpe_ratio, max_drawdown, total_trades, win_rate, initial_cash, final_value, start_date, end_date, total_days,
+        benchmark_return, commission_rate, fee_model, sample_signals, validation_note, out_of_sample };
 }
 function histStore(arr) {
     // 配额兜底：写不进就砍最旧的再试
@@ -473,18 +539,24 @@ function renderHistoryList() {
         return `<div class="hist-item">
             <button type="button" class="hist-open" onclick="restoreHistory(${i})" title="点击查看该次结果（矩阵/KPI 可还原，曲线图不保留）">
                 <span class="hist-time">${time}</span>
-                <span class="hist-desc">${h.stocks}股 × ${h.strats}策 × ${pdTxt} = ${h.combos.length}组合 · ${h.best.label} <b class="hist-best ${pos ? 'pos' : 'neg'}">${pos ? '+' : ''}${h.best.ret}%</b></span>
+                <span class="hist-desc">${h.stocks}股 × ${h.strats}策 × ${pdTxt} = ${h.combos.length}组合 · ${escapeText(h.best.label)} <b class="hist-best ${pos ? 'pos' : 'neg'}">${pos ? '+' : ''}${h.best.ret}%</b></span>
             </button>
             <button type="button" class="hist-load" onclick="rerunHistory(${i})" title="按这组的股票×策略×周期重新跑（拿最新数据和曲线）">重跑</button>
             <button type="button" class="hist-del" onclick="delHistory(${i})" title="删除" aria-label="删除这条历史">✕</button>
         </div>`;
     }).join('');
 }
-function delHistory(i) { const arr = loadHist(); arr.splice(i, 1); histStore(arr); renderHistoryList(); }
+function delHistory(i) {
+    const arr = loadHist();
+    if (!arr[i] || !confirm('删除此浏览器中的这条回测摘要？')) return;
+    arr.splice(i, 1); histStore(arr); renderHistoryList();
+    (document.querySelectorAll('.hist-del')[Math.min(i, arr.length - 1)] || stSearch).focus();
+}
 document.getElementById('hist-clear').addEventListener('click', () => {
     if (!confirm('确定清空全部回测历史？')) return;
     try { localStorage.removeItem(HIST_KEY); } catch (e) {}
     renderHistoryList();
+    stSearch.focus();
 });
 function restoreHistory(i) {
     if (document.getElementById('run-backtest').disabled) return;
@@ -563,8 +635,10 @@ async function runJobs(stocks, items, forcePeriods) {
         periods = mpPeriods();
         if (periods.length < 2) { showError('多周期模式请至少勾选 2 个周期'); return; }
     }
-    const initialCash = parseInt(document.getElementById('initial-cash').value);
-    const commission = parseFloat(document.getElementById('commission').value) || 0.001;
+    const amounts = readAmounts();
+    if (!amounts) return;
+    const {initialCash, commission} = amounts;
+    document.getElementById('hist-restored').style.display = 'none';
 
     document.getElementById('loading').style.display = 'block';
     document.getElementById('results-section').classList.remove('show', 'preview');
@@ -623,10 +697,38 @@ async function runJobs(stocks, items, forcePeriods) {
     }
 }
 
+function readAmounts() {
+    const cash = document.getElementById('initial-cash');
+    const fee = document.getElementById('commission');
+    const initialCash = cash.valueAsNumber, commission = fee.valueAsNumber;
+    const fields = [
+        [cash, !cash.validity.valid || !Number.isFinite(initialCash) ? '初始资金至少 0.01 元，最多两位小数。' : ''],
+        [fee, !Number.isFinite(commission) || commission < 0 || commission >= 1 ? '单边费率须大于等于 0 且小于 1。' : ''],
+    ];
+    let first;
+    for (const [input, error] of fields) {
+        document.getElementById(input.id + '-error').textContent = error;
+        input.setAttribute('aria-invalid', String(!!error));
+        if (!first && error) first = input;
+    }
+    if (first) { first.focus(); return null; }
+    return {initialCash, commission};
+}
+for (const id of ['initial-cash', 'commission']) {
+    document.getElementById(id).addEventListener('input', event => {
+        event.target.removeAttribute('aria-invalid');
+        document.getElementById(id + '-error').textContent = '';
+    });
+}
+
 // 常规回测：已选 chips × 已勾选策略
 function runBacktest() {
-    if (!selStocks.length) { showError('请先加入至少一只股票'); return; }
-    if (!picked.size) { showError('请至少选择一个策略'); return; }
+    if (!selStocks.length) { stInfo.textContent = '请先加入至少一只股票。'; stSearch.focus(); return; }
+    if (!picked.size) {
+        document.getElementById('strategy-picked').textContent = '请至少选择一个策略。';
+        (document.querySelector('.strategy-card:not(.hidden-by-cat) .sc-toggle') || strategyRetry).focus();
+        return;
+    }
     return runJobs(selStocks.slice(), [...picked.values()]);
 }
 
@@ -640,6 +742,7 @@ function runAllBacktest() {
     const pds = document.getElementById('multi-period').checked ? mpPeriods() : [document.getElementById('period-select').value];
     const totalAll = total * pds.length;
     const pTxt = pds.length > 1 ? ` × ${pds.length}个周期（${pds.map(k => PERIOD_LABELS[k]).join('+')}）` : '';
+    if (!readAmounts()) return;
     if (!confirm(`全量回测：${stocks.length} 只股票 × ${items.length} 个策略${pTxt} = ${totalAll} 个组合。将分批回测，先展示已完成的组合。\n\n确定开始？`)) return;
     return runJobs(stocks, items);
 }
@@ -658,24 +761,29 @@ const CMP_ROWS = [
 function cmpTableHtml(ok, periodLabel) {
     const multiP = new Set(ok.map(r => r.p || '1d')).size > 1;
     let html = `<div class="cmp-wrap"><table class="cmp-table"><thead><tr><th>指标</th>`;
-    html += ok.map(r => `<th>${r.display}${multiP ? `<span class="eng-tag backtrader">${PERIOD_LABELS[r.p] || r.p}</span>` : ''}<span class="eng-tag ${r.engine}">${r.engine === 'backtrader' ? 'BT' : r.engine}</span></th>`).join('');
+    html += ok.map(r => `<th>${escapeText(r.display)}${multiP ? `<span class="eng-tag backtrader">${PERIOD_LABELS[r.p] || r.p}</span>` : ''}<span class="eng-tag ${r.engine}">${r.engine === 'backtrader' ? 'BT' : r.engine}</span></th>`).join('');
     html += `</tr></thead><tbody>`;
     for (const row of CMP_ROWS) {
-        const vals = ok.map(r => Number(r.result[row.key]) || 0);
-        let bestIdx = -1;
-        if (row.max === true) bestIdx = vals.indexOf(Math.max(...vals));
-        if (row.max === false) bestIdx = vals.indexOf(Math.max(...vals.map(v => -Math.abs(v))));  // 回撤越小越好
-        html += `<tr><td>${row.label}</td>`;
+        // 缺值不参与高亮比较。回撤按绝对值越小越好，正负两种展示口径一致。
+        const scores = ok.map(r => {
+            const v = r.result[row.key];
+            if (v == null || v === '' || !Number.isFinite(Number(v))) return null;
+            return row.max === false ? -Math.abs(Number(v)) : Number(v);
+        });
+        const best = row.max == null ? null : Math.max(...scores.filter(value => value != null));
+        html += `<tr><th scope="row">${row.label}</th>`;
         html += ok.map((r, i) => {
             const v = r.result[row.key];
-            const cls = [row.cls ? row.cls(Number(v) || 0) : '', i === bestIdx && ok.length > 1 ? 'best' : ''].filter(Boolean).join(' ');
-            const star = i === bestIdx && ok.length > 1 ? ' ★' : '';
+            if (scores[i] == null) return '<td>—</td>';
+            const leading = scores[i] === best && ok.length > 1;
+            const cls = [row.cls ? row.cls(Number(v)) : '', leading ? 'best' : ''].filter(Boolean).join(' ');
+            const star = leading ? ' ★' : '';
             return `<td class="${cls}">${row.fmt(v)}${star}</td>`;
         }).join('');
         html += `</tr>`;
     }
     html += `</tbody></table></div>`;
-    if (periodLabel) html += `<p style="color:var(--muted-2);font-size:12px;margin:0 0 16px;">同周期、同资金与手续费口径；★ 为该指标样本内领先策略（${periodLabel}）。</p>`;
+    if (periodLabel) html += `<p style="color:var(--muted-2);font-size:12px;margin:0 0 16px;">${multiP ? "各周期覆盖区间可能不同。" : ""}★ 标注样本内领先值（${escapeText(periodLabel)}）。</p>`;
     return html;
 }
 
@@ -712,7 +820,7 @@ function renderCompare(results, periods) {
             if (!sub.length) return '';
             const best = sub.reduce((a, b) => Number(b.result.total_return) > Number(a.result.total_return) ? b : a);
             const avg = sub.reduce((s, r) => s + (Number(r.result.total_return) || 0), 0) / sub.length;
-            return `<tr><td>${PERIOD_LABELS[k] || k}</td><td>${best.st.name} × ${best.display}<span class="eng-tag ${best.engine}">${best.engine === 'backtrader' ? 'BT' : best.engine}</span></td><td class="${Number(best.result.total_return) >= 0 ? 'pos' : 'neg'}">${best.result.total_return >= 0 ? '+' : ''}${best.result.total_return}%</td><td>${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%</td></tr>`;
+            return `<tr><td>${PERIOD_LABELS[k] || k}</td><td>${escapeText(best.st.name)} × ${escapeText(best.display)}<span class="eng-tag ${best.engine}">${best.engine === 'backtrader' ? 'BT' : best.engine}</span></td><td class="${Number(best.result.total_return) >= 0 ? 'pos' : 'neg'}">${best.result.total_return >= 0 ? '+' : ''}${best.result.total_return}%</td><td>${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%</td></tr>`;
         }).join('');
         const bestP = pKeys.map(k => {
             const sub = ok.filter(r => (r.p || '1d') === k);
@@ -730,7 +838,7 @@ function renderCompare(results, periods) {
                 stockCodes.forEach(c => {
                     const st = _mtxs['mtx-wrap'].sts[c];
                     const sub = ok.filter(r => r.st.code === c);
-                    if (sub.length > 1) html += `<div class="cmp-stock-title">${st.name} (${c})</div>` + cmpTableHtml(sub, pLabel);
+                    if (sub.length > 1) html += `<div class="cmp-stock-title">${escapeText(st.name)} (${escapeText(c)})</div>` + cmpTableHtml(sub, pLabel);
                 });
             } else {
                 html += `<div class="cmp-stock-title" style="color:var(--muted-2);font-weight:400;">共 ${ok.length} 个组合，已省略每股明细对比表 — 可点击矩阵列头按该策略收益率排序，快速定位样本内领先股票/策略</div>`;
@@ -763,6 +871,7 @@ function mtxSortCol(i, id) {
     else if (m.dir === 1) { m.dir = -1; }
     else { m.col = -1; m.dir = 0; }
     renderMtx(id);
+    document.getElementById(id).querySelectorAll('.mtx-sort')[i]?.focus({preventScroll:true});
 }
 function renderMtx(id) {
     const el = document.getElementById(id);
@@ -789,11 +898,12 @@ function renderMtx(id) {
         if (v > globalBest) { globalBest = v; gbKey = `${c}|${si}`; }
     }));
     const arrow = i => M.col === i ? (M.dir === 1 ? ' ↓' : M.dir === -1 ? ' ↑' : '') : '';
-    el.innerHTML = `<table class="mtx-table"><thead><tr><th>股票 \\ 策略</th>${strats.map((s, i) =>
-        `<th class="sortable${M.col === i ? ' on' : ''}" onclick="mtxSortCol(${i},'${id}')" title="点击按该策略收益率排序">${s.display}${arrow(i)}</th>`).join('')}</tr></thead><tbody>` +
+    el.innerHTML = `<table class="mtx-table" aria-label="股票与策略的总收益率比较"><thead><tr><th>股票 \\ 策略</th>${strats.map((s, i) =>
+        `<th scope="col" class="sortable${M.col === i ? ' on' : ''}"${M.col === i ? ` aria-sort="${M.dir === 1 ? 'descending' : 'ascending'}"` : ''}>
+            <button type="button" class="mtx-sort" onclick="mtxSortCol(${i},'${id}')" aria-label="按${escapeText(s.display)}收益率排序">${escapeText(s.display)}${arrow(i) || ' ↕'}</button></th>`).join('')}</tr></thead><tbody>` +
         rows.map(c => {
             const st = sts[c];
-            let tr = `<tr><td class="rowh">${st.name}<small style="color:var(--muted-2);font-weight:400;"> ${c}</small></td>`;
+            let tr = `<tr><th scope="row" class="rowh">${escapeText(st.name)}<small style="color:var(--muted-2);font-weight:400;"> ${escapeText(c)}</small></th>`;
             tr += strats.map((s, si) => {
                 const r = byStock[c][si];
                 if (!r || !r.result.success) return '<td style="color:var(--line-strong);">—</td>';
@@ -938,7 +1048,7 @@ async function renderBtCharts(results) {
     const multiP = new Set(current.map(x => x.p || '1d')).size > 1;
     tabs.innerHTML = current.map((r, i) => {
         const label = `${multiStock ? r.st.name + '·' : ''}${r.display}${multiP ? '·' + (PERIOD_LABELS[r.p] || '') : ''}`;
-        return `<button class="bct-tab${i === 0 ? ' on' : ''}" onclick="switchBtChart(${i})">${label}</button>`;
+        return `<button type="button" class="bct-tab${i === 0 ? ' on' : ''}" onclick="switchBtChart(${i})">${escapeText(label)}</button>`;
     }).join('');
     wrap.style.display = 'block';
     if (!btChart) btChart = echarts.init(document.getElementById('bt-chart-box'));
@@ -948,8 +1058,14 @@ async function renderBtCharts(results) {
 
 function switchBtChart(i) {
     if (!btChart || !btChartResults[i]) return;
-    document.querySelectorAll('#bt-chart-tabs .bct-tab').forEach((el, j) => el.classList.toggle('on', j === i));
-    const chart = btChartResults[i].result.chart;
+    document.querySelectorAll('#bt-chart-tabs .bct-tab').forEach((el, j) => {
+        el.classList.toggle('on', j === i);
+        el.setAttribute('aria-pressed', String(j === i));
+    });
+    const {result, display, st, p} = btChartResults[i];
+    const chart = result.chart;
+    document.getElementById('bt-chart-summary').textContent =
+        `${st.name} · ${display} · ${PERIOD_LABELS[p]} · ${chart.dates[0]} 至 ${chart.dates.at(-1)} · 总收益 ${result.total_return}% · 最大回撤 ${result.max_drawdown}% · ${result.total_trades ?? '—'} 笔交易`;
     if (drawnChart === chart) return;
     btChart.setOption(buildBtChartOption(chart), true);
     drawnChart = chart;
@@ -978,7 +1094,7 @@ function displayResults(results, periods) {
         const label = periods.length > 1 ? `多周期：${periods.map(k => PERIOD_LABELS[k] || k).join(' / ')}` : (PERIOD_LABELS[periods[0]] || '');
         const multi = results.length > 1 ? ` · ${results.length} 个组合对比` : '';
         periodEl.textContent =
-            `${label} · 回测区间：${first.start_date} ~ ${first.end_date} · ${first.total_days} 根K线${multi}`;
+            `${label} · ${results.length > 1 ? "首个成功组合区间" : "回测区间"} ${first.start_date} ~ ${first.end_date} · ${first.total_days} 根K线${multi}`;
         periodEl.style.display = 'block';
     } else {
         periodEl.style.display = 'none';
@@ -986,7 +1102,7 @@ function displayResults(results, periods) {
 
     const validation = document.getElementById('validation-info');
     validation.textContent = first.success
-        ? `样本：${first.total_days || '—'} 根 K 线，${first.total_trades || 0} 笔交易${first.sample_signals == null ? '' : `，${first.sample_signals} 个买入信号`} · 费用：${first.fee_model || `请求单边费率 ${first.commission_rate == null ? '—' : first.commission_rate}`} · 样本外：${first.validation_note || '未提供验证结果'}`
+        ? `${results.length > 1 ? "首个成功组合" : "样本"} · ${first.total_days || '—'} 根 K 线，${first.total_trades || 0} 笔交易${first.sample_signals == null ? '' : `，${first.sample_signals} 个买入信号`} · 费用：${first.fee_model || `请求单边费率 ${first.commission_rate == null ? '—' : first.commission_rate}`} · 样本外：${first.validation_note || '未提供验证结果'}`
         : '';
     renderCompare(results, periods);
 
@@ -999,25 +1115,27 @@ function displayResults(results, periods) {
     if (capNote) okAll = okAll.sort((a, b) => Number(b.result.total_return) - Number(a.result.total_return)).slice(0, 12);
     container.innerHTML = (capNote ? `<div style="width:100%;font-weight:700;font-size:14px;color:var(--text-soft);margin-bottom:4px;">明细卡片仅显示总收益率前 12 的组合（共 ${results.filter(r => r.result.success).length} 个成功组合，完整对比见上方矩阵）</div>` : '') + okAll.map(r => {
         const result = r.result;
+        const percent = v => v == null ? '—' : `${v > 0 ? '+' : ''}${v}%`;
+        const direction = v => v == null ? '' : (v >= 0 ? 'positive' : 'negative');
         const metrics = [
             { label: '初始资金', value: `¥${result.initial_cash.toLocaleString()}` },
             { label: '最终价值', value: `¥${result.final_value.toLocaleString()}` },
-            { label: '总收益率', value: `${result.total_return}%`, className: result.total_return >= 0 ? 'positive' : 'negative' },
-            { label: '年化收益', value: `${result.annual_return || 0}%`, className: (result.annual_return || 0) >= 0 ? 'positive' : 'negative' },
+            { label: '总收益率', value: percent(result.total_return), className: direction(result.total_return) },
+            { label: '年化收益', value: percent(result.annual_return), className: direction(result.annual_return) },
             { label: '夏普比率', value: result.sharpe_ratio == null ? '—' : result.sharpe_ratio },
-            { label: '最大回撤', value: `${result.max_drawdown}%`, className: 'negative' },
-            { label: '交易次数', value: result.total_trades || 0 },
-            { label: '买入持有基准', value: result.benchmark_return == null ? '—' : `${result.benchmark_return}%`, className: result.benchmark_return >= 0 ? 'positive' : 'negative' },
+            { label: '最大回撤', value: result.max_drawdown == null ? '—' : `${result.max_drawdown}%`, className: 'negative' },
+            { label: '交易次数', value: result.total_trades ?? '—' },
+            { label: '买入持有基准', value: percent(result.benchmark_return), className: direction(result.benchmark_return) },
             { label: '单边手续费率', value: result.commission_rate == null ? '—' : `${(Number(result.commission_rate) * 100).toFixed(4)}%` },
             { label: '样本外结果', value: result.out_of_sample == null ? '未执行' : result.out_of_sample },
-            { label: '胜率', value: `${result.win_rate}%` },
+            { label: '胜率', value: result.win_rate == null ? '—' : `${result.win_rate}%` },
         ];
         const head = results.length > 1
-            ? `<div style="width:100%;font-weight:700;font-size:14px;color:var(--text-soft);margin-bottom:4px;">${multiStock ? r.st.name + ' · ' : ''}${r.display}${mpRes ? ' · ' + (PERIOD_LABELS[r.p] || '') : ''}</div>` : '';
+            ? `<div style="width:100%;font-weight:700;font-size:14px;color:var(--text-soft);margin-bottom:4px;">${multiStock ? escapeText(r.st.name) + ' · ' : ''}${escapeText(r.display)}${mpRes ? ' · ' + (PERIOD_LABELS[r.p] || '') : ''}</div>` : '';
         return head + metrics.map(m => `
         <div class="metric-card">
             <div class="label">${m.label}</div>
-            <div class="value ${m.className || ''}">${m.value}</div>
+            <div class="value ${m.className || ''}">${escapeText(m.value)}</div>
         </div>
     `).join('');
     }).join('');
@@ -1051,13 +1169,14 @@ let classification;
 async function classifyRegime() {
     classification?.abort();
     const controller = classification = new AbortController();
-    const code = (selStocks.length ? selStocks[selStocks.length - 1].code : (POOL.held[0] || POOL.pool[0] || {}).code || '');
+    const code = selStocks.at(-1)?.code;
     const period = document.getElementById('period-select').value;
     const group = document.getElementById('regime-group');
     const card = document.getElementById('regime-card');
     if (!code) { group.style.display = 'none'; return; }
 
     group.style.display = 'block';
+    document.getElementById('regime-title').textContent = `走势分类 · ${selStocks.at(-1).name} ${code} · ${PERIOD_LABELS[period]}`;
     card.innerHTML = '<small style="color:var(--muted)">正在分析...</small>';
     try {
         const resp = await fetch(`/api/backtest/classify`, {
@@ -1072,14 +1191,15 @@ async function classifyRegime() {
         renderRegime(info);
     } catch (e) {
         if (controller.signal.aborted) return;
-        card.innerHTML = `<small style="color:var(--red)">分类失败：${e.message}</small>`;
+        card.innerHTML = `<small style="color:var(--red)">分类失败，${escapeText(e.message)}</small> <button type="button" class="mini-link-btn">重试分类</button>`;
+        card.querySelector('button').onclick = classifyRegime;
     }
 }
 
 function renderRegime(info) {
     const card = document.getElementById('regime-card');
     if (info.regime === 'unknown') {
-        card.innerHTML = `<small style="color:var(--muted)">${info.note || info.reason}</small>`;
+        card.innerHTML = `<small style="color:var(--muted)">${escapeText(info.note || info.reason)}</small>`;
         return;
     }
     const chips = info.strategies.map(name => {
@@ -1095,7 +1215,7 @@ function renderRegime(info) {
             <span>均线多头排列 <b>${info.bullish_align ? '是' : '否'}</b></span>
             <span>偏离MA20 <b>${info.ma_dev_pct >= 0 ? '+' : ''}${info.ma_dev_pct}%</b></span>
         </div>
-        <p class="regime-note">${info.note}</p>
+        <p class="regime-note">${escapeText(info.note)}</p>
         <div class="regime-chips">${chips}</div>
     `;
     // 点击推荐策略 chip -> 加入多选（已选则不取消，滚动定位）
@@ -1103,8 +1223,10 @@ function renderRegime(info) {
         chip.addEventListener('click', () => {
             const target = document.querySelector(`.strategy-card[data-name="${chip.dataset.strategy}"]`);
             if (target) {
+                if (target.classList.contains('hidden-by-cat')) applyCatFilter('all');
                 if (!picked.has(chip.dataset.strategy)) toggleCard(target, true);
-                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                target.querySelector('.sc-toggle').focus({ preventScroll: true });
+                target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
             } else {
                 showError('策略列表还没加载完，稍后再点');
             }
@@ -1113,7 +1235,7 @@ function renderRegime(info) {
 }
 
 // ===== 参数扫描（MA均线策略 fast×slow 网格） =====
-const sweepState = { scope: 'held', polling: false, timer: null };
+const sweepState = { scope: 'held', polling: false, timer: null, seq:0 };
 const sweepStatus = document.getElementById('sweep-status');
 const sweepBody = document.getElementById('sweep-body');
 
@@ -1127,35 +1249,41 @@ function setSweepStatus(text, isErr) {
     sweepStatus.classList.toggle('err', !!isErr);
 }
 function stopSweepPoll() {
+    sweepState.seq++;
     sweepState.polling = false;
     if (sweepState.timer) { clearTimeout(sweepState.timer); sweepState.timer = null; }
 }
 async function startSweep(refresh) {
     stopSweepPoll();
-    const scope = sweepState.scope;
+    const {scope, seq} = sweepState;
     const btn = document.getElementById('sweep-run');
     btn.disabled = true;
+    sweepBody.style.display = 'none';
     setSweepStatus('提交扫描任务…');
     try {
         const resp = await fetch(sweepUrl(scope, refresh));
         const j = await resp.json();
+        if (seq !== sweepState.seq) return;
         if (!resp.ok) throw new Error(j.detail || '提交失败');
         if (j.status === 'ready') { renderSweep(j); btn.disabled = false; return; }
         if (j.status === 'error') throw new Error(j.error || '扫描失败');
         sweepState.polling = true;
         setSweepStatus('扫描中（后台跑，可离开本页）…');
-        pollSweep(scope);
+        pollSweep(scope, seq);
     } catch (e) {
+        if (seq !== sweepState.seq) return;
         setSweepStatus('扫描失败：' + e.message, true);
         btn.disabled = false;
     }
 }
-function pollSweep(scope) {
-    if (!sweepState.polling || scope !== sweepState.scope) return;
+function pollSweep(scope, seq, failures = 0) {
+    if (!sweepState.polling || seq !== sweepState.seq) return;
     sweepState.timer = setTimeout(async () => {
         try {
             const resp = await fetch(sweepUrl(scope, false));
             const j = await resp.json();
+            if (seq !== sweepState.seq) return;
+            if (!resp.ok) throw new Error(j.detail || '查询失败');
             if (j.status === 'ready') {
                 stopSweepPoll();
                 renderSweep(j);
@@ -1167,10 +1295,21 @@ function pollSweep(scope) {
             } else {
                 const el = j.startedAt ? `（${j.startedAt} 开始）` : '';
                 setSweepStatus(`扫描中${el}…`);
-                pollSweep(scope);
+                pollSweep(scope, seq);
             }
         } catch (e) {
-            pollSweep(scope);  // 网络抖动继续轮询
+            if (seq !== sweepState.seq) return;
+            if (failures < 2) {
+                setSweepStatus('暂时无法读取进度，稍后自动重试…');
+                pollSweep(scope, seq, failures + 1);
+            } else {
+                stopSweepPoll();
+                setSweepStatus('进度加载失败，可重新读取。', true);
+                const btn = document.getElementById('sweep-run');
+                btn.disabled = false;
+                btn.dataset.refresh = '0';
+                btn.textContent = '重新读取';
+            }
         }
     }, 3000);
 }
@@ -1181,17 +1320,20 @@ function heatColor(ret, maxAbs) {
     return ret >= 0 ? `rgba(217,45,32,${a.toFixed(3)})` : `rgba(11,143,98,${a.toFixed(3)})`;
 }
 function renderSweep(j) {
+    const btn = document.getElementById('sweep-run');
+    btn.textContent = '重新扫描';
+    btn.dataset.refresh = '1';
     sweepBody.style.display = 'block';
     setSweepStatus(`完成 · ${j.stock_count} 只 · 耗时 ${j.elapsed_sec}s · ${j.asOf}`);
     const bg = j.best_global, cg = j.current_global;
-    const scopeName = { held: '持仓', pool: '持仓+股票池', market: '全市场Top300' }[j.scope] || j.scope;
+    const scopeName = { held: '持仓', pool: '持仓+股票池', market: '成交额前 300' }[j.scope] || j.scope;
     const fmtRet = v => `<span class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '+' : ''}${v}%</span>`;
     let summary = `<div class="sweep-chip"><b>${j.stock_count}</b> 只 · ${scopeName}</div>`;
     if (bg) summary += `<div class="sweep-chip best">综合样本内领先 <b>MA${bg.fast}×${bg.slow}</b><br>均收益 ${fmtRet(bg.avg_return)} · 回撤 ${bg.avg_dd}% · 胜率 ${bg.avg_win}%</div>`;
     if (cg) summary += `<div class="sweep-chip">当前 MA5×20<br>均收益 ${fmtRet(cg.avg_return)} · 回撤 ${cg.avg_dd}% · 胜率 ${cg.avg_win}%</div>`;
     if (bg && cg) {
         const delta = (bg.avg_return - cg.avg_return).toFixed(1);
-        summary += `<div class="sweep-chip">样本内领先 vs 当前<br>收益差 <span class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta}pp</span></div>`;
+        summary += `<div class="sweep-chip">样本内领先 vs 当前<br>收益差 <span class="${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${delta} 个百分点</span></div>`;
     }
     if (j.skipped && j.skipped.length) summary += `<div class="sweep-chip">跳过 ${j.skipped.length} 只（数据不足）</div>`;
     document.getElementById('sweep-summary').innerHTML = summary;
@@ -1230,8 +1372,8 @@ function renderSweep(j) {
     stocks.forEach(s => {
         const b = s.best, cur = s.current;
         const imp = cur ? (b.return - cur.return) : null;
-        const impTag = imp == null ? '' : (imp > 0.5 ? `<span class="imp up">+${imp.toFixed(1)}pp</span>` : `<span class="imp same">≈当前</span>`);
-        st += `<tr><td>${s.name}<small style="color:var(--muted)"> ${s.code}</small></td>
+        const impTag = imp == null ? '' : (imp > 0.5 ? `<span class="imp up">+${imp.toFixed(1)} 个百分点</span>` : `<span class="imp same">≈当前</span>`);
+        st += `<tr><td>${escapeText(s.name)}<small style="color:var(--muted)"> ${escapeText(s.code)}</small></td>
             <td><b>MA${b.fast}×${b.slow}</b></td>
             <td class="${b.return >= 0 ? 'pos' : 'neg'}">${b.return >= 0 ? '+' : ''}${b.return}</td>
             <td>${b.dd}</td><td>${b.win}</td><td>${b.trades}</td>
@@ -1243,20 +1385,27 @@ function renderSweep(j) {
 }
 document.querySelectorAll('.sweep-scope').forEach(btn => {
     btn.addEventListener('click', () => {
-        document.querySelectorAll('.sweep-scope').forEach(b => b.classList.remove('on'));
-        btn.classList.add('on');
+        if (sweepState.scope === btn.dataset.scope) return;
+        document.querySelectorAll('.sweep-scope').forEach(b => {
+            b.classList.toggle('on', b === btn);
+            b.setAttribute('aria-pressed', String(b === btn));
+        });
         sweepState.scope = btn.dataset.scope;
         stopSweepPoll();
         document.getElementById('sweep-run').disabled = false;
         sweepBody.style.display = 'none';
-        setSweepStatus('');
-        // 切换范围自动尝试读当日缓存（不强制重扫）
-        startSweep(false);
+        resetSweepButton();
     });
 });
-document.getElementById('sweep-run').addEventListener('click', () => startSweep(true));
-// 进页面自动读持仓范围缓存
-startSweep(false);
+// 读取无缓存的范围也会触发长耗时计算，只在明确点击后提交。
+function resetSweepButton() {
+    const btn = document.getElementById('sweep-run');
+    btn.textContent = '开始扫描';
+    btn.dataset.refresh = '0';
+    setSweepStatus('优先读取当日结果，无缓存时启动后台计算。');
+}
+document.getElementById('sweep-run').addEventListener('click', e => startSweep(e.currentTarget.dataset.refresh === '1'));
+resetSweepButton();
 
 // 初始化
 document.getElementById('run-backtest').addEventListener('click', runBacktest);
@@ -1264,7 +1413,9 @@ document.getElementById('run-all').addEventListener('click', runAllBacktest);
 document.getElementById('period-select').addEventListener('change', classifyRegime);
 if (fromSignal) {
     if (!selStocks.some(s => s.code === signalEntry.code)) {
-        addStock(signalEntry.code, signalEntry.name || signalEntry.code, !POOL_MAP[signalEntry.code], false);
+        selStocks.push({code:signalEntry.code, name:POOL_MAP[signalEntry.code]?.name || signalEntry.name || signalEntry.code, custom:!POOL_MAP[signalEntry.code]});
+        renderStockChips();
+        syncPoolChips();
     }
     document.getElementById('period-select').value = '1d';
     document.getElementById('multi-period').checked = false;

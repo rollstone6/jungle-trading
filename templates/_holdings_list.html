@@ -21,10 +21,15 @@
 <section class="positions-section holdings" aria-labelledby="positions-title" data-holdings>
     <div class="positions-head">
         <h2 id="positions-title">当前持仓清单</h2>
-        <button type="button" class="pm-open-btn" data-open-position-modal>
+        <button type="button" class="pm-open-btn" aria-haspopup="dialog" data-open-position-modal>
             <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14 M5 12h14"/></svg>
             编辑持仓
         </button>
+    </div>
+    <div class="desk-refresh">
+        <button type="button" class="desk-action" id="refresh-holdings">刷新行情</button>
+        <label><input type="checkbox" id="auto-holdings" checked>交易时段每 15 分钟自动刷新</label>
+        <span role="status" id="refresh-hint"></span>
     </div>
     {% if holdings %}
     <div class="holdings-controls" data-holdings-controls hidden>
@@ -54,7 +59,7 @@
             </div>
             <button type="button" class="holdings-action" data-holdings-clear hidden>清除筛选</button>
         </div>
-        <p class="holdings-visually-hidden" role="status" data-holdings-count></p>
+        <p class="holdings-muted" role="status" data-holdings-count></p>
     </div>
     <p class="holdings-empty" data-holdings-no-match hidden>没有匹配的持仓，请清除筛选或更换搜索词。</p>
     <table class="holdings-table" aria-labelledby="positions-title" role="table">

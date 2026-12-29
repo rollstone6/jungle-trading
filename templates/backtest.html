@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>量化回测 - 持仓工作台</title>
-    <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
+    {% include "_theme_init.html" %}
+    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         .backtest-container {
@@ -44,7 +44,7 @@
             margin-bottom: 20px;
         }
         
-        .form-group label {
+        .form-group label, .bt-label {
             display: block;
             font-weight: 600;
             margin-bottom: 8px;
@@ -298,9 +298,7 @@
         
         .run-button.run-all { margin-top: 10px; background: var(--panel); color: var(--accent); border: 1.5px solid var(--accent); font-size: 15px; padding: 12px; }
         .run-button.run-all:hover { background: rgba(var(--accent-rgb, 102, 126, 234), 0.08); }
-        .run-button:hover {
-            transform: scale(1.02);
-        }
+        .run-button:not(.run-all):hover { color: #fff; filter:brightness(.94); }
         
         .run-button:disabled {
             opacity: 0.6;
@@ -465,7 +463,7 @@
         .mtx-table th.sortable { cursor: pointer; user-select: none; }
         .mtx-table th.sortable:hover { background: var(--tint-violet-bg); color: var(--accent); }
         .mtx-table th.on { background: rgba(var(--accent-rgb, 102, 126, 234), 0.12); color: var(--accent); font-weight: 700; }
-        .mtx-table td.rowh { text-align: left; font-weight: 600; color: var(--text-soft); white-space: nowrap; }
+        .mtx-table .rowh { text-align: left; font-weight: 600; color: var(--text-soft); white-space: nowrap; }
         .mtx-table td.pos { color: var(--red); }
         .mtx-table td.neg { color: var(--green); }
         .mtx-table td.best { background: rgba(var(--accent-rgb, 102, 126, 234), 0.10); font-weight: 700; }
@@ -537,14 +535,50 @@
             .sweep-card { padding: 14px; }
             .sweep-head { flex-direction: column; align-items: flex-start; }
         }
+        .backtest-form .bt-help, #bt-chart-summary { display:block; font-size:13px; color:var(--text-mid); font-weight:400; line-height:1.55; margin:6px 0; }
+        .backtest-form .field-error:not(:empty) { display:block; color:var(--tint-red-fg); margin:6px 0; }
+        .backtest-form [aria-invalid="true"] { border-color:var(--tint-red-fg); }
+        .strategy-card .sc-toggle, .mtx-table .mtx-sort { color:inherit; background:none; border:0; font:inherit; padding:2px; text-align:inherit; cursor:pointer; }
+        .strategy-card .sc-toggle { width:100%; white-space:normal; overflow-wrap:anywhere; }
+        .strategy-card .sc-head { align-items:start; }
+        .strategy-card .sc-check { pointer-events:none; }
+        .strategy-card:focus-within { border-color:var(--accent); }
+        .backtest-container :is(.mini-link-btn,.sc-gear,.sc-del-var,.st-x,.sc-toggle,.mtx-sort) { min-height:30px; min-width:30px; }
+        .backtest-container .hist-desc, .backtest-container .st-info, #strategy-picked, .backtest-container .st-chip { white-space:normal; overflow-wrap:anywhere; min-width:0; }
+        .backtest-container .hist-open { min-width:0; }
+        .backtest-container .st-pick.picked:hover { color:#fff; }
+        .backtest-container .st-chip { max-width:100%; }
+        .backtest-container .st-pick.picked::before { content:"✓ "; }
+        .backtest-container .sc-params, .backtest-container #compare-wrap { overflow-wrap:anywhere; }
+        .backtest-form .strategy-cards { grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr)); }
+        .backtest-form .strategy-card .sc-editor { cursor:auto; }
+        .backtest-form :is(.st-search-box,.mp-wrap) input { min-width:0; }
+        .backtest-form .mp-wrap input { width:18px; padding:0; }
+        .backtest-form .st-info:not(:empty) { margin-top:5px; }
+        .backtest-form .st-info.err { color:var(--tint-red-fg); }
+        .backtest-form .sg-item { min-height:40px; }
+        .backtest-form .sg-item.on { box-shadow:inset 3px 0 var(--accent); }
+        #bt-chart-summary { font-variant-numeric:tabular-nums; }
+        @media (max-width:520px) {
+            .backtest-container .backtest-form { padding:12px; }
+            .backtest-container .hist-item, .backtest-container .sweep-head, .backtest-container .sweep-scopes { flex-wrap:wrap; }
+            .backtest-container .hist-open { flex:1 1 100%; }
+            .backtest-container .hist-time { white-space:normal; }
+            .backtest-container .results-grid { grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); }
+            .backtest-container .metric-card .value { font-size:20px; overflow-wrap:anywhere; }
+            .backtest-form .st-search-box input { font-size:16px; }
+        }
     </style>
-    <script defer src="/static/theme.js?v=20261125g"></script>
+    <script defer src="/static/theme.js?v=20261229d"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/backtest-page.js?v=20261227b"></script>
+    <script defer src="/static/backtest-page.js?v=20261229d"></script>
+    <link rel="stylesheet" href="/static/interaction.css?v=20261229d">
+    <script defer src="/static/interaction.js?v=20261229d"></script>
 </head>
 <body>
+    <a class="skip-content" href="#workbench">跳到主要内容</a>
     <div class="backtest-container">
-        <div class="backtest-header">
+        <div class="backtest-header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2 M8.5 2h7 M7 15h10"/></svg> 量化回测实验室</h1>
             <p>使用历史数据验证交易策略</p>
         <button type="button" class="theme-toggle" id="theme-toggle" aria-label="主题模式：自动/白天/黑夜三态切换" title="主题模式：自动/白天/黑夜三态切换"><svg class="tt-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg><svg class="tt-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
@@ -553,29 +587,32 @@
             <a href="/">持仓清单</a>
             <a href="/charts">日 K 图</a>
             <a href="/quant">信号中心</a>
-            <a href="/backtest" class="on">回测</a>
+            <a href="/backtest" class="on" aria-current="page">回测</a>
             <a href="/research">研究中心</a>
+            <a href="/admin/invitations">邀请与成员</a>
         </nav>
+        <main id="workbench" tabindex="-1">
         
         <!-- 回测表单 -->
         <div class="backtest-form">
             <div id="signal-source" role="note" style="display:none;padding:12px 14px;margin-bottom:14px;border:1px solid var(--line);border-radius:8px;line-height:1.7;"></div>
             <div class="form-group">
-                <label>回测股票 <small style="color:var(--muted-2); font-weight:400;">（可多只，与策略交叉对比）
+                <div class="bt-label">1 · 选择股票 <small style="color:var(--muted-2); font-weight:400;">（可多只，与策略交叉对比）
                     <button type="button" id="st-clear" class="mini-link-btn" style="color:var(--muted-2);">清空</button>
-                </small></label>
-                <div class="stock-chips" id="stock-chips" aria-label="已选股票"></div>
+                </small></div>
+                <div class="stock-chips" id="stock-chips" role="group" aria-label="已选股票"></div>
+                <label class="bt-help" for="st-search" id="search-hint">输入股票名称、代码或拼音首字母。用方向键选择，按回车加入。选择和回测摘要保存在此浏览器，可随时清空。</label>
                 <div class="st-search-wrap">
                     <div class="st-search-box">
                         <svg class="ic" style="width:15px;height:15px;color:var(--muted-2)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                        <input type="text" id="st-search" autocomplete="off" placeholder="搜索股票：名称 / 6位代码 / 拼音首字母（如 gzmt），回车添加" aria-label="搜索股票" aria-expanded="false" role="combobox">
-                        <span class="st-info" id="st-info"></span>
+                        <input type="text" id="st-search" autocomplete="off" placeholder="名称、代码或拼音" aria-autocomplete="list" aria-controls="st-suggest" aria-describedby="search-hint" aria-label="搜索股票" aria-expanded="false" role="combobox">
                     </div>
-                    <div class="st-suggest" id="st-suggest" role="listbox" style="display:none"></div>
+                    <div class="st-info" id="st-info" role="status"></div>
+                    <div class="st-suggest" id="st-suggest" role="listbox" aria-label="股票搜索结果" style="display:none"></div>
                 </div>
                 <div class="st-pool-row">
                     <span class="st-pool-label">快捷加入</span>
-                    <button type="button" class="st-btn ghost" id="st-toggle-pool" class="mini-link-btn" style="color:var(--accent);">展开股票池</button>
+                    <button type="button" class="st-btn ghost" id="st-toggle-pool" aria-expanded="false" aria-controls="st-pool-detail" style="color:var(--accent);">展开股票池</button>
                 </div>
                 <div id="st-pool-detail" style="display:none">
                     <div class="st-pool-chips" id="st-quick-held"></div>
@@ -585,7 +622,7 @@
             </div>
             
             <div class="form-group">
-                <label>K线周期</label>
+                <label for="period-select">2 · K 线周期</label>
                 <select id="period-select" aria-label="回测周期">
                     <option value="1d">日线（约 1.5 年历史）</option>
                     <option value="60m">60 分钟（约 1 年）</option>
@@ -595,34 +632,38 @@
                 <label class="mp-wrap" title="同一批股票×策略，在多个周期上各跑一遍，结果并排对比">
                     <input type="checkbox" id="multi-period"> 多周期模式（勾选后下方选择 2-4 个周期）
                 </label>
-                <div id="multi-period-box" style="display:none; margin-top:8px; gap:6px; flex-wrap:wrap;"></div>
+                <div id="multi-period-box" role="group" aria-label="对比周期" style="display:none; margin-top:8px; gap:6px; flex-wrap:wrap;"></div>
             </div>
 
             <div class="form-group" id="regime-group" style="display: none;">
-                <label>走势分类（量化自动判断）</label>
-                <div id="regime-card" class="regime-card"></div>
+                <div class="bt-label" id="regime-title">走势分类</div>
+                <div id="regime-card" class="regime-card" aria-live="polite"></div>
             </div>
 
             <div class="form-group">
-                <label>选择策略 <small style="color:var(--muted-2); font-weight:400;">（可多选，同时回测对比）
+                <div class="bt-label">3 · 选择策略 <small style="color:var(--muted-2); font-weight:400;">（可多选，同时回测对比）
                     <button type="button" id="pick-all" class="mini-link-btn" style="color:var(--accent);">全选</button>/<button type="button" id="pick-none" class="mini-link-btn" style="color:var(--muted-2);">清空</button>
-                </small></label>
+                </small></div>
                 <div class="strat-cats" id="strat-cats" role="group" aria-label="策略分类筛选"></div>
+                <span id="strategy-status" role="status">正在加载可用策略…</span>
+                <button type="button" id="retry-strategies" class="mini-link-btn" hidden>重试加载策略</button>
                 <div class="strategy-cards" id="strategy-cards">
                     <!-- 动态加载 -->
                 </div>
-                <small id="strategy-picked" style="color:var(--muted-2);"></small>
+                <small id="strategy-picked" role="status" style="color:var(--muted-2);"></small>
             </div>
             
             <div class="form-group">
-                <label for="initial-cash">初始资金 (¥)</label>
-                <input type="number" id="initial-cash" value="100000" min="10000" step="10000">
+                <label for="initial-cash">4 · 初始资金（元，最低 0.01）</label>
+                <input type="number" id="initial-cash" required inputmode="decimal" value="100000" min="0.01" step="0.01" aria-describedby="initial-cash-error">
+                <small class="field-error" id="initial-cash-error"></small>
             </div>
 
             <div class="form-group">
                 <label for="commission">手续费率（单边）</label>
-                <input type="number" id="commission" value="0.001" min="0" max="0.01" step="0.0001">
-                <small style="color: var(--muted); font-size: 12px;">默认 0.001（千一）；万一填 0.0001</small>
+                <input type="number" id="commission" required inputmode="decimal" value="0.001" min="0" step="any" aria-describedby="commission-hint commission-error">
+                <small class="field-error" id="commission-error"></small>
+                <small id="commission-hint" class="bt-help">填写 0 至小于 1 的小数，千分之一填 0.001，万分之一填 0.0001。填 0 表示请求零手续费。</small>
             </div>
             
             <button class="run-button" id="run-backtest" type="button">开始回测</button>
@@ -633,26 +674,26 @@
         <div class="backtest-form sweep-card" id="sweep-card">
             <div class="sweep-head">
                 <h2>参数扫描 <small>MA均线策略 · 找样本内领先快慢线组合</small></h2>
-                <div class="sweep-scopes" role="tablist" aria-label="扫描范围">
-                    <button type="button" class="sweep-scope on" data-scope="held">持仓</button>
-                    <button type="button" class="sweep-scope" data-scope="pool">持仓+股票池</button>
-                    <button type="button" class="sweep-scope" data-scope="market">全市场Top300</button>
+                <div class="sweep-scopes" role="group" aria-label="扫描范围">
+                    <button type="button" class="sweep-scope on" aria-pressed="true" data-scope="held">持仓</button>
+                    <button type="button" class="sweep-scope" aria-pressed="false" data-scope="pool">持仓+股票池</button>
+                    <button type="button" class="sweep-scope" aria-pressed="false" data-scope="market">成交额前 300</button>
                 </div>
             </div>
             <div class="sweep-actions">
                 <button type="button" class="run-button sweep-run" id="sweep-run">开始扫描</button>
-                <span class="sweep-status" id="sweep-status"></span>
+                <span class="sweep-status" id="sweep-status" role="status"></span>
             </div>
             <div class="sweep-body" id="sweep-body" style="display:none;">
                 <div class="sweep-summary" id="sweep-summary"></div>
                 <div class="sweep-heat-wrap">
                     <div class="sweep-heat-title">参数热力矩阵 <small>单元格=跨股票平均收益%（红赚绿亏），★=综合样本内领先</small></div>
-                    <div class="sweep-heat-scroll"><table class="sweep-heat" id="sweep-heat"></table></div>
+                    <div class="sweep-heat-scroll"><table class="sweep-heat" id="sweep-heat" aria-label="各快慢线组合的平均收益率、回撤和胜率（%）"></table></div>
                 </div>
                 <div class="sweep-dist" id="sweep-dist"></div>
                 <details class="sweep-detail">
                     <summary>个股样本内领先参数明细 <span id="sweep-detail-count"></span></summary>
-                    <div class="sweep-detail-scroll"><table class="sweep-stocks" id="sweep-stocks"></table></div>
+                    <div class="sweep-detail-scroll"><table class="sweep-stocks" id="sweep-stocks" aria-label="各股票样本内领先参数和收益率比较"></table></div>
                 </details>
                 <p class="sweep-note" id="sweep-note"></p>
             </div>
@@ -660,16 +701,16 @@
 
         <!-- 回测历史（自动保留最近 10 次摘要，本机存储） -->
         <div class="form-group" id="history-group" style="display:none;">
-            <label><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h12a2 2 0 0 0 2-2v-2H8a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h13a2 2 0 0 1 2 2v12"/><path d="M8 21a2 2 0 0 1-2-2V7"/></svg> 历史回测 <small style="color:var(--muted-2); font-weight:400;">（保留最近 10 次的摘要，点击可查看对比矩阵；曲线图不保留）
+            <div class="bt-label"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h12a2 2 0 0 0 2-2v-2H8a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h13a2 2 0 0 1 2 2v12"/><path d="M8 21a2 2 0 0 1-2-2V7"/></svg> 历史回测 <small style="color:var(--muted-2); font-weight:400;">（此浏览器最多保留 10 次摘要，重跑会使用当前资金、费率与最新行情）
                 <button type="button" id="hist-clear" class="mini-link-btn" style="color:var(--red);">清空</button>
-            </small></label>
+            </small></div>
             <div id="history-list"></div>
         </div>
         
         <!-- 加载状态 -->
         <div class="loading" id="loading" style="display: none;">
             <div class="loading-spinner"></div>
-            <p id="loading-text">正在运行回测，请稍候...</p>
+            <p id="loading-text" role="status">正在运行回测，请稍候...</p>
         </div>
         
         <!-- 错误信息 -->
@@ -683,17 +724,18 @@
             <div class="hist-restored" id="hist-restored"></div>
             <p id="bt-preview" role="status">先显示已完成的组合，全部完成后更新对比结果。</p>
             <p id="bt-chart-status" role="status" hidden></p>
-            <div class="bt-chart-tabs" id="bt-chart-tabs"></div>
+            <div class="bt-chart-tabs" id="bt-chart-tabs" role="group" aria-label="选择要查看的回测曲线"></div>
             <div class="bt-chart-wrap" id="bt-chart-wrap" style="display: none;">
-                <div class="bt-chart-box" id="bt-chart-box"></div>
+                <p id="bt-chart-summary" role="status"></p>
+                <div class="bt-chart-box" id="bt-chart-box" role="img" aria-label="股价、买卖点与资金曲线" aria-describedby="bt-chart-summary"></div>
             </div>
             <div id="compare-wrap"></div>
             <div class="results-grid" id="results-grid">
                 <!-- 动态加载 -->
             </div>
         </div>
+        </main>
     </div>
     
-<script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

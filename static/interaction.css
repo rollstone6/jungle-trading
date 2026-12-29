@@ -1,0 +1,106 @@
+/* 页面共享的键盘、导航和窄屏规则，最后加载以覆盖业务页局部样式。 */
+html { scroll-padding-top: 72px; }
+body { min-height: 100vh; min-width: 0; }
+#workbench { min-width: 0; }
+#workbench:focus { outline: 0; }
+.skip-content {
+  position: fixed;
+  inset: 6px auto auto 8px;
+  z-index: 9999;
+  padding: 10px 16px;
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px;
+  transform: translateY(-160%);
+}
+.skip-content:focus { transform: none; }
+body :is(a[href],button,input,select,textarea,summary,[tabindex],[contenteditable]):focus-visible {
+  outline: 3px solid var(--blue) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 6px var(--panel);
+}
+body :is([data-ui-scrollable], .mobile-quicknav a, [role="tab"], tr, th button):focus-visible {
+  outline-offset: -3px;
+  outline-color: currentColor !important;
+  box-shadow: none;
+}
+.mobile-quicknav {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  max-width: calc(100% + 8px);
+}
+.mobile-quicknav a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 9px;
+  padding: 7px 14px;
+}
+.mobile-quicknav a:not(.on):hover { color: var(--accent); border-color: currentColor; }
+.mobile-quicknav a.on, [role="tab"][aria-selected="true"] {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+.mobile-quicknav a[href="/admin/invitations"] { margin-left: auto; }
+.mobile-quicknav form { flex-wrap: wrap; }
+.mobile-quicknav form span { overflow-wrap: anywhere; white-space: normal; }
+.mobile-quicknav form button { white-space: nowrap; }
+body .theme-toggle { width: 36px; height: 36px; right: 10px; }
+body .etf-tab .tab-note { opacity: 1; }
+:where(button, select, summary, [role="button"]) { min-height: 24px; min-width: 24px; }
+body :is(input:not([type="checkbox"],[type="radio"],[type="range"]),select,textarea) {
+  color: var(--text);
+  border-color: var(--input-edge);
+}
+body ::placeholder { color: var(--muted-2); opacity: 1; }
+table { font-variant-numeric: tabular-nums; }
+[data-ui-scrollable] { scrollbar-width: thin; scrollbar-color: var(--muted-2) var(--panel-3); }
+@media (max-width: 680px) {
+  html { scroll-padding-top: 122px; }
+  .pboc-page .back-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pboc-page .back-row .refresh-btn { align-self: flex-end; min-height: 44px; }
+  .mobile-quicknav:not(:has(form)) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .mobile-quicknav a, .mobile-quicknav a[href="/admin/invitations"] {
+    padding: 7px 2px;
+    min-height: 44px;
+    margin-left: 0;
+    white-space: normal;
+    text-align: center;
+  }
+  .mobile-quicknav:has(form) a { padding-inline: 12px; }
+  .mobile-quicknav:has(form) form { min-width: 0; flex: 1; justify-content: flex-end; }
+  .mobile-quicknav form span { min-width: 0; flex: 1; text-align: right; }
+  body :is(input[type="text"],input[type="search"],input[type="number"],input:not([type]),textarea,select) {
+    font-size: 16px;
+    max-width: 100%;
+  }
+  body .theme-toggle { width: 40px; height: 40px; right: 6px; }
+  body .topbar form button { min-height: 38px; }
+  body :is(.scan-btn,.refresh-btn,[role="tab"]) { min-height: 40px; }
+}
+@media (max-height: 520px) {
+  .mobile-quicknav { position: static; }
+  html { scroll-padding-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .mobile-quicknav a.on, [role="tab"][aria-selected="true"] { border: 2px solid Highlight; }
+  body :focus-visible { outline-color: Highlight !important; }
+}

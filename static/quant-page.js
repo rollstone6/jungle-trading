@@ -137,6 +137,19 @@ window.addEventListener('resize', scheduleScrollHints);
 // 注意：refresh=1 只提交一次；进入轮询后必须剥掉它，否则任务完成后
 // 下一次 force 轮询会误触发重扫（无限循环）。
 const scanState = {};
+function scanPlaceholder(section, state) {
+    const message = {busy:'正在读取本次扫描结果…', error:'未能读取结果，请点「重新扫描」重试。', strategies:'请先重试加载策略。'}[state];
+    const [name, columns] = {signals:['signal',7], trend:['trend',9], box:['box',11], chip:['chip',10]}[section];
+    const body = document.getElementById(name + '-body');
+    body.innerHTML = `<tr><td class="loading" colspan="${columns}">${message}</td></tr>`;
+    if (name === 'signal') {
+        signalRows = [];
+        document.getElementById('signal-evidence').hidden = true;
+    } else {
+        document.getElementById(name + '-kpi').innerHTML = '';
+        if (name === 'chip') document.getElementById('chip-more').hidden = true;
+    }
+}
 async function pollScan(section, url, renderFn, meta, btn, est) {
     const st = scanState[section] = scanState[section] || { token: 0, timer: null };
     const my = ++st.token;
@@ -152,6 +165,7 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
         showSentProgress('正在更新…');
     } else {
         meta.textContent = '扫描中（' + est + '）...';
+        scanPlaceholder(section, 'busy');
     }
     const fail = message => {
         btn.disabled = false;
@@ -161,6 +175,7 @@ async function pollScan(section, url, renderFn, meta, btn, est) {
             document.getElementById('sent-err').hidden = false;
         } else {
             meta.textContent = message;
+            scanPlaceholder(section, 'error');
         }
     };
     const step = async () => {
@@ -232,7 +247,7 @@ function mkOn(id) { return !!document.getElementById(id).checked; }
 function mkScopeTag(d) {
     return d.scope === 'market' ? `成交额粗筛 ${d.poolSize || 300} 只（展示 ${d.stocks ? Math.min(d.stocks.length,200) : d.total || 0}）` : `股票池 ${d.poolSize || ''} 只`;
 }
-document.querySelectorAll('.mk-toggle input').forEach(inp => {
+document.querySelectorAll('.mk-toggle input[id^="mk-"]').forEach(inp => {
     const id = inp.id.replace('mk-', '');
     if (mkState[id]) inp.checked = true;
     const lab = inp.closest('.mk-toggle');
@@ -330,7 +345,10 @@ function renderOverviewRows(d) {
     const list = overviewEl('rows');
     // 后台追加数据时，按代码保留已展开的行，不按原排名套用。
     const expanded = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.symbol));
-    const focusCode = document.activeElement?.closest('details')?.dataset.symbol;
+    const active = document.activeElement;
+    const focusCode = active?.closest('details')?.dataset.symbol;
+    const actions = focusCode && [...active.closest('details').querySelectorAll('summary,a,button')];
+    const focusIndex = actions ? actions.indexOf(active) : -1;
     const markup = d.rows.map(s => {
         const {signal, trend, box, errors = {}} = s;
         const cell = (key, label, hit, text, note) => `<span><small class="overview-key">${label}</small>
@@ -354,7 +372,9 @@ function renderOverviewRows(d) {
     list.innerHTML = markup || `<p class="overview-empty">${empty}</p>`;
     if (focusCode) {
         const focused = [...list.querySelectorAll('details')].find(el => el.dataset.symbol === focusCode);
-        focused?.querySelector('summary').focus({preventScroll:true});
+        const next = focused?.querySelectorAll('summary,a,button')[focusIndex];
+        const target = next?.textContent === active.textContent ? next : focused?.querySelector('summary');
+        (target || overviewEl('query')).focus({preventScroll:true});
     }
 }
 
@@ -393,6 +413,7 @@ function renderOverview(d) {
     if (!d.processed) return;
     overview.page = d.page;
     overviewEl('held-count').textContent = counts.held;
+    overviewEl('reset').hidden = !overviewEl('query').value && !overviewEl('held').checked && overviewEl('match').value === 'all';
     overviewEl('matched').textContent = `符合条件 ${d.matched} 只`;
     const pages = Math.ceil(d.matched / d.pageSize);
     overviewEl('pages').hidden = pages < 2;
@@ -413,7 +434,7 @@ async function loadOverview(action = 'read') {
     const token = overview.token;
     const params = new URLSearchParams(overviewSelection());
     const read = action === 'read';
-    const controls = [...overviewOptions, 'query', 'held', 'match', 'start', 'stop', 'next', 'prev'];
+    const controls = [...overviewOptions, 'query', 'reset', 'held', 'match', 'start', 'stop', 'next', 'prev'];
     const setPending = value => {
         for (const id of controls) overviewEl(id).disabled = value;
     };
@@ -445,6 +466,8 @@ async function loadOverview(action = 'read') {
         if (token !== overview.token) return;
         setPending(false);
         overviewEl('start').disabled = true;
+        overviewEl('progress').hidden = true;
+        overviewEl('meta').textContent = overview.data ? '无法刷新扫描状态，显示上次读取的结果。' : '扫描状态暂时不可用。';
         overviewEl('retry').hidden = false;
         overviewNote('error', `${e.message}。请重新读取扫描状态。`);
     }
@@ -475,6 +498,14 @@ for (const key of ['held','match']) overviewEl(key).addEventListener('change', (
     overview.page = 1;
     loadOverview();
 });
+overviewEl('reset').addEventListener('click', () => {
+    overviewEl('query').value = '';
+    overviewEl('held').checked = false;
+    overviewEl('match').value = 'all';
+    overview.page = 1;
+    overviewEl('query').focus();
+    loadOverview();
+});
 overviewEl('query').addEventListener('input', () => {
     cancelOverviewRead();
     overview.page = 1;
@@ -482,14 +513,26 @@ overviewEl('query').addEventListener('input', () => {
 });
 for (const [key, delta] of [['next', 1], ['prev', -1]]) overviewEl(key).addEventListener('click', async () => {
     overview.page = Math.max(1, overview.page + delta);
-    await loadOverview();
+    const pending = loadOverview();
+    const token = overview.token;
+    await pending;
+    if (token !== overview.token || !overviewEl('retry').hidden) return;
     overviewEl('results').scrollIntoView({block:'start'});
+    overviewEl('rows').querySelector?.('summary')?.focus({preventScroll:true});
 });
 
 // ---------- 1. 策略信号 ----------
+const strategyRetry = document.getElementById('signal-strategy-retry');
+strategyRetry.addEventListener('click', initSignals);
 async function initSignals() {
+    strategyRetry.hidden = true;
+    const btn = document.getElementById('signal-refresh');
+    const scope = document.getElementById('mk-signals');
+    btn.disabled = scope.disabled = true;
+    document.getElementById('signal-meta').textContent = '正在加载策略…';
     try {
         const d = await fetchJSON(`/api/quant/strategies`);
+        if (!d.strategies?.length) throw new Error('暂无可用策略');
         const sel = document.getElementById('signal-strategy');
         sel.innerHTML = d.strategies.map(s =>
             `<option value="${s.key}">${esc(s.name)}（${s.timeframe}）</option>`).join('');
@@ -499,9 +542,13 @@ async function initSignals() {
         sel.value = signalStrategy;
         sel.onchange = () => { signalStrategy = sel.value; saveQuantView(); loadSignals(false); };
     } catch (e) {
-        document.getElementById('signal-meta').textContent = '策略列表加载失败：' + e.message;
+        document.getElementById('signal-meta').textContent = '策略列表加载失败，' + e.message;
+        strategyRetry.hidden = false;
+        scanPlaceholder('signals', 'strategies');
+        return;
     }
-    loadSignals(false);
+    scope.disabled = false;
+    return loadSignals(false);
 }
 async function loadSignals(refresh) {
     const meta = document.getElementById('signal-meta');
@@ -531,7 +578,7 @@ function renderSignals(d) {
                : `<span class="badge ${md.score >= 70 ? 'ok' : 'no'}">${md.score}</span>`);
         return `<tr>
             <td class="mono">${s.date}</td>
-            <td style="font-weight:600"><button type="button" class="link-btn" data-signal-index="${i}" aria-label="查看 ${esc(s.name)} 触发证据">${esc(s.name)}</button>${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
+            <td style="font-weight:600"><button type="button" class="link-btn" data-signal-index="${i}" aria-expanded="false" aria-controls="signal-evidence" aria-label="查看 ${esc(s.name)} 触发证据">${esc(s.name)}</button>${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
             <td class="mono" style="color:var(--muted-2)">${s.symbol}</td>
             <td class="mono">${s.close}</td>
             <td>${scoreCell}</td>
@@ -555,7 +602,8 @@ function showSignalEvidence(index) {
     const params = new URLSearchParams({ code: s.symbol, name: s.name, strategy: signalStrategy, date: s.date });
     const evidence = (s.evidence || []).map(e => `<div class="signal-evidence-item"><b>${esc(e.label)}：${esc(e.value ?? '—')}</b><span>依据：${esc(e.rule)}</span></div>`).join('');
     document.getElementById('signal-evidence').innerHTML = `
-        <h3>${esc(s.name)}（${s.symbol}）· ${esc(s.date)} 触发证据</h3>
+        <h3>${esc(s.name)}（${esc(s.symbol)}）· ${esc(s.date)} 触发证据</h3>
+        <button class="link-btn" type="button" data-close-evidence>收起并返回信号</button>
         <div class="signal-evidence-grid">${evidence || '<p>该旧缓存未包含逐项证据，请重新扫描。</p>'}</div>
         <p class="signal-evidence-meta">历史样本：<b>${sample.count}</b> 次${esc(period)}。<span class="${sample.count < 10 ? 'signal-sample-warn' : ''}">${sample.count < 10 ? '样本不足，仅供方向参考。' : ''}</span>${esc(sample.note || '')}</p>
         <div class="signal-evidence-actions">
@@ -563,8 +611,18 @@ function showSignalEvidence(index) {
             ${s.backtestEligible ? `<a href="/backtest?${params.toString()}">带同一标的和同规则回测</a>` : '<span>60 分钟吸筹策略暂无同规则回测入口，不映射到其他策略。</span>'}
         </div>`;
     const panel = document.getElementById('signal-evidence');
+    const button = document.querySelector(`[data-signal-index="${index}"]`);
+    document.querySelectorAll('[data-signal-index]').forEach(b => b.setAttribute('aria-expanded', String(b === button)));
     panel.hidden = false;
-    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const closeEvidence = () => {
+        panel.hidden = true;
+        button?.setAttribute('aria-expanded', 'false');
+        button?.focus();
+    };
+    panel.querySelector('[data-close-evidence]').onclick = closeEvidence;
+    panel.onkeydown = event => { if (event.key === 'Escape') closeEvidence(); };
+    panel.focus({preventScroll:true});
+    panel.scrollIntoView({block:'nearest'});
 }
 document.getElementById('signal-body').addEventListener('click', event => {
     const btn = event.target.closest('[data-signal-index]');
@@ -649,8 +707,8 @@ function renderBox(d) {
                 </div></td></tr>`;
         };
         document.getElementById('box-body').innerHTML = d.stocks.length ? d.stocks.map((s, i) => `
-            <tr class="bx-row" data-bx="${i}" tabindex="0" role="button" aria-expanded="false" title="点击展开箱体细节">
-                <td style="font-weight:600"><span class="bx-chev">▸</span>${esc(s.name)}${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
+            <tr class="bx-row" data-bx="${i}">
+                <td style="font-weight:600"><button class="link-btn" type="button" aria-expanded="false" aria-controls="bx-d-${i}" aria-label="查看 ${esc(s.name)} 箱体细节"><span class="bx-chev" aria-hidden="true">▸</span>${esc(s.name)}</button>${heldBadge(d.holdingCodes?.includes(s.symbol))}</td>
                 <td class="mono">${s.symbol}</td>
                 <td class="mono" style="font-weight:600">${s.current_price}</td>
                 <td>${posBar(s)}</td>
@@ -668,10 +726,9 @@ function renderBox(d) {
                 const open = det.hidden;
                 det.hidden = !open;
                 row.classList.toggle('open', open);
-                row.setAttribute('aria-expanded', String(open));
+                row.querySelector('button').setAttribute('aria-expanded', String(open));
             };
             row.addEventListener('click', toggle);
-            row.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
         });
         // 细节网格宽度锁定为滚动容器可视宽度（否则随表格全宽铺开，移动端被裁切）
         const fitBoxDetail = () => {
@@ -789,7 +846,10 @@ document.getElementById('chip-more').addEventListener('click', () => {
     updateScrollHints();
 });
 document.getElementById('chip-refresh').addEventListener('click', () => loadChip(true));
-document.getElementById('chip-detail-close').addEventListener('click', closeChipDetail);
+document.getElementById('chip-detail-close').addEventListener('click', () => closeChipDetail(true));
+document.getElementById('chip-detail').addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeChipDetail(true);
+});
 document.getElementById('chip-search').addEventListener('submit', event => {
     event.preventDefault();
     const symbol = document.getElementById('chip-symbol').value.trim();
@@ -937,10 +997,14 @@ function renderSentiment(payload) {
     scheduleSentChart();
     // 智能点金表（近14日，最新两列高亮圈注）
     const tb = d.table;
-    let html = '<tr><th>日期</th>' + tb.map(r => `<th>${r.date.slice(5).replace('-', '')}</th>`).join('') + '</tr>';
-    html += '<tr class="yang"><td class="rowlab">阳谱</td>' + tb.map((r, i) =>
+    let html = '<tr><th scope="col">日期</th>' + tb.map(r => `<th scope="col" aria-label="${esc(r.date)}">${esc(r.date.slice(5))}</th>`).join('') + '</tr>';
+    html += '<tr><th scope="row" class="rowlab">指数</th>' + tb.map(r =>
+        `<td>${r.close ?? '—'}</td>`).join('') + '</tr>';
+    html += '<tr><th scope="row" class="rowlab">力道</th>' + tb.map(r =>
+        `<td>${r.force == null ? '—' : (r.force > 0 ? '+' : '') + r.force.toFixed(2) + '%'}</td>`).join('') + '</tr>';
+    html += '<tr class="yang"><th scope="row" class="rowlab">阳谱</th>' + tb.map((r, i) =>
         `<td class="${i >= tb.length - 2 ? 'hot' : ''}">${r.yang.toFixed(0)}%</td>`).join('') + '</tr>';
-    html += '<tr class="yin"><td class="rowlab">阴谱</td>' + tb.map((r, i) =>
+    html += '<tr class="yin"><th scope="row" class="rowlab">阴谱</th>' + tb.map((r, i) =>
         `<td class="${i >= tb.length - 2 ? 'hot' : ''}">${r.yin.toFixed(0)}%</td>`).join('') + '</tr>';
     document.getElementById('sent-table').innerHTML = html;
     // 默认滚到最右：最新两列（高亮）首屏可见
@@ -1122,11 +1186,16 @@ function watchSize(id, resize) {
 watchSize('sent-chart', resizeSentChart);
 
 // 只在画布可见时绘制最新标的。切股、关闭、切换扫描范围都会作废之前的请求。
-let chipRequest = null, chipFrame = false;
-function closeChipDetail() {
+let chipRequest = null, chipFrame = false, chipOpener;
+function closeChipDetail(restoreFocus = false) {
     chipRequest?.controller.abort();
     chipRequest = CHIP_LAST = null;
     document.getElementById('chip-detail').style.display = 'none';
+    if (restoreFocus) {
+        const target = chipOpener?.isConnected ? chipOpener : document.getElementById('chip-symbol');
+        target.focus?.();
+    }
+    chipOpener = null;
 }
 function scheduleChipChart() {
     if (!CHIP_LAST || chipFrame) return;
@@ -1153,7 +1222,9 @@ async function showChipDetail(symbol, name) {
     document.getElementById('chip-detail-sub').textContent = '计算中...';
     document.getElementById('chip-detail-metrics').innerHTML = '';
     document.getElementById('chip-detail-shift').innerHTML = '';
-    box.scrollIntoView({ behavior: 'smooth' });
+    chipOpener = document.activeElement?.closest?.('[data-chip-row], #chip-search input, #chip-search button');
+    box.focus?.({preventScroll:true});
+    box.scrollIntoView({block:'start'});
     try {
         const d = await fetchJSON(`/api/quant/chip/detail?symbol=${encodeURIComponent(symbol)}`,
             { signal: controller.signal });
@@ -1162,7 +1233,7 @@ async function showChipDetail(symbol, name) {
         document.getElementById('chip-detail-sub').innerHTML =
             [`数据日 ${d.asOf}`, `现价 ${d.close}`, `峰值价 ${m.peak_price}`, `90%集中 ${m.conc_90}%`, `综合评分 ${m.score}${m.pass ? '（达标）' : ''}`,
              d.previous ? `对比 ${d.previous.date}：收盘 ${d.previous.close} / 旧峰 ${d.previous.metrics.peak_price}` : '历史不足，暂无上一日对比']
-            .map(t => `<span class="sub-item">${t}</span>`).join('');
+            .map(t => `<span class="sub-item">${esc(t)}</span>`).join('');
         const items = [
             ['90%集中度', m.conc_90 + '%'], ['70%集中度', m.conc_70 + '%'],
             ['主峰占比（±2σ）', m.peak_ratio + '%'], ['峰度', m.kurtosis],
@@ -1263,7 +1334,28 @@ function labCell(v, suffix, dp) {
     const c = (suffix === "%") ? labCls(v) : "mono";
     return `<span class="${c}">${t}</span>`;
 }
-function labError(msg) { lab$("lab-err-text").textContent = msg; lab$("lab-err").classList.add("show"); }
+function labError(msg, retry = false) {
+    lab$("lab-err-text").textContent = msg;
+    lab$("lab-retry").hidden = !retry;
+    lab$("lab-err").classList.add("show");
+}
+lab$("lab-retry").addEventListener("click", () => {
+    labInited = true;
+    loadLab();
+});
+function labInvalid(input, message) {
+    labError(message);
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", "lab-err-text");
+    input.focus?.();
+}
+function clearLabValidation() {
+    document.querySelectorAll('#lab-ctrl input[aria-invalid]').forEach(el => {
+        el.removeAttribute('aria-invalid');
+        el.removeAttribute('aria-describedby');
+    });
+}
+lab$("lab-ctrl").addEventListener("input", clearLabValidation);
 lab$("lab-err-close").addEventListener("click", () => lab$("lab-err").classList.remove("show"));
 
 const labTransfer = {none:"股票过户费另计", sh:"沪市过户费已含，深市另计", sz:"深市过户费已含，沪市另计", both:"已含沪深过户费"};
@@ -1285,8 +1377,7 @@ function readLabCosts() {
         if (!input.value.trim() || !Number.isFinite(value) || value < Number(input.min)
             || value > Number(input.max) || Math.round(value * scale) / scale !== value) {
             lab$("lab-cost-settings").open = true;
-            input.focus();
-            labError(`${label}应在 ${input.min} 至 ${input.max} 之间，最多 ${Math.log10(scale)} 位小数。`);
+            labInvalid(input, `${label}应在 ${input.min} 至 ${input.max} 之间，最多 ${Math.log10(scale)} 位小数。`);
             return null;
         }
         costs[key] = value;
@@ -1401,13 +1492,17 @@ function renderLabStock(code) {
     if (!s) return;
     labSelection = s;
     labCurrentCode = code;
-    document.querySelectorAll("#lab-bt-tbody tr[data-code]").forEach(tr =>
-        tr.classList.toggle("sel", tr.dataset.code === code));
+    document.querySelectorAll("#lab-bt-tbody tr[data-code]").forEach(tr => {
+        const selected = tr.dataset.code === code;
+        tr.classList.toggle("sel", selected);
+        tr.querySelector('button').setAttribute('aria-pressed', String(selected));
+    });
     lab$("lab-chart-title").textContent = `${s.code} ${s.name}${s.instrument === "etf" ? " · ETF" : ""}`;
     const m = s.metrics;
     const current = labHasCosts();
     lab$("lab-chart-meta").textContent = [
-        s.range.join(" 至 "), s.source, s.adaptive && `期末 MA${s.adaptive.ma} ${s.adaptive.bucket || ""}`,
+        s.range.join(" 至 "), s.source,
+        s.candles?.at(-1)?.c != null && `末日收盘价 ${s.candles.at(-1).c}${s.equity?.at(-1)?.v != null ? ' · 期末资金 ' + labMoney(s.equity.at(-1).v) + ' 元' : ''}`, s.adaptive && `期末 MA${s.adaptive.ma} ${s.adaptive.bucket || ""}`,
         !current && `区间收益 ${labFmt(m.total_return,"%")}`,
         `买入持有${current ? "净收益" : ""} ${labFmt(m.buy_hold_return,"%")}`, `最大回撤 ${labFmt(m.max_drawdown,"%")}`,
         m.open_count ? "期末持仓中" : "期末空仓",
@@ -1476,7 +1571,7 @@ function renderLabResult() {
     tb.innerHTML = LAB_RESULT.stocks.map(s => {
         const m = s.metrics, ad = s.adaptive;
         const maCell = ad ? `<span title="${esc(ad.bucket)}${ad.vol60 ? ' · vol60 ' + esc(ad.vol60) + '% · ER120 ' + esc(ad.er120) : ''}">${esc(ad.ma)}</span>` : "—";
-        return `<tr data-code="${esc(s.code)}" tabindex="0" role="button" aria-label="查看 ${esc(s.name)} 回测明细"><td>${esc(s.name)}<small>${esc(s.code)}</small></td>
+        return `<tr data-code="${esc(s.code)}"><td><button class="link-btn" type="button" aria-pressed="false" aria-label="查看 ${esc(s.name)} 回测明细">${esc(s.name)}</button><small>${esc(s.code)}</small></td>
         <td>${labCell(m.total_return,"%")}</td><td>${current ? labMoney(s.costs.total) : "—"}</td><td>${labCell(m.buy_hold_return,"%")}</td>
         <td>${labCell(m.annual_return,"%")}</td><td><span class="loss">${labFmt(m.max_drawdown,"%")}</span></td>
         <td>${labFmt(m.sharpe,"",2)}</td><td>${labFmt(m.sortino,"",2)}</td>
@@ -1484,9 +1579,6 @@ function renderLabResult() {
     }).join("");
     tb.querySelectorAll("tr[data-code]").forEach(tr => {
         tr.addEventListener("click", () => renderLabStock(tr.dataset.code));
-        tr.addEventListener("keydown", e => {
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); renderLabStock(tr.dataset.code); }
-        });
     });
     const selected = LAB_RESULT.stocks.find(x => x.code === labCurrentCode) || LAB_RESULT.stocks[0];
     if (selected) renderLabStock(selected.code);
@@ -1513,6 +1605,9 @@ function renderLabDb() {
 // 行情库统计和回测结果独立到达，较慢或失败的请求不能阻塞另一块。
 async function loadLab() {
     const seq = ++labLoadSeq;
+    lab$("lab-retry").hidden = true;
+    lab$("lab-err").classList.remove("show");
+    const failures = [];
     async function loadPart(path, label, render) {
         try {
             const data = await fetchJSON(path);
@@ -1520,7 +1615,15 @@ async function loadLab() {
         } catch (e) {
             if (seq !== labLoadSeq) return;
             labInited = false;
-            labError(label + "加载失败（" + e.message + "），重新进入实验室可重试");
+            failures.push(label);
+            labError(failures.join('、') + '读取失败，已显示的内容可能是上一次结果。', true);
+            if (path.endsWith('/result') && !LAB_RESULT) {
+                lab$('lab-kpi-status').textContent = '不可用';
+                lab$('lab-bt-tbody').innerHTML = emptyRow(12, '未能读取回测结果', '请点「重试读取」，无需重新计算。');
+            } else if (!LAB_DBINFO && path.endsWith('/db')) {
+                for (const [id, count] of [['lab-db-codes',5],['lab-db-runs',6],['lab-db-jobs',4]])
+                    lab$(id).innerHTML = emptyRow(count, '行情库读取失败', '请点「重试读取」。');
+            }
         }
     }
     await Promise.all([
@@ -1537,9 +1640,9 @@ function initLabIfNeeded() {
 }
 
 // lab 子 tab（回测结果 / 数据底座）
-document.querySelectorAll(".lab-subtab-btn").forEach(btn => {
+document.querySelectorAll("[data-labtab]").forEach(btn => {
     btn.addEventListener("click", () => {
-        document.querySelectorAll(".lab-subtab-btn").forEach(b => {
+        document.querySelectorAll("[data-labtab]").forEach(b => {
             b.classList.toggle("on", b === btn);
             b.setAttribute("aria-selected", b === btn ? "true" : "false");
         });
@@ -1549,26 +1652,33 @@ document.querySelectorAll(".lab-subtab-btn").forEach(btn => {
     });
 });
 
-// 自适应开关：开启时手动输入降权（仍可编辑，关闭即生效），并同步提示文案
+// 自适应模式不会提交手动周期，切回固定模式后保留原输入。
 lab$("lab-inp-adaptive").addEventListener("change", () => {
     const on = lab$("lab-inp-adaptive").checked;
+    lab$("lab-inp-fast").disabled = lab$("lab-inp-slow").disabled = on;
+    if (lab$("lab-retry").hidden) lab$("lab-err").classList.remove("show");
     lab$("lab-ctrl").classList.toggle("adaptive-on", on);
     lab$("lab-run-hint").textContent = on
-        ? "按当日波动率和趋势效率逐日选参"
-        : "快线高于慢线持有，低于慢线空仓";
+        ? "根据波动率和趋势效率逐日选参，关闭自适应后可手动输入均线。"
+        : "请输入 2 至 250 的整数，快线小于慢线。";
 });
 
 // 手动触发管线
 lab$("lab-btn-run").addEventListener("click", async () => {
+    if (lab$("lab-btn-run").disabled) return;
+    clearLabValidation();
     const adaptive = lab$("lab-inp-adaptive").checked;
     const fast = Number(lab$("lab-inp-fast").value), slow = Number(lab$("lab-inp-slow").value);
     if (!adaptive && !(Number.isInteger(fast) && Number.isInteger(slow) && fast >= 2 && slow > fast && slow <= 250)) {
-        labError("快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。");
+        const invalidFast = !Number.isInteger(fast) || fast < 2 || fast >= 250;
+        labInvalid(lab$(invalidFast ? "lab-inp-fast" : "lab-inp-slow"), "快慢线应为整数，且满足 2 ≤ 快线 < 慢线 ≤ 250。");
         return;
     }
     const costs = readLabCosts();
     if (!costs) return;
     const btn = lab$("lab-btn-run");
+    const fields = [...document.querySelectorAll('#lab-ctrl :is(input, select):enabled')];
+    fields.forEach(el => { el.disabled = true; });
     btn.disabled = true;
     lab$("lab-run-hint").textContent = adaptive
         ? "管线运行中（自适应：按波动率+ER自动选参）…"
@@ -1589,7 +1699,10 @@ lab$("lab-btn-run").addEventListener("click", async () => {
     } catch (e) {
         labError("管线失败：" + e.message);
         lab$("lab-run-hint").textContent = "运行失败，可重试。";
-    } finally { btn.disabled = false; }
+    } finally {
+        btn.disabled = false;
+        fields.forEach(el => { el.disabled = false; });
+    }
 });
 
 // ---------- 启动 ----------

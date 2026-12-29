@@ -9,7 +9,8 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'http://127.0.0.1:18092'
-ASSETS = {'styles.css', 'echarts.min.js', 'theme.js', 'favicon.svg'}
+ASSETS = {'styles.css', 'echarts.min.js', 'theme.js', 'favicon.svg',
+          'research-ui.css', 'interaction.css', 'interaction.js'}
 
 
 def check(browser, html, data, output, width, theme):
@@ -40,6 +41,12 @@ def check(browser, html, data, output, width, theme):
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         expect(page.locator('#strategy-tbody tr')).to_have_count(5)
         expect(page.locator('#strategy-tbody [data-selected=true]')).to_contain_text('原溢价规则')
+        page.locator('#inp-reenter').fill('50')
+        page.locator('#inp-reenter').press('Enter')
+        expect(page.locator('#inp-reenter')).to_be_focused()
+        expect(page.locator('#inp-reenter')).to_have_attribute('aria-invalid', 'true')
+        expect(page.locator('#err-banner')).to_contain_text('低于减仓溢价')
+        page.locator('#inp-reenter').fill('10')
         page.locator('#sel-method').select_option('rank_rebound')
         expect(page.locator('#cmp-label')).to_have_text('分位减仓 + 趋势回补')
         expect(page.locator('#evt-tbody')).to_contain_text('站上 MA60')
@@ -51,6 +58,9 @@ def check(browser, html, data, output, width, theme):
         assert sorted(p['date'] for p in points) == sorted(e['date'] for e in data['rank_rebound']['backtest']['event_marks'])
         assert all(len(p['pix']) == 2 and all(isinstance(v, (int, float)) for v in p['pix']) for p in points)
         assert page.evaluate('document.documentElement.scrollWidth === innerWidth'), (width, theme)
+        page.locator('#pe-series summary').press('Enter')
+        expect(page.locator('#pe-series-rows tr')).to_have_count(len(data['rank_rebound']['chart']))
+        expect(page.locator('#pe-series-rows')).to_contain_text('减仓')
         assert not errors, errors
         page.locator('#pe-chart').screenshot(path=output / f'valuation-{width}-{theme}.png', animations='disabled')
         print(f'PASS {width}px {theme}: 5 strategies, switch, exact date markers and no page overflow', flush=True)
@@ -65,7 +75,7 @@ def main():
         with p.chromium.launch(executable_path=args.chromium, args=['--no-proxy-server']) as browser:
             html = (args.output / 'valuation.html').read_text()
             data = json.loads((args.output / 'fixture.json').read_text())
-            for width in (390, 1280):
+            for width in (320, 390, 1280):
                 for theme in ('light', 'dark'):
                     check(browser, html, data, args.output, width, theme)
 

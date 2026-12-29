@@ -390,3 +390,56 @@ test('查看进行中组合，离开综合页停止轮询，旧三项只在命�
     assert.equal(node(key+'-body').innerHTML.match(/scan-held/g).length,1);
   }
 });
+
+test('综合扫描请求失败后停止忙碌提示，重试仅查询当前结果', async () => {
+  const {node,requests}=fixture('signals');
+  requests[0].reject(new Error('模拟断网'));
+  await tick();
+  assert.match(node('overview-meta').textContent,/暂时不可用/);
+  assert.equal(node('overview-progress').hidden,true);
+  assert.equal(node('overview-retry').hidden,false);
+  node('overview-retry').click();
+  assert.equal(requests[1].method,'GET');
+  requests[1].reply(scanPayload);
+  await tick();
+  assert.match(node('overview-meta').textContent,/扫描完成/);
+  assert.equal(node('overview-error').hidden,true);
+});
+
+test('策略目录读取失败不启动默认策略，重试成功后再获取用户所见的策略', async () => {
+  const {node,requests}=fixture('signals','signal');
+  requests[0].reject(new Error('模拟断网'));
+  await tick();
+  assert.equal(requests.length,1);
+  assert.equal(node('signal-refresh').disabled,true);
+  assert.equal(node('signal-strategy-retry').hidden,false);
+  node('signal-strategy-retry').click();
+  requests[1].reply({strategies:[{name:'双均线',key:'ma_cross',timeframe:'1d'}]});
+  await tick();
+  assert.equal(search(requests[2]).get('strategy'),'ma_cross');
+  requests[2].reply({status:'ready',signals:[],lookbackDays:30});
+  await tick();
+  assert.match(node('signal-body').innerHTML,/暂无信号/);
+});
+
+test('实验室读取失败可单独重试，切换自适应会禁用手动周期', async () => {
+  const {node,requests}=fixture('lab');
+  requests[0].reject(new Error('结果不可用'));
+  requests[1].reply({kline_rows:0,db_size_kb:0,per_code:[],runs:[],jobs:[]});
+  await tick();
+  assert.match(node('lab-bt-tbody').innerHTML,/未能读取/);
+  assert.equal(node('lab-retry').hidden,false);
+  node('lab-retry').click();
+  assert.deepEqual(requests.slice(-2).map(r=>r.method),['GET','GET']);
+  requests[2].reply({ready:false});
+  requests[3].reply({kline_rows:0,db_size_kb:0,per_code:[],runs:[],jobs:[]});
+  await tick();
+  assert.match(node('lab-bt-tbody').innerHTML,/暂无回测结果/);
+  assert.equal(node('lab-retry').hidden,true);
+  for (const checked of [true,false]) {
+    node('lab-inp-adaptive').checked=checked;
+    node('lab-inp-adaptive').change();
+    assert.equal(node('lab-inp-fast').disabled,checked);
+    assert.equal(node('lab-inp-slow').disabled,checked);
+  }
+});

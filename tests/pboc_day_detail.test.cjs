@@ -46,7 +46,7 @@ function fixture() {
         },
     });
     vm.runInContext(script, ctx);
-    return { el, requests, chartData, showDay: ctx.showDay };
+    return { el, requests, chartData, showDay: ctx.showDay, document: ctx.document };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -107,6 +107,28 @@ test('day detail renders per-event sources with nominal→effective and consiste
     const html7 = el('day-detail').innerHTML;
     assert.match(html7, /2026-12-05 → 2026-12-07/, '名义日→有效日必须可见');
     assert.match(html7, /买断式逆回购/);
+});
+
+test('使用键盘从图表数据进入未来日期，关闭详情后焦点返回原位置', async () => {
+    const { el, requests, showDay, document } = fixture();
+    const origin = {matches: () => true, focus() { document.activeElement = this; }};
+    const title = el('day-detail-title');
+    title.focus = () => { document.activeElement = title; };
+    requests[0].reply({...payload(), future_dist:[{month:'2026-12',rr:12,bo:4}]});
+    await tick();
+    assert.match(el('kpi').innerHTML, /<button type="button" class="kpi"/);
+    assert.match(el('future-series-rows').innerHTML, /2026-12.*12.*4/);
+    assert.equal(el('daily-series-rows').innerHTML, '');
+    el('daily-series').open = true;
+    el('daily-series').toggleListener();
+    assert.match(el('daily-series-rows').innerHTML, /2026-12-08（推算）/);
+    document.activeElement = origin;
+    showDay('2026-12-08');
+    assert.equal(document.activeElement, title);
+    assert.match(title.textContent, /未来推算/);
+    el('day-detail-card').keydownListener({key:'Escape',preventDefault() {}});
+    assert.equal(document.activeElement, origin);
+    assert.equal(el('day-detail-card').style.display, 'none');
 });
 
 test('untrusted URLs never render as outbound links', async () => {

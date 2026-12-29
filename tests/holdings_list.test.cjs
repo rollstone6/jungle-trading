@@ -482,3 +482,35 @@ test('非法股数和成本不会转换为 0 或截断后保存', async () => {
   assert.equal(sent.quantity, 2000);
   assert.equal(sent.cost_price, 1.234);
 });
+
+test('点击首页复查项定位并直接展开对应股票详情', () => {
+  const f = fixture('区间型');
+  const link = {getAttribute: () => '#pos-600001', closest: key => key === '.triage-item'};
+  f.doc.fire('click', {target:{closest:()=>link},button:0,preventDefault(){}});
+  assert.equal(f.rows[3].detail.hidden,false);
+  assert.equal(f.rows[3].toggle.getAttribute('aria-expanded'),'true');
+  assert.equal(f.rows[3].tr.focused,true);
+  assert.equal(f.rows.filter(r=>!r.detail.hidden).length,1);
+});
+
+test('账户错误会定位，修正后只能提交一次，失败后保留可编辑表单', async () => {
+  const f = editorFixture('?update=1');
+  await f.resolve(0,{revision:'v3',account:{principal:100,total_asset:200},positions:[],pool:[]});
+  const input = f.form.elements.principal;
+  input.value='1.2.3';input.fire('input');f.submit();
+  assert.equal(f.requests.length,1);
+  assert.equal(input.getAttribute('aria-invalid'),'true');
+  assert.equal(input.focused,true);
+  assert.equal(f.node('.pm-account').open,true);
+  input.value='123.4';input.fire('input');
+  assert.equal(input.getAttribute('aria-invalid'),null);
+  f.submit();f.submit();
+  assert.equal(f.requests.length,2);
+  assert.equal(f.form.inert,true);
+  f.node('[data-close-position-modal]').fire('click');
+  assert.equal(f.form.hidden,false);
+  await f.resolve(1,{detail:'请重新打开编辑器'},409);
+  assert.equal(f.form.inert,false);
+  assert.equal(input.value,'123.4');
+  assert.match(f.node('[data-pm-error]').textContent,/重新打开编辑器/);
+});

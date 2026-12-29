@@ -1,0 +1,10 @@
+{% extends "_auth_base.html" %}
+{% block title %}访问权限{% endblock %}
+{% block content %}
+  <h1>该页面仅对管理员开放</h1>
+  <p>当前账号可以访问研究中心的基金、组合、资金流向、央行操作和估值分析。</p>
+  <footer><a href="/research">返回研究中心</a></footer>
+  <form class="fields" method="post" action="/logout">
+    <button type="submit" class="secondary">退出登录并切换账号</button>
+  </form>
+{% endblock %}

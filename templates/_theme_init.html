@@ -1,0 +1,12 @@
+{# 在样式表前同步决定首帧主题。切换及跨页同步见 interaction.js。 #}
+<script>
+  (() => {
+    let theme;
+    try { theme = localStorage.getItem('jt-theme'); } catch {}
+    if (theme !== 'light' && theme !== 'dark') {
+      const hour = new Date().getHours();
+      theme = hour >= 18 || hour < 6 ? 'dark' : 'light';
+    }
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>

@@ -74,6 +74,7 @@
       const arr = Array.isArray(option[k]) ? option[k] : [option[k]];
       arr.forEach((ax) => deepAxis(ax, axisBase));
     });
+    if (global.matchMedia?.('(prefers-reduced-motion: reduce)').matches) option.animation = false;
     return option;
   }
   function deepAxis(ax, base) {
@@ -110,6 +111,6 @@
   // 历史行为变更（t_76975559，2026-11-25）：此处原有 matchMedia("(prefers-color-scheme: dark)")
   // 监听，auto 态下跟随系统深色模式切换。现 auto 态改为按本地时间驱动
   // （18:00–6:00 暗色，其余亮色；手动 light/dark 优先），系统主题变化不再驱动切换——
-  // 时间驱动逻辑收敛在各模板 theme-toggle 脚本的每分钟 setInterval 边界检查中
+  // 时间驱动逻辑收敛在interaction.js的每分钟 setInterval 边界检查中
   // （仅 auto 态且跨小时边界才写 data-theme 并派发 jt-theme-change，图表重绘走本文件 emit 通道）。
 })(window);
