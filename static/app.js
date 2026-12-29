@@ -923,6 +923,9 @@ function readKlinePoints(el) {
     points = [];
   }
   if (!Array.isArray(points)) return [];
+  const datePattern = el.dataset.period === "60m" || el.dataset.period === "120m"
+    ? /^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/
+    : /^(?:\d{4}-?)?\d{2}-?\d{2}$/;
   return points
     .filter(item => item != null)
     .map((item) => ({
@@ -935,14 +938,14 @@ function readKlinePoints(el) {
     }))
     .filter(
       (item) =>
-        /^(?:\d{4}-?)?\d{2}-?\d{2}$/.test(item.date) &&
+        datePattern.test(item.date) &&
         item.low > 0 && Number.isFinite(item.high) &&
         item.low <= Math.min(item.open, item.close) &&
         item.high >= Math.max(item.open, item.close),
     );
 }
 
-// ===== K线主图指标：计算（纯前端，基于已加载的日K序列） =====
+// ===== K线主图指标：按当前周期的整段 K 线计算 =====
 function K_MA_COLORS() { return { 5: PALETTE.ink, 10: PALETTE.purple, 20: PALETTE.warn, 60: PALETTE.info, 120: PALETTE.gold, 250: PALETTE.slate }; }
 const K_MA_PERIODS = [5, 10, 20, 60, 120, 250];
 
@@ -1143,9 +1146,9 @@ function openKlineSettings() {
           </div>
           <div class="k-sheet-note" data-k-form-note hidden>按 MA5 与 MA20 交叉状态染色。红色为多头持有，绿色为空头观望。B 表示买入模拟信号，S 表示卖出，T 提示偏离 MA5。</div>
           <div class="k-sheet-group">提示信号</div>
-          <div class="k-sheet-toggle-row"><span>神奇九转<small id="k-nine-how">与 4 日前收盘相比，连续 6 次开始显示，未满 9 中断则隐藏，满 9 保留。「暂」表示收盘后需刷新确认。</small></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转" aria-describedby="k-nine-how"></button></div>
+          <div class="k-sheet-toggle-row"><span>神奇九转<small id="k-nine-how">与往前第 4 根 K 线的收盘价比较，连续 6 次开始显示，未满 9 中断则隐藏，满 9 保留。「暂」表示收线后需刷新确认。</small></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转" aria-describedby="k-nine-how"></button></div>
           <div class="k-sheet-toggle-row"><span>多空信号<small id="k-bs-how">仅基本 K 线显示。MA5 上穿 MA20 提示「多」，下穿提示「空」。</small></span><button type="button" class="k-switch" data-k-toggle="bs" role="switch" aria-label="多空信号" aria-describedby="k-bs-how"></button></div>
-          <div class="k-sheet-toggle-row"><span>筹码分布<small id="k-chips-how">按当前加载的整段成交量估算。切换查看日期不改变此分布，逐日换手估算见信号中心。</small></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布" aria-describedby="k-chips-how"></button></div>
+          <div class="k-sheet-toggle-row"><span>筹码分布<small id="k-chips-how">按当前周期整段成交量估算。移动滑块不改变此分布，逐日换手估算见信号中心。</small></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布" aria-describedby="k-chips-how"></button></div>
           <div class="k-sheet-foot">设置自动保存，对所有持仓K线生效</div>
         </div>
       </div>`;
@@ -1225,13 +1228,16 @@ function ensureKlineState(el) {
   if (el._klineState) return el._klineState;
   const points = readKlinePoints(el);
   const visible = Math.min(points.length, 60);
+  const minute = el.dataset.period === "60m" || el.dataset.period === "120m";
+  const nine = kNineDisplay(points);
+  // 分钟线按接口取数时的收线状态标记，不能按日线 15 点分界来推断。
+  if (minute) nine.pending = el.dataset.intraday === "true";
   el._klineState = {
-    points,
+    points, minute, nine,
     // ETF 等品种的实际报价可能细至 0.001，图例、坐标轴和当前价保持相同精度。
     decimals: points.some(p => [p.open, p.close, p.low, p.high].some(
       v => Math.abs(v * 100 - Math.round(v * 100)) > 1e-8
     )) ? 3 : 2,
-    nine: kNineDisplay(points),
     visible,
     start: Math.max(0, points.length - visible),
     selected: points.length ? points.length - 1 : null,
@@ -1489,8 +1495,10 @@ function renderKlineChart(el) {
       : "";
 
     const turn = nine && (nine.low[selectedGlobal] || nine.high[selectedGlobal]);
+    const forming = state.minute && state.nine.pending && selectedGlobal === points.length - 1;
     const signal = (strat?.marks ?? crossMarks).find(m => m.i === selectedGlobal);
     const readings = [
+      forming && "未收线",
       turn && `${nine.low[selectedGlobal] ? '低' : '高'}九转 ${turn}${selectedGlobal === points.length - 1 && nine.pending ? '（盘中暂定）' : ''}`,
       signal && (strat ? `策略 ${signal.type}` : signal.type === 'B' ? '均线上穿' : '均线下穿'),
     ].filter(Boolean).join(" · ");
@@ -1498,7 +1506,7 @@ function renderKlineChart(el) {
       <strong>${selected.date} ${readings}</strong>
       <span class="${changeClass}">涨幅 ${fmtPercent(changePercent)}</span>
       <span>开 ${fmtPrice(selected.open)}</span>
-      <span>收 ${fmtPrice(selected.close)}</span>
+      <span>${forming ? "现" : "收"} ${fmtPrice(selected.close)}</span>
       <span>高 ${fmtPrice(selected.high)}</span>
       <span>低 ${fmtPrice(selected.low)}</span>
       ${chips.max > 0 ? `<span class="k-chip-hint">全段估算峰 ${fmtPrice(chips.peakPrice)} · 均 ${fmtPrice(chips.avgCost)}</span>` : ""}
@@ -1510,7 +1518,7 @@ function renderKlineChart(el) {
       const text = (tip + stratLegend + legend).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
       slider.setAttribute("aria-valuetext", text);
       const range = controls.querySelector("#chart-range");
-      const label = `显示 ${state.visible} 日 · ${selected.date}`;
+      const label = `显示 ${state.visible} ${state.minute ? "根" : "日"} · ${selected.date}`;
       if (range.textContent !== label) range.textContent = label;
     }
     return { tip, legend: stratLegend + legend, selectedX, selectedY };
@@ -1531,6 +1539,7 @@ function renderKlineChart(el) {
   };
 
   const { tip, legend, selectedX, selectedY } = selection();
+  const tickDate = date => state.minute && width < 340 ? date.slice(5) : date;
   el.innerHTML = `
     <div class="kline-tip">${tip}</div>
     ${legend ? `<div class="k-legend">${legend}</div>` : ""}
@@ -1545,8 +1554,8 @@ function renderKlineChart(el) {
       <text x="${width - pad.right - 4}" y="${(lastY - 5).toFixed(1)}" text-anchor="end" class="k-last-label">${fmtPrice(last.close)}</text>
       <line x1="${selectedX.toFixed(1)}" y1="${pad.top}" x2="${selectedX.toFixed(1)}" y2="${height - pad.bottom}" class="k-select"/>
       <circle cx="${selectedX.toFixed(1)}" cy="${selectedY.toFixed(1)}" r="3.2" class="k-selected-dot"/>
-      <text x="${pad.left}" y="${height - 7}" class="k-date">${view[0].date}</text>
-      <text x="${width - pad.right}" y="${height - 7}" text-anchor="end" class="k-date">${last.date}</text>
+      <text x="${pad.left}" y="${height - 7}" class="k-date">${tickDate(view[0].date)}</text>
+      <text x="${width - pad.right}" y="${height - 7}" text-anchor="end" class="k-date">${tickDate(last.date)}</text>
     </svg>
   `;
 }
@@ -1708,16 +1717,18 @@ function bindKlineInteraction(el) {
   );
 }
 
-function renderChartRegime(option, data, pending = false) {
+function renderChartRegime(option, data, pending = false, minute = false) {
   const field = id => document.getElementById("chart-" + id);
-  const info = data?.analysis;
+  const info = !minute && data?.analysis;
   const badge = field("regime-label");
   field("regime-symbol").textContent = option.textContent.trim();
   badge.hidden = !info;
   field("regime-data").hidden = !info;
   field("regime-state").textContent = "";
   if (!info) {
-    field("regime-status").textContent = !data ? "正在加载…" :
+    field("regime-status").textContent = minute
+      ? "分钟图使用新浪原始行情，未另做复权。切换到日 K 查看走势与波动分析。"
+      : !data ? "正在加载…" :
       data.kline.length < 30 ? "日 K 不足 30 根，暂无法分析" : "日 K 数据不完整，暂无法分析";
     return;
   }
@@ -1758,48 +1769,75 @@ function bindPositionChart() {
   const retry = document.getElementById("chart-retry");
   const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
   const initialCode = [...stock.options].find(option => option.defaultSelected).value;
-  // 只在当前页面保留最近查看的图表，切回持仓先显示上次快照并立即校验。
+  const periods = [...document.querySelectorAll("#chart-periods [data-period]")];
+  let active = periods.find(btn => btn.getAttribute("aria-pressed") === "true");
+  // 缓存按标的和周期分开，未收线的快照只作预览，切回时仍请求新数据。
   const recent = new Map();
   let request;
 
   async function showStock(cached, force = false) {
-    retry.hidden = true;
     request?.abort();
     const controller = new AbortController();
     request = controller;
+    const period = active.dataset.period;
+    const minute = period !== "1d";
+    const label = active.textContent.trim();
+    retry.hidden = !minute;
+    retry.disabled = true;
+    retry.textContent = minute ? "刷新行情" : "重试加载日 K";
     const option = stock.selectedOptions[0];
     const code = option.value;
     const held = option.hasAttribute("data-held");
-    const endpoint = `/api/${held ? "positions" : "charts"}/${encodeURIComponent(code)}/kline`;
-    let data = cached || recent.get(code) || (code === initialCode ? initial : null);
+    const key = `${code}:${period}`;
+    const endpoint = `/api/${held ? "positions" : "charts"}/${encodeURIComponent(code)}/kline` +
+      (minute ? `?period=${period}` : "");
+    let data = recent.get(key) || (code === initialCode && !minute ? initial : null);
+    let detail = "";
 
     function display(message = "") {
-      const latest = data?.latest_date ? `日 K 截至 ${data.latest_date}${data.needs_refresh ? '（可能滞后）' : ''}` : "暂无日 K 数据";
+      const provisional = minute && !!data?.intraday;
+      const latest = !data?.latest_date ? `暂无${label}数据` : [
+        provisional ? `${label} · ${data.latest_date} 结束（未收线）` : `${label} 截至 ${data.latest_date}`,
+        data.needs_refresh ? "可能滞后" : "",
+      ].filter(Boolean).join(" · ");
       status.textContent = !data ? message : [latest, message].filter(Boolean).join(" · ");
       const signalDate = document.getElementById("signal-chart-date");
-      if (signalDate) signalDate.textContent = data?.latest_date || "—";
+      if (signalDate) signalDate.textContent = (data?.latest_date || "—") + (provisional ? "（未收线）" : "");
       const serialized = JSON.stringify(data?.kline || []);
-      if (chart.dataset.kline !== serialized) {
+      if (chart.dataset.kline !== serialized || chart.dataset.period !== period ||
+          chart.dataset.intraday !== String(provisional)) {
         chart.dataset.kline = serialized;
+        chart.dataset.period = period;
+        chart.dataset.intraday = String(provisional);
         delete chart._klineState;
         renderKlineChart(chart);
       }
-      renderChartRegime(option, data, true);
+      renderChartRegime(option, data, true, minute);
     }
 
     async function load(path) {
       const response = await fetch(apiUrl(path), { signal: controller.signal });
-      if (!response.ok) throw new Error("行情请求失败");
-      return response.json();
+      const result = await response.json();
+      if (!response.ok) {
+        if (minute && [404, 503].includes(response.status) && typeof result?.detail === "string") {
+          detail = result.detail;
+        }
+        throw new Error("行情请求失败");
+      }
+      if ((result.period || "1d") !== period || (minute && !Array.isArray(result.kline))) {
+        throw new Error("行情周期不符");
+      }
+      return result;
     }
 
     try {
-      if (force || !data || (held && !cached)) {
-        display(data ? "正在核对缓存" : "正在加载");
-        data = await load(force && held ? `${endpoint}?refresh=1` : endpoint);
+      if (minute || force || !data || (held && !cached)) {
+        display(data ? "正在核对缓存" : `正在加载${label}…`);
+        const refresh = force && (minute || held) ? (minute ? "&refresh=1" : "?refresh=1") : "";
+        data = await load(endpoint + refresh);
         if (controller.signal.aborted) return;
       }
-      if (!force && held && data.needs_refresh) {
+      if (!minute && !force && held && data.needs_refresh) {
         display("正在检查更新");
         data = await load(`${endpoint}?refresh=1`);
         if (controller.signal.aborted) return;
@@ -1810,18 +1848,21 @@ function bindPositionChart() {
     } catch (error) {
       if (controller.signal.aborted) return;
       retry.hidden = false;
-      display(data ? "加载失败，保留上次行情" : "加载失败，请稍后重试");
+      retry.textContent = "重试加载";
+      display(data ? (detail || "加载失败。") + "已保留上次行情。" : detail || `${label}加载失败，请稍后重试`);
       if (!data) {
-        document.getElementById("chart-regime-status").textContent = "暂无分析数据";
+        if (!minute) document.getElementById("chart-regime-status").textContent = "暂无分析数据";
         return;
       }
+    } finally {
+      if (!controller.signal.aborted) retry.disabled = false;
     }
 
     if (!data?.kline?.length || data.checked === false) retry.hidden = false;
-    recent.delete(code);
-    recent.set(code, data);
+    recent.delete(key);
+    recent.set(key, data);
     if (recent.size > 8) recent.delete(recent.keys().next().value);
-    if (!data.analysis) return;
+    if (minute || !data.analysis) return;
     // 只补齐同一标的、同一交易日的双周期结果。分钟源失败时保留图中日线。
     let analysis = data.analysis;
     try {
@@ -1857,6 +1898,22 @@ function bindPositionChart() {
     showStock();
   }
 
+  for (const btn of periods) {
+    btn.addEventListener("click", () => {
+      if (btn === active) return;
+      active = btn;
+      for (const other of periods) other.setAttribute("aria-pressed", String(other === active));
+      const title = active.dataset.period === "1d" ? "日 K 图" : active.textContent.trim() + "图";
+      document.getElementById("position-charts-title").textContent = title;
+      document.title = title + " · 持仓工作台";
+      chart.setAttribute("aria-label", title + "走势");
+      const url = new URL(window.location.href);
+      if (active.dataset.period === "1d") url.searchParams.delete("period");
+      else url.searchParams.set("period", active.dataset.period);
+      window.history.replaceState(null, "", url);
+      showStock();
+    });
+  }
   retry.addEventListener("click", () => showStock(null, true));
   search.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing) return;

@@ -182,3 +182,31 @@ test('日 K 缺失报价不会变成零价，三位报价保留精度，首日�
   assert.match(el.innerHTML, /class="k-last-label">0\.361/);
   assert.doesNotMatch(el.innerHTML, /NaN|Infinity/);
 });
+
+test('分钟 K 线保留时分，按根计算均线，末根以行情收线标记决定暂定状态', () => {
+  const { renderKlineChart } = functions('app.js', 'function priceY(', 'function renderChartRegime(',
+    'renderKlineChart', { PALETTE: {}, localStorage: { getItem() { return null; } } });
+  const slider = {setAttribute(k, v) { this[k] = v; }}, range = {};
+  const controls = {querySelector: selector => selector === '#chart-range' ? range : slider};
+  const bars = Array.from({length:13}, (_, i) => ({
+    date: '2026-12-' + (10 + Math.floor(i / 2)) + (i % 2 ? ' 15:00' : ' 11:30'),
+    open:10+i, high:12+i, low:9+i, close:11+i, volume:100,
+  }));
+  const el = { clientWidth:260, ownerDocument:{getElementById:()=>controls}, dataset: {
+    period:'120m', intraday:'true', kline:JSON.stringify([
+      {...bars[0], date:'2026-12-10'}, {...bars[0], date:'2026-12-10 25:00'}, ...bars,
+    ]),
+  }};
+  renderKlineChart(el);
+  assert.equal(slider.max, 12);
+  assert.match(el.innerHTML, /class="k-date">12-10 11:30/);
+  assert.match(el.innerHTML, /class="k-date">12-16 11:30/);
+  assert.match(el.innerHTML, /k-nine-high">9暂/);
+  assert.match(slider['aria-valuetext'], /2026-12-16 11:30.*未收线.*现 23.00.*MA5:21.00/);
+  assert.equal(range.textContent, '显示 13 根 · 2026-12-16 11:30');
+  el.dataset.intraday = 'false';
+  delete el._klineState;
+  renderKlineChart(el);
+  assert.doesNotMatch(el.innerHTML, /9暂|未收线/);
+  assert.match(slider['aria-valuetext'], /收 23.00/);
+});

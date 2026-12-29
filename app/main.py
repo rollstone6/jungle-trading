@@ -191,8 +191,10 @@ install_site_routes(app, require_session)
 @app.head(MANAGE, include_in_schema=False)
 async def owner_page_head(request: Request, _session: None = Depends(require_session)):
     """只核验权限和参数，避免探活时刷新行情、更新持仓或读取账户数据。"""
-    if request.url.path == "/charts" and (code := request.query_params.get("code")):
-        _check_chart_code(code)
+    if request.url.path == "/charts":
+        if code := request.query_params.get("code"):
+            _check_chart_code(code)
+        _check_chart_period(request.query_params.get("period", "1d"))
     response = Response(media_type="text/html")
     # 动态页面未渲染，不能把空响应长度声明成实际 GET 的长度。
     del response.headers["content-length"]
@@ -307,6 +309,11 @@ def _check_chart_code(code: str) -> None:
         raise HTTPException(status_code=400, detail="股票代码需为 6 位数字")
 
 
+def _check_chart_period(period: str) -> None:
+    if period not in ("1d", "60m", "120m"):
+        raise HTTPException(400, "图表周期可选日 K、60 分钟或 120 分钟。")
+
+
 def _position_bars(conn, code: str) -> list[dict] | None:
     row = conn.execute("SELECT kline_data FROM positions WHERE code=?", (code,)).fetchone()
     return json.loads(row["kline_data"] or "[]") if row else None
@@ -327,8 +334,9 @@ def position_kline_payload(klines: list[dict], minutes: list[dict] | None = None
 
 @app.get("/charts", response_class=HTMLResponse)
 async def position_charts(request: Request, code: str = "", name: str = "",
-                          strategy: str = "", date: str = "",
+                          strategy: str = "", date: str = "", period: str = "1d",
                           _session: None = Depends(require_session)):
+    _check_chart_period(period)
     if code:
         _check_chart_code(code)
     with closing(get_db()) as conn:
@@ -342,8 +350,8 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             positions.append(selected)
         elif selected is None:
             selected = positions[0] if positions else None
-        bars = _position_bars(conn, selected["code"]) if selected else None
-    if selected and bars is None:
+        bars = _position_bars(conn, selected["code"]) if selected and period == "1d" else None
+    if period == "1d" and selected and bars is None:
         # 命中缓存直接出图。慢行情先发页面，后续请求复用正在进行的同一笔取数。
         try:
             bars = await asyncio.wait_for(_fetch_backtest_klines(selected["code"], "1d"), timeout=0.05)
@@ -359,6 +367,7 @@ async def position_charts(request: Request, code: str = "", name: str = "",
             "holding_codes": holding_codes,
             "selected_position": selected,
             "chart_data": chart_data,
+            "chart_period": period,
             "chart_strategy": strategy if eligible or strategy == "accumulation" else "",
             "chart_signal_date": date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
             "chart_backtest_eligible": eligible,
@@ -367,15 +376,62 @@ async def position_charts(request: Request, code: str = "", name: str = "",
     )
 
 
+# 分钟图只读，永不接入持仓日 K 写回或使用回测的 10 分钟缓存。
+# 两个周期共用同一份小时行情。按上海整分钟切换缓存，不能将收线前的快照作为定稿。
+_MINUTE_CHARTS: dict[str, tuple[datetime, dict]] = {}
+
+
+async def _minute_chart(code: str, period: str, refresh: bool) -> dict:
+    from app.services.chart_minutes import build_minute_chart
+    from app.services.market import fetch_kline_sina_minute
+
+    now = datetime.now(SHANGHAI)
+    minute = now.replace(second=0, microsecond=0)
+
+    async def load():
+        hourly = await fetch_kline_sina_minute(code, scale=60)
+        charts = {p: build_minute_chart(hourly, p, now) for p in ("60m", "120m")}
+        if not charts["60m"]["kline"]:
+            raise HTTPException(503, "暂未取得有效的分钟行情，请稍后重试。")
+        if datetime.now(SHANGHAI).replace(second=0, microsecond=0) == minute:
+            _MINUTE_CHARTS.pop(code, None)
+            if len(_MINUTE_CHARTS) >= 16:
+                _MINUTE_CHARTS.pop(next(iter(_MINUTE_CHARTS)))
+            _MINUTE_CHARTS[code] = (minute, charts)
+        return charts
+
+    cached = _MINUTE_CHARTS.get(code)
+    if not refresh and cached and cached[0] == minute:
+        charts = cached[1]
+    else:
+        charts = await _shared_chart_request(("chart-hours", code, minute), load)
+    result = charts[period]
+    if not result["kline"]:
+        raise HTTPException(404, "暂无可合成的 120 分钟行情，请切换到 60 分钟查看。")
+    return {**result, "analysis": None}
+
+
 @app.get("/api/charts/{code}/kline")
-async def chart_kline(code: str, _session: None = Depends(require_session)):
+async def chart_kline(code: str, period: str = "1d", refresh: bool = False,
+                      _session: None = Depends(require_session)):
     """信号或股票池带入的非持仓标的。与持仓刷新分开，绝不写入持仓。"""
     _check_chart_code(code)
+    _check_chart_period(period)
+    if period != "1d":
+        return await _minute_chart(code, period, refresh)
     return position_kline_payload(await _fetch_backtest_klines(code, "1d"))
 
 
 @app.get("/api/positions/{code}/kline")
-async def position_kline(code: str, refresh: bool = False, _session: None = Depends(require_session)):
+async def position_kline(code: str, refresh: bool = False, period: str = "1d",
+                         _session: None = Depends(require_session)):
+    _check_chart_code(code)
+    _check_chart_period(period)
+    if period != "1d":
+        with closing(get_db()) as conn:
+            if not conn.execute("SELECT 1 FROM positions WHERE code=?", (code,)).fetchone():
+                raise HTTPException(status_code=404, detail="该股票不在持仓中。")
+        return await _minute_chart(code, period, refresh)
     with closing(get_db()) as conn:
         bars = _position_bars(conn, code)
     if bars is None:

@@ -13,10 +13,16 @@ const daily = {
 const dual = { ...daily, regime: 'neutral', label: '中性', label_30m: '趋势型', bandwidth_pct_30m: 0.78 };
 const initial = { kline: [{ close: 10 }], latest_date: '2026-12-24', analysis: daily };
 
-function fixture(data = initial, held = true) {
+function fixture(data = initial, held = true, period = '1d') {
   const requests = [], nodes = new Map();
-  for (const [, id] of template.matchAll(/id="((?:chart-|position-kline)[\w-]*)"/g)) {
-    nodes.set(id, { dataset: {}, style: {}, addEventListener(type, fn) { this[type] = fn; } });
+  function node() {
+    return { dataset: {}, style: {}, addEventListener(type, fn) { this[type] = fn; },
+      getAttribute(key) { return this[key]; }, setAttribute(key, value) { this[key] = value; } };
+  }
+  const periods = ['1d','60m','120m'].map((key,i) => ({...node(), dataset:{period:key},
+    textContent:['日 K','60 分钟','120 分钟'][i], 'aria-pressed':String(key===period)}));
+  for (const [, id] of template.matchAll(/id="((?:chart-|position-kline|position-charts-title)[\w-]*)"/g)) {
+    nodes.set(id, node());
   }
   const field = id => nodes.get('chart-' + id);
   const stock = field('stock');
@@ -31,6 +37,7 @@ function fixture(data = initial, held = true) {
     location: new URL('https://example.com/charts?code=600001&name=A&strategy=breakout&date=2026-12-24#origin'),
     history: { replaceState(_, unused, url) { win.location = url; } }, addEventListener() {},
   };
+  if (period !== '1d') win.location.searchParams.set('period', period);
   const signal = { remove() { this.removed = true; } };
   const start = source.indexOf('function renderChartRegime(');
   const end = source.indexOf('\nbindPositionChart();', start);
@@ -38,20 +45,90 @@ function fixture(data = initial, held = true) {
   vm.runInNewContext(source.slice(start, end) + '\nbindPositionChart();', {
     window: win, document: {
       getElementById: id => nodes.get(id), querySelector: selector => selector === '.signal-context' ? signal : null,
+      querySelectorAll: selector => selector === '#chart-periods [data-period]' ? periods : [],
     },
     URL, AbortController, PALETTE: { regimeGrad: {} }, apiUrl: path => path,
     renderKlineChart() {}, bindKlineInteraction() {}, openKlineSettings() {},
     // Deliberately complete aborted requests to exercise the late-response guard.
     fetch: (path, { signal }) => new Promise(resolve => requests.push({
-      path, signal, async respond(body) {
-        resolve({ ok: !!body, json: async () => body });
+      path, signal, async respond(body, status = body ? 200 : 503) {
+        resolve({ ok: status === 200, status, json: async () => body });
         await new Promise(done => setImmediate(done));
       },
     })),
   });
   return { requests, field, win, signal, chart: nodes.get('position-kline'),
+    period(key) { periods.find(btn => btn.dataset.period === key).click(); },
+    active() { return periods.filter(btn => btn['aria-pressed']==='true').map(btn=>btn.dataset.period); },
     select(value) { stock.value = value; stock.change(); } };
 }
+
+function minuteData(period, intraday = true) {
+  const date = period === '60m' ? '2026-12-29 10:30' : '2026-12-29 11:30';
+  return { period, intraday, latest_date:date, analysis:null, kline:[{date, close:21}] };
+}
+
+test('切换周期保留信号与股票，拒绝迟到的日线分析和 60 分钟请求', async () => {
+  const {period, active, field, win, signal, requests, chart} = fixture();
+  period('60m');
+  assert.equal(requests[1].path, '/api/positions/600001/kline?period=60m');
+  assert.equal(chart.dataset.kline, '[]');
+  assert.equal(field('regime-data').hidden, true);
+  period('120m');
+  period('120m');
+  assert.deepEqual(active(), ['120m']);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].path, '/api/positions/600001/kline?period=120m');
+  assert.ok(requests[0].signal.aborted && requests[1].signal.aborted);
+  await requests[2].respond(minuteData('120m'));
+  await requests[1].respond(minuteData('60m'));
+  await requests[0].respond({ code:'600001', latest_date:initial.latest_date, analysis:dual });
+  assert.equal(win.location.searchParams.get('period'), '120m');
+  assert.equal(win.location.searchParams.get('strategy'), 'breakout');
+  assert.ok(!signal.removed);
+  assert.equal(chart.dataset.period, '120m');
+  assert.equal(chart.dataset.intraday, 'true');
+  assert.match(field('status').textContent, /120 分钟.*11:30.*未收线/);
+  assert.equal(field('regime-data').hidden, true);
+  assert.match(field('regime-status').textContent, /新浪原始行情.*未另做复权.*切换到日 K/);
+  period('1d');
+  assert.equal(win.location.searchParams.has('period'), false);
+  assert.equal(requests.at(-1).path, '/api/positions/600001/kline');
+  assert.equal(chart.dataset.kline, JSON.stringify(initial.kline));
+  assert.equal(field('regime-data').hidden, false);
+});
+
+test('股票池直达分钟图，换股、失败重试和主动刷新均沿用所选周期', async () => {
+  const {period, field, select, win, requests, chart} = fixture(null, false, '60m');
+  assert.equal(requests[0].path, '/api/charts/600001/kline?period=60m');
+  await requests[0].respond(minuteData('60m'));
+  assert.equal(field('retry').textContent, '刷新行情');
+  select('600002');
+  assert.equal(win.location.searchParams.get('period'), '60m');
+  assert.equal(requests[1].path, '/api/positions/600002/kline?period=60m');
+  await requests[1].respond(initial);
+  assert.equal(chart.dataset.kline, '[]');
+  assert.equal(field('retry').textContent, '重试加载');
+  field('retry').click();
+  assert.equal(requests[2].path, '/api/positions/600002/kline?period=60m&refresh=1');
+  await requests[2].respond({...minuteData('60m'), needs_refresh:true});
+  assert.match(field('status').textContent, /可能滞后/);
+  assert.equal(requests.length, 3);
+  field('retry').click();
+  await requests[3].respond(minuteData('60m', false));
+  assert.equal(chart.dataset.intraday, 'false');
+  assert.doesNotMatch(field('status').textContent, /未收线|滞后/);
+  period('120m');
+  assert.equal(chart.dataset.kline, '[]');
+  await requests[4].respond({detail:'暂无可合成的 120 分钟行情，请切换到 60 分钟查看。'}, 404);
+  assert.match(field('status').textContent, /切换到 60 分钟/);
+  assert.equal(chart.dataset.kline, '[]');
+  period('60m');
+  assert.equal(chart.dataset.kline, JSON.stringify(minuteData('60m').kline));
+  await requests[5].respond({detail:'暂未取得有效的分钟行情，请稍后重试。'}, 503);
+  assert.match(field('status').textContent, /暂未取得有效的分钟行情.*保留上次行情/);
+  assert.equal(field('retry').disabled, false);
+});
 
 test('切换股票时清除旧预警，迟到的分钟行情不能覆盖新图', async () => {
   const { requests, select, field } = fixture({ ...initial, analysis: {
