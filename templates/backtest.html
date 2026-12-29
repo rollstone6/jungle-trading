@@ -5,15 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>量化回测 - 持仓工作台</title>
     {% include "_theme_init.html" %}
-    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
+    <link rel="stylesheet" href="/static/styles.css?v=20261229g">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
-        .backtest-container {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-        
         .backtest-header {
             background: var(--accent-grad);
             color: white;
@@ -551,6 +545,12 @@
         .backtest-container .st-pick.picked::before { content:"✓ "; }
         .backtest-container .sc-params, .backtest-container #compare-wrap { overflow-wrap:anywhere; }
         .backtest-form .strategy-cards { grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr)); }
+        @media (min-width: 1024px) {
+            .backtest-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
+            .backtest-form > * { grid-column: 1 / -1; min-width: 0; }
+            .backtest-form > :is(.bt-pair, .run-button) { grid-column: auto; }
+            .backtest-form > .run-button.run-all { margin-top: 0; }
+        }
         .backtest-form .strategy-card .sc-editor { cursor:auto; }
         .backtest-form :is(.st-search-box,.mp-wrap) input { min-width:0; }
         .backtest-form .mp-wrap input { width:18px; padding:0; }
@@ -577,7 +577,7 @@
 </head>
 <body>
     <a class="skip-content" href="#workbench">跳到主要内容</a>
-    <div class="backtest-container">
+    <div class="backtest-container workbench-shell">
         <div class="backtest-header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2 M8.5 2h7 M7 15h10"/></svg> 量化回测实验室</h1>
             <p>使用历史数据验证交易策略</p>
@@ -596,7 +596,7 @@
         <!-- 回测表单 -->
         <div class="backtest-form">
             <div id="signal-source" role="note" style="display:none;padding:12px 14px;margin-bottom:14px;border:1px solid var(--line);border-radius:8px;line-height:1.7;"></div>
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <div class="bt-label">1 · 选择股票 <small style="color:var(--muted-2); font-weight:400;">（可多只，与策略交叉对比）
                     <button type="button" id="st-clear" class="mini-link-btn" style="color:var(--muted-2);">清空</button>
                 </small></div>
@@ -621,7 +621,7 @@
                 <script id="pool-data" type="application/json">{{ pool_json | safe }}</script>
             </div>
             
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="period-select">2 · K 线周期</label>
                 <select id="period-select" aria-label="回测周期">
                     <option value="1d">日线（约 1.5 年历史）</option>
@@ -653,13 +653,13 @@
                 <small id="strategy-picked" role="status" style="color:var(--muted-2);"></small>
             </div>
             
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="initial-cash">4 · 初始资金（元，最低 0.01）</label>
                 <input type="number" id="initial-cash" required inputmode="decimal" value="100000" min="0.01" step="0.01" aria-describedby="initial-cash-error">
                 <small class="field-error" id="initial-cash-error"></small>
             </div>
 
-            <div class="form-group">
+            <div class="form-group bt-pair">
                 <label for="commission">手续费率（单边）</label>
                 <input type="number" id="commission" required inputmode="decimal" value="0.001" min="0" step="any" aria-describedby="commission-hint commission-error">
                 <small class="field-error" id="commission-error"></small>

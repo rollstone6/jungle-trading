@@ -33,7 +33,10 @@ function fixture(data = initial, held = true, period = '1d') {
   stock.value = '600001';
   Object.defineProperty(stock, 'selectedOptions', { get: () => stock.options.filter(o => o.value === stock.value) });
   nodes.get('position-kline-data').textContent = JSON.stringify(data);
+  const clock = { now: 0, open: true };
+  const storage = new Map();
   const win = {
+    setInterval(fn, ms) { assert.equal(ms, 60000); this.tick = fn; },
     location: new URL('https://example.com/charts?code=600001&name=A&strategy=breakout&date=2026-12-24#origin'),
     history: { replaceState(_, unused, url) { win.location = url; } }, addEventListener() {},
   };
@@ -42,10 +45,18 @@ function fixture(data = initial, held = true, period = '1d') {
   const start = source.indexOf('function renderChartRegime(');
   const end = source.indexOf('\nbindPositionChart();', start);
   assert.ok(start >= 0 && end > start);
-  vm.runInNewContext(source.slice(start, end) + '\nbindPositionChart();', {
-    window: win, document: {
+  const doc = {
+      addEventListener(type, fn) { this[type] = fn; },
       getElementById: id => nodes.get(id), querySelector: selector => selector === '.signal-context' ? signal : null,
       querySelectorAll: selector => selector === '#chart-periods [data-period]' ? periods : [],
+  };
+  vm.runInNewContext(source.slice(start, end) + '\nbindPositionChart();', {
+    window: win, document: doc, Date: { now: () => clock.now },
+    localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
+    isCnTradingRefreshWindow: () => clock.open,
+    ensureKlineState(el) {
+      el._klineState = {points: JSON.parse(el.dataset.kline), pointers:new Map()};
+      return el._klineState;
     },
     URL, AbortController, PALETTE: { regimeGrad: {} }, apiUrl: path => path,
     renderKlineChart() {}, bindKlineInteraction() {}, openKlineSettings() {},
@@ -57,7 +68,7 @@ function fixture(data = initial, held = true, period = '1d') {
       },
     })),
   });
-  return { requests, field, win, signal, chart: nodes.get('position-kline'),
+  return { requests, field, win, doc, clock, storage, signal, chart: nodes.get('position-kline'),
     period(key) { periods.find(btn => btn.dataset.period === key).click(); },
     active() { return periods.filter(btn => btn['aria-pressed']==='true').map(btn=>btn.dataset.period); },
     select(value) { stock.value = value; stock.change(); } };
@@ -67,6 +78,61 @@ function minuteData(period, intraday = true) {
   const date = period === '60m' ? '2026-12-29 10:30' : '2026-12-29 11:30';
   return { period, intraday, latest_date:date, analysis:null, kline:[{date, close:21}] };
 }
+
+test('持仓日线在前台检查更新，隐藏、休市、关闭刷新和请求进行中均不重复加载', async () => {
+  const {win, doc, field, chart, requests, clock, storage} = fixture();
+  await requests[0].respond({analysis:dual});
+  clock.now = 14 * 60000;
+  win.tick();
+  clock.now += 60000;
+  doc.hidden = true;
+  win.tick();
+  doc.visibilitychange();
+  doc.hidden = false;
+  clock.open = false;
+  win.tick();
+  assert.equal(requests.length,1);
+  doc.visibilitychange();
+  assert.equal(requests[1].path,'/api/positions/600001/kline?refresh=1');
+  clock.open = true;
+  clock.now += 15 * 60000;
+  win.tick();
+  assert.equal(requests.length,2);
+  await requests[1].respond({latest_date:'2026-12-29', kline:[{close:30}]});
+  assert.equal(chart.dataset.kline,'[{"close":30}]');
+  field('auto').checked = false;
+  field('auto').change();
+  assert.equal(storage.get('jungle-chart-auto-refresh'), 'off');
+  win.tick();
+  assert.equal(requests.length,2);
+});
+
+test('分钟图回看、拖动和请求中转到历史均保持原图，回到最新后保留缩放并重算', async () => {
+  const {win, chart, requests, clock} = fixture(null, true, '120m');
+  const first = minuteData('120m');
+  await requests[0].respond(first);
+  const state = chart._klineState = {points:[{},{}], selected:0, pointers:new Map(), start:1, visible:1};
+  clock.now = 15 * 60000;
+  win.tick();
+  state.selected = 1;
+  state.pointers.set(5,{});
+  win.tick();
+  assert.equal(requests.length,1);
+  state.pointers.clear();
+  win.tick();
+  assert.equal(requests[1].path,'/api/positions/600001/kline?period=120m&refresh=1');
+  state.selected = 0;
+  const updated = {...first,kline:[...first.kline,{date:'2026-12-29 15:00',close:28}]};
+  await requests[1].respond(updated);
+  assert.equal(chart.dataset.kline,JSON.stringify(first.kline));
+  state.selected = 1;
+  clock.now += 15 * 60000;
+  win.tick();
+  await requests[2].respond(updated);
+  assert.equal(chart.dataset.kline,JSON.stringify(updated.kline));
+  assert.equal(chart._klineState.visible,1);
+  assert.equal(chart._klineState.start,1);
+});
 
 test('切换周期保留信号与股票，拒绝迟到的日线分析和 60 分钟请求', async () => {
   const {period, active, field, win, signal, requests, chart} = fixture();

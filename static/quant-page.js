@@ -784,17 +784,21 @@ let CHIP_LAST = null;   // 最近一次筹码图入参（主题切换重绘用�
 let chipRows = [], chipExtraReady = false;
 function chipRowHTML(s, i) {
     const m = s.metrics;
+    const shift = s.chipShift;
+    // 扫描完成时间可能与各股最后一根日线相差数日。旧快照缺行情日时保留空值。
+    const day = s.date || shift?.date || '—';
+    const movement = !shift?.available ? '缺数据' : !shift.confirmed ? '待确认' :
+        shift.triggered ? `<span class="shift-badge">已触发</span><br>${Number(shift.strengthPp).toFixed(2)} 个百分点` : '未触发';
     return `<tr class="${i >= CHIP_TOP_N ? 'chip-extra' : ''}">
-        <td style="font-weight:600">${esc(s.name)}${shiftBadge(s.chipShift)}</td>
-        <td class="mono">${esc(s.symbol)}</td>
+        <td><strong>${esc(s.name)}</strong><br><small>${esc(s.symbol)}</small></td>
+        <td class="mono">${esc(day)}</td>
         <td class="mono">${s.close}</td>
         <td class="mono">${m.peak_price}</td>
         <td class="mono">${m.conc_90}%</td>
         <td class="mono">${m.conc_70}%</td>
         <td class="mono">${m.peak_ratio}%</td>
         <td><span class="badge ${m.pass ? 'ok' : 'no'}">${m.score}</span></td>
-        <td class="mono" title="${esc(s.chipShift?.reason || s.date || '')}">${s.chipShift?.available ?
-            (s.chipShift.confirmed ? (s.chipShift.triggered ? Number(s.chipShift.strengthPp).toFixed(2) + ' 个百分点' : '未触发') : '待确认') : '缺数据'}</td>
+        <td class="mono" title="${esc(shift?.reason || '')}">${movement}</td>
         <td><button type="button" class="link-btn" data-chip-row="${i}">查看分布</button></td>
     </tr>`;
 }
@@ -831,9 +835,10 @@ function renderChip(d) {
             moreBtn.hidden = true;
         }
         meta.innerHTML = metaHTML([
-            `数据日期 <b>${d.asOf}</b>`, `更新于 ${d.fetchedAt}`,
-            mkScopeTag(d).replace(/ · $/, ''),
-            total > CHIP_TOP_N ? `按综合评分降序 · 默认前${CHIP_TOP_N}` : '按综合评分降序',
+            `上次扫描 <b>${esc(d.fetchedAt || d.asOf || '—')}</b>`,
+            esc(mkScopeTag(d)),
+            d.scope === 'market' ? '按需扫描，点「重新扫描」更新列表' :
+                '周一至周五 15:45（北京时间）起自动重扫，刷新页面查看新结果',
         ]);
         updateScrollHints();
     }
@@ -1288,7 +1293,7 @@ async function showChipDetail(symbol, name) {
         if (controller.signal.aborted) return;
         const m = d.metrics;
         document.getElementById('chip-detail-sub').innerHTML =
-            [`数据日 ${d.asOf}`, `现价 ${d.close}`, `峰值价 ${m.peak_price}`, `90%集中 ${m.conc_90}%`, `综合评分 ${m.score}${m.pass ? '（达标）' : ''}`,
+            [`行情日期 ${d.asOf || '—'}`, `日线价格 ${d.close}`, `峰值价 ${m.peak_price}`, `90%集中 ${m.conc_90}%`, `综合评分 ${m.score}${m.pass ? '（达标）' : ''}`,
              d.previous ? `对比 ${d.previous.date}：收盘 ${d.previous.close} / 旧峰 ${d.previous.metrics.peak_price}` : '历史不足，暂无上一日对比']
             .map(t => `<span class="sub-item">${esc(t)}</span>`).join('');
         const items = [

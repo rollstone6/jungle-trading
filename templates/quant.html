@@ -5,15 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>量化信号中心 - 持仓工作台</title>
     {% include "_theme_init.html" %}
-    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
+    <link rel="stylesheet" href="/static/styles.css?v=20261229g">
     <link rel="stylesheet" href="/static/quant-overview.css?v=20261229d">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <script defer src="/static/theme.js?v=20261229d"></script>
     <script defer src="/static/chart-loader.js?v=20261227a"></script>
-    <script defer src="/static/quant-page.js?v=20261229e"></script>
+    <script defer src="/static/quant-page.js?v=20261229g"></script>
     <style>
-        .quant-container { max-width: 1280px; margin: 0 auto; padding: 20px; }
-
         .quant-header {
             background: var(--accent-grad);
             color: white; padding: 12px 18px; border-radius: 12px;
@@ -342,7 +340,6 @@
         .lab-err-banner #lab-err-text { flex:1 1 160px; }
         .quant-container :is(.signal-evidence,.scan-meta,.lab-err-banner,.sent-breadth-warn,.lab-kpi,.overview-setup) { overflow-wrap:anywhere; }
         @media (max-width: 640px) {
-            .quant-container { padding-inline:12px; }
             .tab-row, .sub-tab-row, .lab-subtabs {
                 display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;
             }
@@ -475,7 +472,7 @@
 </head>
 <body>
     <a class="skip-content" href="#workbench">跳到主要内容</a>
-    <div class="quant-container">
+    <div class="quant-container workbench-shell">
         <div class="quant-header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9 M7.8 4.7c3.4-3.4 8.6-3.4 12 0 M16.1 19.1c3.9-3.9 3.9-10.3 0-14.2 M19.1 16.1c3.4-3.4 3.4-8.6 0-12 M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0-2 0"/></svg> 量化信号中心</h1>
             <p>综合扫描 · 策略信号 · 趋势过滤 · 箱体检测 · 筹码分布</p>
@@ -719,7 +716,7 @@
                 <label for="chip-symbol">股票代码</label>
                 <input type="search" id="chip-symbol" inputmode="numeric" pattern="[0-9]{6}" placeholder="6 位股票代码" aria-label="6 位股票代码" maxlength="6" autocomplete="off" required>
                 <button type="submit" class="scan-btn">查单股筹码</button>
-                <span>上方筹码向主峰集中为换手估算，可在综合扫描中筛选全市场。</span>
+                <span>盘中查询同一股票，15 分钟内可能复用行情。上方筹码向主峰集中按换手率估算，可在综合扫描中筛选全市场。</span>
             </form>
             <div class="detail-box" id="chip-detail" tabindex="-1" role="region" aria-labelledby="chip-detail-title">
                 <button type="button" class="detail-close" id="chip-detail-close" aria-label="收起筹码分布详情"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18 M6 6l12 12"/></svg></button>
@@ -728,15 +725,15 @@
                 <div id="chip-detail-shift" aria-live="polite"></div>
                 <div class="detail-grid" id="chip-detail-metrics"></div>
                 <canvas id="chip-canvas" role="img" aria-describedby="chip-detail-sub chip-detail-shift" aria-label="筹码分布图"></canvas>
-                <div class="sub" style="margin-top:10px">横轴为价格，纵轴为筹码占比。灰柱是前一交易日，彩柱是当前交易日。阴影标出本次比较的主峰区间，图上相邻档位可能合并，统计按完整分布计算。</div>
+                <div class="sub" style="margin-top:10px">横轴为价格，纵轴为筹码占比。彩柱对应所示行情日期，灰柱对应前一交易日。阴影标出本次比较的主峰区间，图上相邻档位可能合并，统计按完整分布计算。</div>
             </div>
             <div class="kpi-grid cols-3" id="chip-kpi"><div class="loading">加载中...</div></div>
             <div class="scroll-fade">
             <div class="table-scroll">
 <table class="data-table">
                 <thead><tr>
-                    <th>名称</th><th>代码</th><th>现价</th><th>峰值价</th><th>90%集中</th><th>70%集中</th>
-                    <th>主峰占比（±2σ）</th><th>评分</th><th>上方向主峰集中</th><th>分布</th>
+                    <th>股票</th><th>行情日期</th><th>日线价格</th><th>峰值价</th><th>90%集中</th><th>70%集中</th>
+                    <th>主峰占比（±2σ）</th><th aria-sort="descending">评分 ↓</th><th>上方向主峰集中</th><th>分布</th>
                 </tr></thead>
                 <tbody id="chip-body"><tr><td colspan="10" class="loading">加载中...</td></tr></tbody>
             </table>

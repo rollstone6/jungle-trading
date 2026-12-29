@@ -68,6 +68,21 @@
 .holdings .holdings-fields [data-holdings-direction]:hover { background: var(--tint-blue-bg); }
 .holdings .holdings-fields input::placeholder { color: var(--muted-2); opacity: 1; }
 .holdings .holdings-filters { margin: var(--sp-2) 0 var(--sp-3); }
+@media (min-width: 1100px) {
+  .holdings-controls:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    margin-bottom: 12px;
+  }
+  .holdings .holdings-controls .holdings-filters,
+  .holdings .holdings-controls [data-holdings-count] { margin: 0; }
+  .holdings .holdings-controls [data-holdings-count] { margin-inline-start: auto; }
+  .holdings .holdings-table .holdings-status .holdings-risk { display: inline-block; margin: 0 0 0 6px; }
+  .holdings-table .holdings-row > :is(th, td) { padding-block: 10px; }
+  .home-triage .triage-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+}
 .holdings .rf-btn {
   display: inline-flex;
   align-items: center;

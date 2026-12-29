@@ -5,10 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>资金流向背离监测 - 持仓工作台</title>
     {% include "_theme_init.html" %}
-    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
+    <link rel="stylesheet" href="/static/styles.css?v=20261229g">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
-        .page { max-width: 1100px; margin: 0 auto; padding: 20px; }
         .header {
             background: var(--accent-grad);
             color: #fff; padding: 12px 18px; border-radius: 12px; margin-bottom: 12px;
@@ -56,7 +55,7 @@
 </head>
 <body>
     <a class="skip-content" href="#workbench">跳到主要内容</a>
-    <div class="page">
+    <div class="page workbench-shell">
         <div class="header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 7c2-2 4-2 6 0s4 2 6 0 4-2 6 0 M2 12c2-2 4-2 6 0s4 2 6 0 4-2 6 0 M2 17c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/></svg> 资金流向背离监测</h1>
             <p>查看股价下跌且资金净流入的标的</p>
@@ -77,19 +76,19 @@
         </div>
         <div class="signal-box">
             <h2><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8Z"/></svg> 背离信号</h2>
-            <p>跌幅大于 1%，净流入占比大于 1.5%，成交额超过 5000 万元。排除 ST、北交所及名称以 N 或 C 开头的股票。</p>
-            <p>按净流入金额降序排列，最多列出 50 条。东财使用主力净流入，新浪使用其净额口径，未单列的大单显示为 —。</p>
+            <p id="flow-basis">净流入占比 = 净流入额 ÷ 该股当日成交额 × 100%。</p>
+            <p>跌幅超过 1%，净流入占比超过 1.5%，成交额超过 5000 万元。排除 ST、北交所及名称以 N 或 C 开头的股票。按净流入额降序列出前 50 只。</p>
             <div class="table-scroll">
-<table class="data-table" aria-label="背离信号，按净流入金额降序">
-                <thead><tr><th scope="col">代码</th><th scope="col">名称</th><th scope="col">现价</th><th scope="col">涨跌幅</th><th scope="col">净流入</th><th scope="col">净流入占比</th><th scope="col">超大单</th><th scope="col">大单</th><th scope="col">成交额</th></tr></thead>
+<table class="data-table" aria-label="背离信号，按净流入金额降序" aria-describedby="flow-basis">
+                <thead><tr><th scope="col">代码</th><th scope="col">名称</th><th scope="col">现价</th><th scope="col">涨跌幅</th><th scope="col" id="signals-net">净流入</th><th scope="col">净流入／成交额</th><th scope="col">超大单净额</th><th scope="col">大单净额</th><th scope="col">成交额</th></tr></thead>
                 <tbody id="signals"><tr><td colspan="9" class="loading">加载中...</td></tr></tbody>
             </table>
 </div>
         </div>
         <h2 class="sec"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18 M7 14l3-3 3 2 4-5 M17 8h3v3"/></svg> 净流入前 20 名（已获取样本）</h2>
         <div class="table-scroll">
-<table class="data-table" aria-label="样本净流入前二十名">
-            <thead><tr><th scope="col">名次</th><th scope="col">代码</th><th scope="col">名称</th><th scope="col">涨跌幅</th><th scope="col">净流入</th><th scope="col">净流入占比</th></tr></thead>
+<table class="data-table" aria-label="样本净流入前二十名" aria-describedby="flow-basis">
+            <thead><tr><th scope="col">名次</th><th scope="col">代码</th><th scope="col">名称</th><th scope="col">涨跌幅</th><th scope="col" id="top-net">净流入</th><th scope="col">净流入／成交额</th></tr></thead>
             <tbody id="top"><tr><td colspan="6" class="loading">加载中...</td></tr></tbody>
         </table>
 </div>
@@ -105,7 +104,7 @@
             btn.disabled = true;
             btn.textContent = refresh ? '刷新中…' : '加载中…';
             document.getElementById('meta').textContent = (refresh ? '正在刷新…' : '正在加载…')
-                + (lastSnapshot ? ' 仍显示 ' + lastSnapshot + ' 的数据' : '');
+                + (lastSnapshot ? ' 仍显示上次快照（' + lastSnapshot + '）' : '');
             try {
                 const r = await fetch(`/api/research/moneyflow` + (refresh ? '?refresh=1' : ''));
                 const d = await r.json();
@@ -122,8 +121,8 @@
                     btn.focus();
                 }
                 banner.hidden = true;
-                lastSnapshot = d.fetchedAt || '未知时间';
-                document.getElementById('meta').textContent = d.stale ? `刷新失败，展示 ${lastSnapshot} 的缓存数据（${d.source || '东方财富'}）` : `更新于 ${lastSnapshot} · 数据源 ${d.source || '东方财富'} · 缓存 5 分钟`;
+                lastSnapshot = `${d.fetchedAt || '未知时间'} · 数据源 ${d.source || '未标明'}`;
+                document.getElementById('meta').textContent = d.stale ? `刷新失败，展示缓存数据（${lastSnapshot}）` : `更新于 ${lastSnapshot} · 缓存 5 分钟`;
                 document.getElementById('meta').textContent += d.source_total
                     ? ` · 已取 ${d.universe}/${d.source_total} 只，按净流入降序取样`
                     : ` · 已取 ${d.universe} 只，仅统计返回样本`;
@@ -160,6 +159,14 @@
                     <td class="${tone(s.chg)}">${amount(s.chg, '%', true)}</td>
                     <td class="${tone(s.main_inflow_wan)}">${amount(s.main_inflow_wan, '万', true)}</td><td>${amount(s.inflow_rate, '%')}</td>
                 </tr>`).join('') || '<tr><td colspan="6" class="loading">暂无数据</td></tr>';
+            const eastmoney = d.source === '东方财富';
+            const sina = d.source === '新浪财经';
+            const net = eastmoney ? '主力净流入' : sina ? '新浪净流入' : '净流入';
+            const note = eastmoney ? '东方财富将超大单和大单的买入额减去卖出额，得到主力净流入额。'
+                : sina ? '新浪按流入额减去流出额统计，未单列的大单净额显示为 —。' : '';
+            document.getElementById('flow-basis').textContent = `净流入占比 = ${net}额 ÷ 该股当日成交额 × 100%。${note}`;
+            document.getElementById('signals-net').textContent = net;
+            document.getElementById('top-net').textContent = net;
             document.getElementById('k-universe').textContent = d.valid_count;
             document.getElementById('k-signals').textContent = d.signal_count;
             document.getElementById('signals').innerHTML = signals;

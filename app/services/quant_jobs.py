@@ -50,8 +50,7 @@ ERROR_COOLDOWN = 30.0
 #: 网络取数，串行队列下最坏 ≈ 闸排队(前一任务最长耗时) + 自身耗时。
 #: 取 30 分钟（= 10 分钟级首跑的 3 倍余量，见模块 docstring 历史超时上限）：
 #: 超过即视为 compute 线程挂死（网络 hang / 死锁），置 error 并放行重算，
-#: 避免该 key 永卡 running 的 singleflight 死锁态。残留旧任务若后来完成，
-#: prime/error 覆盖写 _JOBS 无害（payload 落盘是幂等结果）。
+#: 避免该 key 永卡 running。迟到的旧任务不能覆盖新一轮的进程内状态。
 RUNNING_TIMEOUT_SECONDS = 30 * 60
 
 
@@ -67,7 +66,12 @@ def _today() -> str:
 
 
 def prime(key: str, payload: dict) -> None:
-    """写入当日 ready 结果（定时预热 / 任务完成共用）。"""
+    """定时预热不能替正在轮询的同键扫描宣布完成。"""
+    if _JOBS.get(key, {}).get("status") != "running":
+        _publish(key, payload)
+
+
+def _publish(key: str, payload: dict) -> None:
     _RESULTS[key] = (_today(), payload)
     _JOBS[key] = {"status": "done", "ts": time.time()}
 
@@ -102,7 +106,7 @@ async def run_snapshot(key, compute, fresh, *, force=False, poll=False, wait=0.0
         if previous and not poll:
             error["preview"] = previous[1]
         return error
-    if previous and not force and job.get("status") != "running":
+    if previous and not force and job.get("status") not in ("running", "error"):
         if fresh(previous[1]):
             return {"status": "ready", **previous[1]}
         if poll and job.get("status") == "done":
@@ -117,20 +121,11 @@ async def run_snapshot(key, compute, fresh, *, force=False, poll=False, wait=0.0
 async def run(key: str, compute, *, force: bool = False, snapshot: bool = False) -> dict:
     """返回 ready payload（含 status=ready）或 scanning / error 状态。
 
-    - 未 force 且有当日缓存（进程内或磁盘）→ 直接 ready（不占并发闸）。
     - 有任务 running → scanning（singleflight：绝不重复提交，force 也复用）。
-    - error 冷却期内（非 force）→ error；force 可立即重试。
+    - error 冷却期内（非 force）→ error，冷却结束或 force 时重新提交。
+    - 没有未完成或失败的任务且未 force → 优先复用当日进程内或磁盘缓存。
     - 其余情况 → 提交后台任务并立即返回 scanning。
     """
-    if not force:
-        got = _RESULTS.get(key)
-        if got and got[0] == _today():
-            return {"status": "ready", **got[1]}
-        cached = qs.today_cache(key)
-        if cached:
-            _RESULTS[key] = (_today(), cached)
-            return {"status": "ready", **cached}
-
     job = _JOBS.get(key)
     if job and job.get("status") == "running":
         # 超时兜底（P2-2）：running 超 RUNNING_TIMEOUT_SECONDS 视为 compute
@@ -147,18 +142,26 @@ async def run(key: str, compute, *, force: bool = False, snapshot: bool = False)
             job = _JOBS[key]
         else:
             return _scanning(key, job)
-    if (job and job.get("status") == "error" and not force
-            and time.time() - job.get("ts", 0) < ERROR_COOLDOWN):
-        return {"status": "error", "key": key, "error": job.get("error", "")}
+    if job and job.get("status") == "error":
+        if not force and time.time() - job.get("ts", 0) < ERROR_COOLDOWN:
+            return {"status": "error", "key": key, "error": job.get("error", "")}
+    elif not force:
+        # 轮询不带 refresh=1，旧缓存不能掩盖本次刷新进度或失败。
+        got = _RESULTS.get(key)
+        if got and got[0] == _today():
+            return {"status": "ready", **got[1]}
+        cached = qs.today_cache(key)
+        if cached:
+            _RESULTS[key] = (_today(), cached)
+            return {"status": "ready", **cached}
 
-    _JOBS[key] = {"status": "running", "startedAt": time.time(),
-                  "ts": time.time()}
-    task = asyncio.create_task(_execute(key, compute, snapshot=snapshot))
+    job = _JOBS[key] = {"status": "running", "startedAt": time.time(), "ts": time.time()}
+    task = asyncio.create_task(_execute(key, job, compute, snapshot=snapshot))
     if snapshot:
-        _JOBS[key]["_task"] = task
+        job["_task"] = task
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
-    return _scanning(key, _JOBS[key])
+    return _scanning(key, job)
 
 
 def _scanning(key: str, job: dict) -> dict:
@@ -173,20 +176,26 @@ def _scanning(key: str, job: dict) -> dict:
     }
 
 
-async def _execute(key: str, compute, *, snapshot: bool = False) -> None:
-    started = _JOBS.get(key, {}).get("startedAt")
+async def _execute(key: str, job: dict, compute, *, snapshot: bool = False) -> None:
+    started = job["startedAt"]
     # 点金只有一个键，沿用同键互斥，独立于长时间占满名额的两项股票池扫描。
     async with (nullcontext() if snapshot else _gate()):
+        if _JOBS.get(key) is not job:
+            return
         try:
             payload = await asyncio.to_thread(compute)
         except Exception as exc:
+            if _JOBS.get(key) is not job:
+                return
             logger.warning("quant job %s compute 异常: %s", key, exc)
             _JOBS[key] = {"status": "error",
                           "error": f"{type(exc).__name__}: {exc}",
                           "startedAt": started, "ts": time.time()}
             return
+    if _JOBS.get(key) is not job:
+        return
     if isinstance(payload, dict):
-        prime(key, payload)
+        _publish(key, payload)
     else:
         # compute 返回非 dict（如 None）：不能静默让 job 永挂 running
         # （singleflight 死锁态，审计 P2-2）——置 error 并 log，

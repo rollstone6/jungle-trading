@@ -1042,7 +1042,7 @@ async def research_moneyflow_page(request: Request, _session: None = Depends(req
 
 @app.get("/api/research/moneyflow")
 async def research_moneyflow_api(request: Request, _session: None = Depends(require_research), refresh: int = 0):
-    """价资背离信号 + 主力净流入榜（实时数据，缓存5分钟）"""
+    """价资背离信号与净流入榜（东财主力净额或新浪净额，缓存 5 分钟）"""
     from app.services import research as rs
 
     async def produce():

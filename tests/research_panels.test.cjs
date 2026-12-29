@@ -47,9 +47,15 @@ test('资金流区分未拆分的大单与零值，标明取样范围和有效�
   assert.doesNotMatch(node('signals').innerHTML, /null万|undefined万/);
   assert.match(node('meta').textContent, /已取 300 只.*仅统计返回样本/);
   assert.equal(node('k-universe').textContent, 289);
+  assert.match(node('flow-basis').textContent, /新浪净流入额 ÷ 该股当日成交额 × 100%。.*流入额减去流出额/);
+  assert.doesNotMatch(node('flow-basis').textContent, /主力/);
+  for (const id of ['signals-net', 'top-net']) assert.equal(node(id).textContent, '新浪净流入');
+  for (const id of ['signals', 'top']) assert.match(node(id).innerHTML, /<td>2%<\/td>/);
   await node('refresh').click();
   assert.equal(requests.at(-1), '/api/research/moneyflow?refresh=1');
   assert.match(node('meta').textContent, /刷新失败.*缓存.*500\/5570.*取样/);
+  assert.match(node('flow-basis').textContent, /主力净流入额 ÷ 该股当日成交额 × 100%。.*超大单和大单/);
+  for (const id of ['signals-net', 'top-net']) assert.equal(node(id).textContent, '主力净流入');
   assert.match(node('signals').innerHTML, /<td>0万<\/td>/);
 });
 
@@ -64,14 +70,17 @@ test('资金流读取失败后能重试，缺失数据不显示成零信号', as
   assert.equal(node('err-banner').hidden, true);
   assert.equal(node('k-signals').textContent, 0);
   assert.match(node('signals').innerHTML, /当前无背离信号/);
+  assert.doesNotMatch(node('flow-basis').textContent, /主力|新浪/);
+  assert.match(node('meta').textContent, /数据源 未标明/);
 });
 
 test('资金流缺报不伪装成零，刷新失败保留上次完整快照及其时间', async () => {
-  const data = {fetchedAt, universe: 3, valid_count: 2, signal_count: 1, signals: [
+  const data = {fetchedAt, source: '新浪财经', universe: 3, valid_count: 2, signal_count: 1, signals: [
     {...signal, price: null, super_inflow_wan: 0, super_inflow_known: false,
       large_inflow_wan: 0, large_inflow_known: true},
   ], inflow_top: [signal]};
-  const {node} = await panel('moneyflow', {}, data, {detail: '网络中断'}, {...data, inflow_top: [null]});
+  const {node} = await panel('moneyflow', {}, data, {detail: '网络中断'},
+    {...data, source: '东方财富', inflow_top: [null]});
   assert.equal(node('k-signals').textContent, '—');
   await node('err-retry').click();
   const previous = node('signals').innerHTML;
@@ -79,7 +88,9 @@ test('资金流缺报不伪装成零，刷新失败保留上次完整快照及�
   for (let i = 0; i < 2; i++) {
     await node('refresh').click();
     assert.equal(node('signals').innerHTML, previous);
-    assert.match(node('meta').textContent, /刷新失败.*保留.*2026-12-23 15:05:00/);
+    assert.match(node('meta').textContent, /刷新失败.*保留.*2026-12-23 15:05:00.*新浪财经/);
+    assert.match(node('flow-basis').textContent, /新浪净流入额/);
+    for (const id of ['signals-net', 'top-net']) assert.equal(node(id).textContent, '新浪净流入');
     assert.equal(node('k-signals').textContent, 1);
     assert.equal(node('refresh').disabled, false);
   }

@@ -32,6 +32,26 @@ async function verifyPage(page, path, theme) {
   assert.equal(await page.locator('h1').count(), 1, path);
   if (workspace.includes(path)) {
     assert.equal(await page.locator('.mobile-quicknav [aria-current]').count(), 1, path);
+    if (page.viewportSize().width >= 1200) {
+      const layout = await page.locator('#workbench').evaluate(main => {
+        const contentWidth = el => {
+          const style = getComputedStyle(el);
+          return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        };
+        return {width:contentWidth(main), available:contentWidth(main.parentElement)};
+      });
+      assert.ok(layout.width >= 1100 && Math.abs(layout.width - layout.available) <= 1,
+        path + ' 正文应填满桌面版导航栏下的可用宽度 ' + JSON.stringify(layout));
+      if (path === '/backtest') {
+        const cash = await page.locator('#initial-cash').boundingBox();
+        const fee = await page.locator('#commission').boundingBox();
+        assert.ok(fee.x > cash.x + cash.width && Math.abs(fee.y - cash.y) < 2);
+      }
+      if (path === '/research') {
+        const rows = await page.locator('.card-grid .card').evaluateAll(cards => cards.map(c => c.offsetTop));
+        assert.equal(new Set(rows).size, 1);
+      }
+    }
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
     await page.locator('.skip-content').focus();
     await page.keyboard.press('Enter');
