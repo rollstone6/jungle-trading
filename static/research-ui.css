@@ -1,0 +1,126 @@
+/* 研究主题在首页和所有子页使用相同的顺序。 */
+.research-topics {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    margin-bottom: 14px;
+}
+.research-topics a {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 38px;
+    color: var(--text-mid);
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: none;
+    border-radius: 8px;
+}
+.research-topics a:hover { background: var(--panel-3); }
+.research-topics a[aria-current] {
+    color: var(--tint-blue-fg);
+    background: var(--tint-blue-bg);
+    box-shadow: inset 0 -3px var(--tint-blue-fg);
+}
+.hub-container .card { display: flex; flex-direction: column; gap: 8px; padding: 20px; }
+.hub-container .card .icon { color: var(--tint-violet-fg); }
+.hub-container .card h2 { margin: 0; font-size: 18px; }
+.hub-container .card .src { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
+.hub-container .card:hover h2 { text-decoration: underline; text-underline-offset: 4px; }
+.hub-container .card p, .fund-meta, .valuation-page .note, .signal-box p { font-size: 13px; color: var(--text-mid); }
+.page .scan-bar { align-items: center; }
+.page .scan-bar #meta { flex: 1 1 210px; overflow-wrap: anywhere; color: var(--text-mid); line-height: 1.6; }
+.page .scan-bar .scan-btn { min-width: 105px; }
+.page .kpi .v, .pboc-page .kpi .v, .data-table, .cmp-grid { font-variant-numeric: tabular-nums; }
+.page .kpi .v:not(.hot,.cold,.up,.down,.gain,.loss),
+.holding-card .holding-ratio { color: var(--tint-violet-fg); }
+.page .data-table th { background: var(--panel-3); color: var(--text-mid); }
+.page .data-table td, .page .data-table th { font-size: 13px; }
+.page .data-table td[colspan].loading { white-space: normal; overflow-wrap: anywhere; padding: 18px 10px; }
+.page .data-table .mgr, .holding-card .holding-rank, .detail-content .quarter-badge {
+    background: var(--tint-blue-bg);
+    color: var(--tint-blue-fg);
+}
+.page .tabs .tab { border-color: var(--line-strong); color: var(--text); padding: 6px 14px; min-height: 38px; }
+.page .tabs .tab.active { border-color: var(--tint-violet-fg); color: var(--tint-violet-fg); background: var(--tint-violet-bg); }
+.page .tabs .tab.active::before { content: "✓ "; }
+.page .hot-grid .bj { background: var(--tint-amber-bg); color: var(--tint-amber-fg); font-size: 12px; }
+.page .hot-grid .loading { grid-column: 1 / -1; }
+.research-note { font-size: 13px; color: var(--text-mid); line-height: 1.6; margin: 6px 0 10px; }
+.research-data { margin-top: 8px; color: var(--text-mid); font-size: 13px; }
+.research-data summary { cursor: pointer; color: var(--tint-blue-fg); padding: 8px 2px; }
+.research-data .table-scroll { max-height: 340px; }
+.pboc-page .grid2 > *, .pboc-page .kpi, .page .kpi { min-width: 0; overflow-wrap: anywhere; }
+.pboc-page .hero .sub { display: block; margin: 4px 0 0; }
+.pboc-page .back-row .refresh-btn { min-width: 110px; }
+.pboc-page .card-head { flex-wrap: wrap; gap: 6px; }
+.pboc-page .kpi > span { display: block; }
+.pboc-page button.kpi { border: 1px solid var(--line-strong); cursor: pointer; }
+.pboc-page button.kpi .l { text-decoration: underline; text-underline-offset: 3px; color: var(--tint-blue-fg); }
+.pboc-page .bar-line .bl-label { width: auto; min-width: 100px; font-size: 12px; }
+.pboc-page .src-bar a, .pboc-page .data-table a, .pboc-page button.day-link {
+    color: var(--tint-blue-fg);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.pboc-page .data-table a, .pboc-page button.day-link { display: inline-flex; min-height: 32px; align-items: center; }
+.pboc-page .src-bar a { display: inline-block; min-height: 26px; }
+#day-detail-title { scroll-margin-top: 80px; }
+.valuation-page .run-btn { min-width: 108px; }
+.valuation-page #pe-series-rows td:last-child { white-space: normal; min-width: 150px; }
+.valuation-page .ctrl-bar input[aria-invalid="true"] { border-color: var(--tint-red-fg); }
+.valuation-page .ctrl-bar > .research-note { flex: 1 1 100%; margin: 0; }
+.valuation-page .cmp-card .row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.valuation-page .cmp-card .row b { text-align: right; }
+.valuation-page .cmp-card .loading { padding: 8px 2px; }
+.valuation-page .data-table [data-selected="true"] td:first-child { font-weight: 700; }
+.valuation-page #strategy-tbody td:first-child { white-space: nowrap; }
+.valuation-page .ctrl-bar select { max-width: 100%; min-width: 0; }
+@media (max-width: 680px) {
+    .hub-container, .page { padding: 12px; }
+    .hub-container .card-grid { gap: 12px; }
+    .hub-container .card { padding: 14px; }
+    .hub-container .card .icon { font-size: 1.5em; }
+    .page .header { padding-inline: 12px 56px; }
+    .page .kpi-row, .pboc-page .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .page .kpi-row > :only-child, .page .kpi-row > :last-child:nth-child(odd), .pboc-page .kpi-row > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+    .page .kpi .v, .pboc-page .kpi .v { font-size: 20px; }
+    .page .kpi, .page .signal-box, .page .chart-card, .page .scan-bar { padding: 10px; }
+    .page .scan-bar #meta { flex-basis: 150px; }
+    .page .scan-bar .scan-btn { min-width: 90px; padding-inline: 10px; }
+    .page .hot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .page .hot-item { padding: 10px 4px; overflow-wrap: anywhere; }
+    .page .ctrl-bar { gap: 10px; padding: 12px; }
+    .page .ctrl-bar label { display: flex; justify-content: space-between; width: 100%; }
+    .page .ctrl-bar input, .page .ctrl-bar select { width: 60%; }
+    .page .ctrl-bar .run-btn { width: 100%; }
+    .page .ctrl-bar label[for="sel-method"] { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .page .ctrl-bar #sel-method { width: 100%; }
+    .valuation-page .valuation-table-wrap .data-table td { white-space: nowrap; }
+}
+@media (max-width: 480px) {
+    .research-topics a span { display: none; }
+    .research-topics a { font-size: 13px; min-height: 44px; }
+    .page .header h1 { font-size: 15px; }
+    .page .tabs .tab { padding-inline: 9px; min-height: 44px; }
+    .page .scan-btn, .page .run-btn, .page .ctrl-bar input, .page .ctrl-bar select { min-height: 44px; }
+}
+@media (max-width: 760px) {
+    /* 同一份净值表在窄屏按基金重排，保留列名和展开关系。 */
+    .page .fund-table, .fund-table tbody, .fund-table .detail-row.show, .fund-table .detail-cell { display: block; width: 100%; }
+    .fund-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .fund-table .fund-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px; }
+    .fund-table .fund-row:not(:first-child) { border-top: 2px solid var(--line); }
+    .fund-table .fund-row td { display: block; white-space: normal; padding: 6px; overflow-wrap: anywhere; border: 0; }
+    .fund-table .fund-row td:first-child, .fund-table .fund-row td:nth-child(2),
+    .fund-table .fund-row td[colspan], .fund-table .fund-row td:last-child { grid-column: 1 / -1; }
+    .fund-table .fund-row td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--text-mid); }
+    .fund-table .fund-row .scan-btn { width: 100%; }
+    .fund-table .detail-cell { padding: 6px; }
+    .fund-table .detail-content { padding: 8px; }
+    .fund-table .detail-header { flex-wrap: wrap; gap: 6px; }
+}

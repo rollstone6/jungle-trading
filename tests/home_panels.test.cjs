@@ -185,3 +185,70 @@ test('ETF 切换标签保留页面读取时间，空结果和失败清除加载�
   await failure;
   assert.equal(time.textContent, '读取失败');
 });
+
+test('ETF 重读防重入，缺报价不当零，榜内合计包含负净额，失败保留表格', async () => {
+  const {ctx, node, requests} = fixture();
+  vm.runInContext(section('let _etfData =', '\nbindETFTabs();'), ctx);
+  const list = node('etf-flow-list');
+  const initial = ctx.loadETFFlow();
+  ctx.loadETFFlow();
+  assert.equal(requests.length, 1);
+  assert.equal(list['aria-busy'], 'true');
+  requests[0].respond({items: [
+    {code:'500001', name:'<样本>', price:null, change_pct:0, main_net_inflow:25},
+    {code:'500002', name:'乙', main_net_inflow:-10},
+  ]});
+  await initial;
+  assert.match(node('etf-summary').innerHTML, /15\.00/);
+  assert.match(list.innerHTML, /&lt;样本&gt;/);
+  assert.doesNotMatch(list.innerHTML, /<样本>|>0\.000<|NaN/);
+  assert.match(list.innerHTML, /0\.00%/);
+  const last = list.innerHTML;
+  const failure = ctx.loadETFFlow();
+  requests[1].respond({}, false);
+  await failure;
+  assert.equal(list.innerHTML, last);
+  assert.match(node('etf-update-time').textContent, /保留上次结果/);
+  assert.equal(list['aria-busy'], 'false');
+});
+
+test('报告失败可直接重试上一次请求日期', async () => {
+  const {ctx, report, requests} = fixture();
+  ctx.bindReportDatePicker();
+  const retry = report('report-retry');
+  requests[0].respond({}, false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(retry.hidden, false);
+  const result = retry.click();
+  assert.equal(requests[1].url, requests[0].url);
+  requests[1].respond({combined:'当日策略'});
+  await result;
+  assert.equal(retry.hidden, true);
+  assert.equal(report('ai-report-content').innerHTML, '当日策略');
+});
+
+test('交易时段自动刷新可以关闭，编辑、临时草稿和打开的报告日历均阻止重载', () => {
+  let timer, reloads=0, focus=false;
+  const editor = {hidden:true,dataset:{}}, calendar = {hidden:true}, events = {};
+  const toggle = {addEventListener:(name, cb) => events[name]=cb};
+  const ctx = vm.createContext({
+    isCnTradingRefreshWindow:()=>true,
+    document:{
+      getElementById:k=>k === 'auto-holdings' ? toggle : {addEventListener:(name,cb)=>events[name]=cb},
+      querySelector:k=>k === '[data-position-modal]' ? editor : k === '[data-report-calendar]' ? calendar : focus,
+    },
+    window:{setInterval:cb=>{timer=cb;},location:{reload:()=>reloads++}},
+    localStorage:{getItem:()=>null,setItem(){}},
+  });
+  vm.runInContext(section('function bindAutoRefresh()', '\nbindAutoRefresh();')+'\nbindAutoRefresh();',ctx);
+  editor.hidden=false;timer();
+  editor.hidden=true; editor.dataset.unsaved='true';timer();
+  editor.dataset.unsaved='false'; calendar.hidden=false;timer();
+  calendar.hidden=true;focus=true;timer();
+  focus=false;toggle.checked=false;events.change();timer();
+  assert.equal(reloads,0);
+  toggle.checked=true;events.change();timer();
+  assert.equal(reloads,1);
+  events.click();
+  assert.equal(reloads,2);
+});

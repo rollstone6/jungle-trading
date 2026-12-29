@@ -31,6 +31,7 @@ PAYLOAD = {
 }
 ASSETS = {f"/static/{name}": ROOT / "static" / name for name in (
     "styles.css", "favicon.svg", "echarts.min.js", "theme.js",
+    "research-ui.css", "interaction.css", "interaction.js",
 )}
 
 
@@ -75,7 +76,11 @@ def exercise(browser, html, width, theme, output):
                 page.locator(selector).bounding_box()
                 for selector in (".mobile-quicknav", "#refresh", "#refresh-status", ".src-bar")
             )
-            assert nav["x"] + nav["width"] <= btn["x"], (width, theme, state, nav, btn)
+            separate = nav["x"] + nav["width"] <= btn["x"] or nav["y"] + nav["height"] <= btn["y"]
+            assert separate, (width, theme, state, nav, btn)
+            assert 0 <= nav["x"] and nav["x"] + nav["width"] <= width
+            assert page.locator(".mobile-quicknav").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            expect(button).to_be_in_viewport()
             assert max(nav["y"] + nav["height"], btn["y"] + btn["height"]) <= msg["y"]
             assert msg["y"] + msg["height"] <= source["y"]
             assert msg["x"] >= 0 and msg["x"] + msg["width"] <= width
@@ -85,7 +90,7 @@ def exercise(browser, html, width, theme, output):
             assert button.evaluate("el => el.scrollWidth === el.clientWidth")
             if capture:
                 file = output / f"pboc-{width}-{theme}-{state}.png"
-                page.screenshot(path=file, clip={"x": 0, "y": 0, "width": width, "height": 205},
+                page.screenshot(path=file, clip={"x": 0, "y": 0, "width": width, "height": 425},
                                 animations="disabled", timeout=10000)
                 print(f"  {state}: status={msg['height']:.0f}px button={btn['width']:.0f}px {file}", flush=True)
             return nav["width"], btn["width"]
@@ -141,7 +146,7 @@ def main():
     html = env.get_template("research_pboc.html").render()
     with sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=args.chromium) as browser:
-            for width in (1280, 390):
+            for width in (1280, 390, 320):
                 for theme in ("light", "dark"):
                     exercise(browser, html, width, theme, args.output)
 

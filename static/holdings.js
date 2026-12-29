@@ -116,7 +116,7 @@
     saveControls();
   }
 
-  function revealAnchor(hash) {
+  function revealAnchor(hash, expand = false) {
     const row = byAnchor.get(hash);
     if (!row) {
       if (locatedRow) {
@@ -130,6 +130,11 @@
     if (!matches(row, term())) { search.value = ''; saveControls(); }
     if (!matchesRegime(row)) setRegime('all');
     renderFilters();
+    if (expand) {
+      const toggle = row.querySelector('[data-holdings-detail-toggle]');
+      document.getElementById(toggle.getAttribute('aria-controls')).hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+    }
     row.focus({ preventScroll: true });
     row.scrollIntoView({ block: 'start' });
   }
@@ -176,7 +181,7 @@
     // Reveal once; a queued native hashchange could undo a subsequent filter edit.
     if (location.hash !== hash) history.pushState(null, '', hash);
     event.preventDefault();
-    revealAnchor(hash);
+    revealAnchor(hash, !!link.closest?.('.triage-item'));
   });
   window.addEventListener('hashchange', () => revealAnchor(location.hash));
 

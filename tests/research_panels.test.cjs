@@ -111,6 +111,42 @@ test('组合排行分别展示上榜次数与去重后的买卖组合数，过�
   assert.match(node('meta').textContent, /刷新失败.*2026-12-23.*缓存数据/);
 });
 
+test('组合排序切换支持当前状态，榜单重排按维度保留，响应无效时不丢已读内容', async () => {
+  const daily = {label:'日排行', dim:'daily', items:[{rank:1,name:'组合 A'}]};
+  const total = {label:'总排行', dim:'total', items:[{rank:1,name:'组合 B'}]};
+  const data = {dims:[daily,total], fetchedAt, available:2, top:30};
+  const {node} = await panel('rankings', data, {...data, dims:[total,daily]}, {dims:[null]});
+  assert.match(node('meta').textContent, /2\/2/);
+  assert.match(node('tabs').innerHTML, /aria-pressed="true">日排行/);
+  const makeButton = index => ({
+    dataset:{i:index}, classList:{add(){}, remove(){}},
+    setAttribute(key, value) { this[key] = value; },
+  });
+  const a = makeButton(0), b = makeButton(1), tabs = node('tabs');
+  tabs.querySelector = () => a;
+  tabs.click({target:{closest:()=>b},currentTarget:tabs});
+  assert.equal(a['aria-pressed'], 'false');
+  assert.equal(b['aria-pressed'], 'true');
+  assert.match(node('rank-caption').textContent,/总排行 · 1 个组合/);
+  await node('refresh').click();
+  assert.match(node('tbody').innerHTML,/组合 B/);
+  assert.match(tabs.innerHTML, /aria-pressed="true">总排行/);
+  await node('refresh').click();
+  assert.match(node('tbody').innerHTML,/组合 B/);
+  assert.match(node('meta').textContent,/刷新失败.*保留.*2026-12-23/);
+});
+
+test('资金流的零值、负值与缺失值分开显示', async () => {
+  const {node} = await panel('moneyflow', {fetchedAt, universe:3, valid_count:3, signal_count:0,
+    signals:[], inflow_top:[{...signal,main_inflow_wan:0}, {...signal,main_inflow_wan:-200},
+      {...signal,main_inflow_wan:null,chg:null,inflow_rate:null}]});
+  const table = node('top').innerHTML;
+  assert.doesNotMatch(table,/\+-|null|undefined|\+0万/);
+  assert.match(table,/>0万</);
+  assert.match(table,/>-200万</);
+  assert.match(table,/>—</);
+});
+
 test('快速折叠再展开同一基金沿用请求，可在失败后重试', async () => {
   const html = fs.readFileSync('templates/research_funds.html', 'utf8');
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]

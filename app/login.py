@@ -195,10 +195,20 @@ def install_login(app, templates, get_password):
         if request.method not in ("GET", "HEAD"):
             same_site(request)
 
+    class MemberPageDenied(Exception):
+        pass
+
+    @app.exception_handler(MemberPageDenied)
+    async def member_denied(request, exc):
+        return page(request, "access_denied.html", status=403)
+
     def require_owner(request: Request, _session=Depends(require_research)):
         if request.state.is_member:
             if request.method in ("GET", "HEAD") and request.url.path == "/":
                 raise HTTPException(303, headers={"Location": "/research"})
+            if (request.method == "GET" and "text/html" in request.headers.get("accept", "")
+                    and request.url.path in {"/charts", "/quant", "/lab", "/regime", "/backtest", MANAGE}):
+                raise MemberPageDenied()
             raise HTTPException(403, "仅管理员可以访问。")
 
     async def admin_action(request: Request, _owner=Depends(require_owner)):
@@ -221,13 +231,13 @@ def install_login(app, templates, get_password):
     @app.post(MANAGE + "/{invite_id}/revoke", include_in_schema=False)
     def revoke(invite_id: int, _action=Depends(admin_action)):
         accounts.revoke_invitation(invite_id)
-        return RedirectResponse(MANAGE, 303)
+        return RedirectResponse(f"{MANAGE}#invite-{invite_id}", 303)
 
     @app.post("/admin/members/{member_id}/{action}", include_in_schema=False)
     def set_member(member_id: int, action: str, _action=Depends(admin_action)):
         if action not in {"enable", "disable"}:
             raise HTTPException(404)
         accounts.set_disabled(member_id, action == "disable")
-        return RedirectResponse(MANAGE, 303)
+        return RedirectResponse(f"{MANAGE}#member-{member_id}", 303)
 
     return require_owner, require_research

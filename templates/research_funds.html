@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>基金经理跟踪 - 持仓工作台</title>
-    <script>(function(){var t=null;try{t=localStorage.getItem("jt-theme");}catch(e){}if(t!=="light"&&t!=="dark"){var h=new Date().getHours();t=(h>=18||h<6)?"dark":"light";}document.documentElement.setAttribute("data-theme",t);})();</script>
-    <link rel="stylesheet" href="/static/styles.css?v=20261225b">
+    {% include "_theme_init.html" %}
+    <link rel="stylesheet" href="/static/styles.css?v=20261229d">
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         .page { max-width: 1000px; margin: 0 auto; padding: 20px; }
@@ -119,10 +119,14 @@
         
         .loading-detail { text-align: center; padding: 20px; color: var(--muted-2); }
     </style>
+    <link rel="stylesheet" href="/static/research-ui.css?v=20261229a">
+    <link rel="stylesheet" href="/static/interaction.css?v=20261229d">
+    <script defer src="/static/interaction.js?v=20261229d"></script>
 </head>
 <body>
+    <a class="skip-content" href="#workbench">跳到主要内容</a>
     <div class="page">
-        <div class="header">
+        <div class="header" role="banner">
             <h1><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z M8.5 8l3.5 4.5L15.5 8 M12 12.5V17 M9 14.5h6 M9 16.5h6"/></svg> 长跑型基金经理跟踪</h1>
             <p>跟踪基金净值与十大重仓股（天天基金）</p>
             <p style="font-size:11px;opacity:0.8;margin-top:6px">点击基金行查看持仓详情和季度变化</p>
@@ -130,20 +134,23 @@
         <nav class="mobile-quicknav" aria-label="页面快捷导航">
             {% include "_research_nav.html" %}
         </nav>
+        {% with research_topic="funds" %}{% include "_research_nav.html" %}{% endwith %}
+        <main id="workbench" tabindex="-1">
         <div class="scan-bar">
-            <span id="meta">加载中...</span>
+            <span id="meta" role="status" aria-atomic="true">正在加载…</span>
             <button class="scan-btn" id="refresh" type="button">立即刷新</button>
         </div>
         <div class="kpi-row" id="kpi"></div>
         <p class="fund-meta">经理姓名为历史跟踪对象，现任经理以基金公告为准。排名只比较最新净值日已披露涨跌的基金。</p>
         <div class="table-scroll">
-<table class="data-table">
-            <thead>
-                <tr><th>历史跟踪经理</th><th>基金</th><th>单位净值</th><th>净值日期</th><th>累计净值</th><th>日涨跌</th><th>季度披露</th></tr>
+<table class="data-table fund-table" role="table" aria-label="跟踪基金的已披露净值及季度持仓">
+            <thead role="rowgroup">
+                <tr role="row"><th scope="col">历史跟踪经理</th><th scope="col">基金</th><th scope="col">单位净值</th><th scope="col">净值日期</th><th scope="col">累计净值</th><th scope="col">日涨跌</th><th scope="col">季度披露</th></tr>
             </thead>
-            <tbody id="tbody"><tr><td colspan="7" class="loading">加载中...</td></tr></tbody>
+            <tbody role="rowgroup" id="tbody"><tr><td colspan="7" class="loading">加载中...</td></tr></tbody>
         </table>
 </div>
+        </main>
     </div>
     <script>
         let expandedFund = null;
@@ -157,30 +164,37 @@
             ? '刷新失败，显示上次快照' + (d.fetchedAt ? ' · ' + d.fetchedAt : '')
             : '更新于 ' + (d.fetchedAt || '未知时间');
 
-        let inFlight = false;
+        let inFlight = false, lastSnapshot = '';
         async function load(refresh = false) {
             if (inFlight) return;
             inFlight = true;
             const btn = document.getElementById('refresh');
             const meta = document.getElementById('meta');
             btn.disabled = true;
+            btn.textContent = refresh ? '刷新中…' : '加载中…';
+            document.getElementById('meta').textContent = (refresh ? '正在刷新…' : '正在加载…')
+                + (lastSnapshot ? ' 仍显示 ' + lastSnapshot + ' 的数据' : '');
             try {
                 const r = await fetch('/api/research/funds' + (refresh ? '?refresh=1' : ''));
                 const d = await r.json();
-                if (!r.ok || !d.funds?.some(f => f.ok)) throw new Error('暂时无法获取净值，请稍后重试。');
+                if (!r.ok || !Array.isArray(d.funds) || !d.funds.every(f => f && f.code) || !d.funds.some(f => f.ok)) throw new Error('暂时无法获取净值，请稍后重试。');
                 render(d);
+                lastSnapshot = d.fetchedAt || '时间未知';
                 meta.textContent = source(d) + (d.rank_date
                     ? ' · ' + d.rank_date + ' 同日有效涨跌 ' + d.rank_count + ' / ' + d.funds.length + ' 只'
                     : ' · 旧版数据，暂停排名');
                 if (expandedFund) {
                     const idx = d.funds.findIndex(f => f.code === expandedFund);
                     if (idx >= 0) await toggleDetail(expandedFund, idx, refresh);
+                    else expandedFund = null;
                 }
             } catch (e) {
-                meta.textContent = '刷新失败，' + e.message;
+                meta.textContent = lastSnapshot
+                    ? `刷新失败，保留 ${lastSnapshot} 的净值。请稍后重试。`
+                    : '暂时无法获取净值，请点击立即刷新重试。';
                 const cell = document.querySelector('#tbody .loading');
                 if (cell) cell.textContent = '暂无净值数据，请重试。';
-            } finally { inFlight = false; btn.disabled = false; }
+            } finally { inFlight = false; btn.disabled = false; btn.textContent = '立即刷新'; }
         }
 
         function render(d) {
@@ -193,21 +207,21 @@
                 : '<div class="no-data">同日有效数据不足或涨跌相同，暂不排名。</div>';
             const rows = d.funds.map((f, idx) => {
                 const metrics = f.ok
-                    ? `<td>${number(f.nav, 4)}</td>
-                       <td>${escapeText(f.nav_date)}${d.rank_date && f.nav_date !== d.rank_date ? '（未参与排名）' : ''}</td>
-                       <td>${number(f.acc_nav, 4)}</td>
-                       <td class="${tone(f.chg)}">${change(f.chg)}</td>`
-                    : '<td class="up" colspan="4">未取得有效净值</td>';
+                    ? `<td role="cell" data-label="单位净值">${number(f.nav, 4)}</td>
+                       <td role="cell" data-label="净值日期">${escapeText(f.nav_date || '—')}${d.rank_date && f.nav_date !== d.rank_date ? '（未参与排名）' : ''}</td>
+                       <td role="cell" data-label="累计净值">${number(f.acc_nav, 4)}</td>
+                       <td role="cell" data-label="日涨跌" class="${tone(f.chg)}">${change(f.chg)}</td>`
+                    : '<td role="cell" class="up" colspan="4">未取得有效净值</td>';
                 return `
-                    <tr class="fund-row" data-code="${escapeText(f.code)}" data-idx="${idx}">
-                        <td><span class="mgr">${escapeText(f.manager)}</span></td>
-                        <td><strong>${escapeText(f.name)}</strong>
+                    <tr role="row" class="fund-row" data-code="${escapeText(f.code)}" data-idx="${idx}">
+                        <td role="cell"><span class="mgr">${escapeText(f.manager)}</span></td>
+                        <td role="cell"><strong id="fund-name-${idx}">${escapeText(f.name || f.code)}</strong>
                             <div class="fund-meta">${escapeText(f.code)} · ${escapeText(f.company)}</div></td>
                         ${metrics}
-                        <td><button class="scan-btn" type="button" aria-expanded="false" aria-controls="detail-${idx}">持仓</button></td>
+                        <td role="cell"><button class="scan-btn" type="button" aria-expanded="false" aria-controls="detail-${idx}" aria-describedby="fund-name-${idx}">季度持仓</button></td>
                     </tr>
-                    <tr class="detail-row" id="detail-${idx}">
-                        <td colspan="7" class="detail-cell">
+                    <tr role="row" class="detail-row" id="detail-${idx}">
+                        <td role="cell" colspan="7" class="detail-cell">
                             <div class="detail-content" id="detail-content-${idx}"></div>
                         </td>
                     </tr>`;
@@ -221,18 +235,23 @@
             const wasOpen = detailRow === open;
             if (open) {
                 open.classList.remove('show');
-                open.previousElementSibling.querySelector('button').setAttribute('aria-expanded', 'false');
+                const oldButton = open.previousElementSibling.querySelector('button');
+                oldButton.setAttribute('aria-expanded', 'false');
+                oldButton.textContent = '季度持仓';
             }
             expandedFund = wasOpen ? null : code;
             if (wasOpen) return;
             detailRow.classList.add('show');
-            detailRow.previousElementSibling.querySelector('button').setAttribute('aria-expanded', 'true');
+            const button = detailRow.previousElementSibling.querySelector('button');
+            button.setAttribute('aria-expanded', 'true');
+            button.textContent = '季度持仓 · 收起';
             const container = document.getElementById(`detail-content-${idx}`);
             // 短时间内折叠再展开同一行，沿用在途请求。手动刷新会创建新行。
             if (container.dataset.loading) return;
             container.dataset.loading = '1';
             const loading = document.createElement('div');
             loading.className = 'loading-detail';
+            loading.setAttribute?.('role', 'status');
             loading.textContent = '加载持仓数据中…';
             // 已有结果时保持可见，成功后再替换，避免重复打开时图表闪烁。
             container.querySelector('.loading-detail')?.remove();
@@ -241,10 +260,10 @@
                 const r = await fetch(`/api/research/funds/holdings?fund_code=${encodeURIComponent(code)}`
                     + (refresh ? '&refresh=1' : ''));
                 const data = await r.json();
-                if (!r.ok || !data.holdings?.length) throw new Error('暂无有效持仓数据，请重试。');
+                if (!r.ok || !Array.isArray(data.holdings) || !data.holdings.length) throw new Error('暂无有效持仓数据，请重试。');
                 if (loading.isConnected) renderHoldings(container, data);
             } catch (e) {
-                loading.textContent = '加载失败，' + e.message;
+                loading.textContent = '加载失败，请收起后重新展开季度持仓。';
             } finally {
                 delete container.dataset.loading;
             }
@@ -265,13 +284,14 @@
                 html += `
                     <div class="holding-card">
                         <span class="holding-rank">${escapeText(stock.rank)}</span>${identity(stock)}
-                        <span class="holding-ratio">${number(stock.ratio)}%</span>
-                        <div class="holding-bar"><div class="holding-bar-fill" style="width:${number(stock.ratio)}%"></div></div>
+                        <span class="holding-ratio">${finite(stock.ratio) ? number(stock.ratio) + '%' : '—'}</span>
+                        <div class="holding-bar"><div class="holding-bar-fill" aria-hidden="true" style="width:${finite(stock.ratio) ? Math.min(100, Math.max(0, stock.ratio)) : 0}%"></div></div>
                         <div class="fund-meta">持股 ${number(stock.shares)} 万股 · 市值 ${number(stock.market_value)} 万元</div>
                     </div>`;
             }
             html += '</div>';
-            if (comparison && !data.legacy && comparison.changed.every(c => c.shares_diff != null)) {
+            if (comparison && !data.legacy && [comparison.changed, comparison.added, comparison.removed].every(Array.isArray)
+                && comparison.changed.every(c => c.shares_diff != null)) {
                 const group = (label, stocks, detail) => `
                     <div class="comparison-block">
                         <div class="comparison-label">${label} · ${stocks.length}</div>
@@ -307,6 +327,5 @@
         document.getElementById('refresh').addEventListener('click', () => load(true));
         load();
     </script>
-<script>(function(){var btn=document.getElementById("theme-toggle");if(!btn)return;function mode(){var m=null;try{m=localStorage.getItem("jt-theme");}catch(e){}return(m==="light"||m==="dark")?m:"auto";}function timeTheme(){var h=new Date().getHours();return(h>=18||h<6)?"dark":"light";}function cur(){return document.documentElement.getAttribute("data-theme");}function tip(){var m=mode(),dark=cur()==="dark";var lbl=m==="auto"?("自动·当前"+(dark?"暗":"亮")+"（18:00-6:00暗色，点击→白天）"):m==="light"?("已固定白天（点击→黑夜）"):("已固定黑夜（点击→自动）");btn.title=lbl;btn.setAttribute("aria-label",lbl);}btn.addEventListener("click",function(){var m=mode();var next=m==="auto"?"light":m==="light"?"dark":"auto";try{localStorage.setItem("jt-theme",next);}catch(e){}document.documentElement.setAttribute("data-theme",next==="auto"?timeTheme():next);tip();window.dispatchEvent(new Event("jt-theme-change"));});window.addEventListener("storage",function(e){if(e.key==="jt-theme"){var m=mode();document.documentElement.setAttribute("data-theme",m==="auto"?timeTheme():m);tip();window.dispatchEvent(new Event("jt-theme-change"));}});/* t_76975559 auto态每分钟检查：仅跨18:00/6:00小时边界时切换并派发jt-theme-change；手动light/dark不覆盖；系统深色模式不再驱动(历史行为变更见theme.js) */setInterval(function(){if(mode()!=="auto")return;var want=timeTheme();if(cur()!==want){document.documentElement.setAttribute("data-theme",want);tip();window.dispatchEvent(new Event("jt-theme-change"))}},60000);tip();})();</script>
 </body>
 </html>

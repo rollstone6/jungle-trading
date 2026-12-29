@@ -134,3 +134,16 @@ test('非持仓日 K 延后到达时先显示日线，再补充同日分钟分�
   await requests.at(-1).respond({ ...initial, kline: [{ close: 21 }] });
   assert.equal(chart.dataset.kline, JSON.stringify([{ close: 21 }]));
 });
+
+test('换股失败不沿用旧行情，重试只加载新标的，成功后隐藏按钮', async () => {
+  const {field, select, requests, chart} = fixture();
+  select('600002');
+  await requests[1].respond(null);
+  assert.equal(field('retry').hidden, false);
+  assert.equal(chart.dataset.kline,'[]');
+  field('retry').click();
+  assert.equal(requests[2].path,'/api/positions/600002/kline?refresh=1');
+  await requests[2].respond({kline:[{close:23}], latest_date:'2026-12-25'});
+  assert.equal(field('retry').hidden,true);
+  assert.equal(chart.dataset.kline,'[{"close":23}]');
+});

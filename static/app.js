@@ -90,6 +90,9 @@ function bindManualPositionForm() {
   const changesBox = form.querySelector("[data-pm-changes]");
   const submitBtn = form.querySelector("[data-pm-submit]");
   const draftBar = form.querySelector("[data-pm-draft]");
+  const errorBox = modal.querySelector("[data-pm-error]");
+  const searchStatus = form.querySelector("[data-pm-search-status]");
+  let opener, draft, account;
 
   // 每次打开时读取。加载期间、失败和关闭后均不可提交空表。
   const loadBox = modal.querySelector("[data-pm-load]");
@@ -104,6 +107,13 @@ function bindManualPositionForm() {
 
   let searchTimer = null;
   let searchSeq = 0;
+  let selected = -1;
+
+  function editMessage(text = "") {
+    errorBox.textContent = text;
+    errorBox.hidden = !text;
+    if (text) errorBox.scrollIntoView({block: "nearest"});
+  }
 
   // ---- 行构造 ----
   function createPositionRow(item = {}) {
@@ -118,12 +128,16 @@ function bindManualPositionForm() {
       <div class="pm-id">${manual
         ? `<input name="code" class="pm-code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6位代码" aria-label="股票代码" value="${pmEsc(item.code || "")}" />`
         : `<strong>${pmEsc(item.name || "?")}</strong><small>${pmEsc(item.code)}</small>`}</div>
-      <input name="quantity" class="pm-qty" inputmode="numeric" value="${qtyVal}" placeholder="数量" aria-label="${pmEsc(item.name || item.code || "该行")} 持仓数量" />
+      <label class="pm-quantity"><span class="pm-label">数量（股）</span>
+        <input name="quantity" class="pm-qty" inputmode="numeric" value="${qtyVal}" placeholder="数量" aria-label="${pmEsc(item.name || item.code || "该行")} 持仓数量（股）" />
+      </label>
       <div class="pm-costwrap">
-        <input name="cost_price" class="pm-cost" inputmode="decimal" value="${costVal}" placeholder="成本价" aria-label="${pmEsc(item.name || item.code || "该行")} 成本价格" />
-        ${canFill ? `<button type="button" class="pm-fill" data-fill-cost="${item.latest_price}" title="按最新价 ${item.latest_price} 填入">现价</button>` : ""}
+        <label><span class="pm-label">成本价（元）</span>
+          <input name="cost_price" class="pm-cost" inputmode="decimal" value="${costVal}" placeholder="成本价" aria-label="${pmEsc(item.name || item.code || "该行")} 成本价（元）" />
+        </label>
+        ${canFill ? `<button type="button" class="pm-fill" data-fill-cost="${item.latest_price}" aria-label="用现价 ${item.latest_price} 填入 ${pmEsc(item.name || item.code)} 成本" title="按最新价 ${item.latest_price} 填入">现价</button>` : ""}
       </div>
-      <button type="button" class="icon-button" data-remove-row title="清仓（从持仓移除）" aria-label="清仓 ${pmEsc(item.name || item.code || "")}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18"/></svg></button>
+      <button type="button" class="icon-button" data-remove-row title="从清单移除，保存后生效" aria-label="移除 ${pmEsc(item.name || item.code || "此行")}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18"/></svg></button>
     `;
     if (!manual) {
       row.dataset.code = item.code;
@@ -134,20 +148,20 @@ function bindManualPositionForm() {
   }
 
   function existingCodes() {
-    return new Set(
-      [...rows.querySelectorAll("[data-position-row][data-code]")].map((r) => r.dataset.code)
-    );
+    return new Set([...rows.querySelectorAll("[data-position-row]")]
+      .map(r => r.dataset.code || r.querySelector(".pm-code")?.value.trim()));
   }
 
   function addPosition(item) {
     if (existingCodes().has(item.code)) {
-      showToast(`${item.name || item.code} 已在列表中`);
+      editMessage(`${item.name || item.code} 已在列表中`);
       return;
     }
-    rows.appendChild(createPositionRow(item));
-    syncPoolChips();
+    const row = createPositionRow(item);
+    rows.appendChild(row);
     updateChanges();
     saveDraft();
+    row.querySelector(".pm-qty").focus();
   }
 
   // ---- 快捷股票池 ----
@@ -175,80 +189,105 @@ function bindManualPositionForm() {
   });
 
   // ---- 搜索选股（名称/代码/拼音首字母） ----
-  function closeSuggest() {
-    if (suggestBox) { suggestBox.hidden = true; suggestBox.innerHTML = ""; }
+  function closeSuggest(message = "") {
+    clearTimeout(searchTimer);
+    ++searchSeq;
+    selected = -1;
+    suggestBox.hidden = true;
+    suggestBox.innerHTML = "";
+    searchStatus.textContent = message;
+    searchInput.removeAttribute("aria-activedescendant");
+    searchInput.setAttribute("aria-expanded", "false");
   }
 
   function renderSuggest(results) {
-    if (!results.length) {
-      suggestBox.innerHTML = '<div class="pm-suggest-empty">未找到匹配的股票</div>';
-    } else {
-      suggestBox.innerHTML = results.map((r) => {
-        const tag = ORIGINAL.has(r.code) ? "已持仓" : (POOL.some((s) => s.code === r.code) ? "股票池" : "池外");
-        return `<div class="pm-suggest-item" role="button" tabindex="0" data-code="${r.code}" data-name="${pmEsc(r.name)}">
-          <span class="pm-s-name">${pmEsc(r.name)}</span>
-          <span class="pm-s-code">${r.code}</span>
-          <span class="pm-s-tag ${tag === "已持仓" ? "held" : ""}">${tag}</span>
-        </div>`;
-      }).join("");
-    }
+    const stocks = results.filter(r => /^\d{6}$/.test(r.code));
+    if (!stocks.length) return closeSuggest("未找到匹配的股票，请更换名称或代码。");
+    const held = existingCodes();
+    suggestBox.innerHTML = stocks.map((r, i) => {
+      const tag = held.has(r.code) ? "已添加" : (POOL.some(s => s.code === r.code) ? "股票池" : "池外");
+      return `<div class="pm-suggest-item" role="option" id="pm-stock-${i}" aria-selected="false" data-code="${r.code}" data-name="${pmEsc(r.name)}">
+        <span class="pm-s-name">${pmEsc(r.name)}</span>
+        <span class="pm-s-code">${r.code}</span>
+        <span class="pm-s-tag ${held.has(r.code) ? 'held' : ''}">${tag}</span>
+      </div>`;
+    }).join("");
     suggestBox.hidden = false;
+    searchInput.setAttribute("aria-expanded", "true");
+    searchStatus.textContent = `找到 ${stocks.length} 只，用上下键选择并按回车添加。`;
   }
 
-  async function runSearch(q) {
-    const seq = ++searchSeq;
+  async function runSearch(q, seq) {
     try {
       const resp = await fetch(apiUrl(`/api/backtest/search?q=${encodeURIComponent(q)}`));
       if (!resp.ok) throw new Error();
       const data = await resp.json();
-      if (seq !== searchSeq) return; // 丢弃过期响应
+      if (seq !== searchSeq) return;
       renderSuggest(data.results || []);
     } catch (e) {
       if (seq !== searchSeq) return;
-      // suggest 无结果且是 6 位代码 → lookup 兜底
       if (/^\d{6}$/.test(q)) {
         try {
           const r = await fetch(apiUrl(`/api/backtest/lookup?code=${q}`));
-          if (r.ok && seq === searchSeq) {
+          if (r.ok) {
             const info = await r.json();
-            renderSuggest([{ code: info.code, name: info.name }]);
+            if (seq === searchSeq) renderSuggest([{ code: info.code, name: info.name }]);
             return;
           }
-        } catch (e2) { /* 忽略 */ }
+        } catch (_) { /* 在下方统一给出下一步。 */ }
       }
-      if (seq === searchSeq) closeSuggest();
+      if (seq === searchSeq) closeSuggest("搜索失败，请重新搜索或手动输入代码。");
     }
   }
 
   searchInput.addEventListener("input", () => {
-    clearTimeout(searchTimer);
     const q = searchInput.value.trim();
-    if (!q) { closeSuggest(); return; }
-    searchTimer = setTimeout(() => runSearch(q), 250);
+    closeSuggest(q ? "正在搜索…" : "");
+    const seq = searchSeq;
+    if (q) searchTimer = setTimeout(() => runSearch(q, seq), 250);
   });
-  searchInput.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeSuggest();
+  searchInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault(); // 搜索框回车绝不能提交整份持仓。
+      const item = suggestBox.children[selected];
+      if (item) pickSuggest(item);
+      return;
+    }
+    if (event.key === "Escape" && (searchInput.value || !suggestBox.hidden)) {
+      event.preventDefault();
+      event.stopPropagation();
+      searchInput.value = "";
+      closeSuggest();
+      return;
+    }
+    if (suggestBox.hidden) return;
+    if (event.key === "Tab") return closeSuggest();
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...suggestBox.children];
+    const last = items.length - 1;
+    if (event.key === "Home") selected = 0;
+    else if (event.key === "End") selected = last;
+    else if (event.key === "ArrowDown") selected = selected === last ? 0 : selected + 1;
+    else selected = selected <= 0 ? last : selected - 1;
+    items.forEach((el, i) => el.setAttribute("aria-selected", String(i === selected)));
+    searchInput.setAttribute("aria-activedescendant", items[selected].id);
+    items[selected].scrollIntoView({block:"nearest"});
   });
 
   function pickSuggest(item) {
-    addPosition({ code: item.dataset.code, name: item.dataset.name, quantity: 0, cost_price: 0 });
     searchInput.value = "";
     closeSuggest();
+    addPosition({ code: item.dataset.code, name: item.dataset.name, quantity: 0, cost_price: 0 });
   }
 
-  suggestBox.addEventListener("mousedown", (event) => {
-    const item = event.target.closest("[data-code]");
-    if (!item) return;
-    event.preventDefault(); // 防 blur 先关闭
-    pickSuggest(item);
-  });
-  suggestBox.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
+  suggestBox.addEventListener("click", event => {
     const item = event.target.closest("[data-code]");
     if (item) pickSuggest(item);
   });
-  document.addEventListener("click", (event) => {
-    if (!event.target.closest("[data-pm-search]")) closeSuggest();
+  document.addEventListener("click", event => {
+    if (!modal.hidden && !event.target.closest("[data-pm-search]")) closeSuggest();
   });
 
   // ---- 变更摘要（新增/修改/清仓） ----
@@ -266,34 +305,42 @@ function bindManualPositionForm() {
     return out;
   }
 
-  function validate(items) {
+  function validate(items, focus = false) {
     const seen = new Set();
+    rows.querySelectorAll(".pm-bad").forEach(r => r.classList.remove("pm-bad"));
+    rows.querySelectorAll("[aria-invalid]").forEach(input => {
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    });
     for (const it of items) {
-      if (!it.code) { it.row.classList.add("pm-bad"); return "有行缺少股票代码"; }
-      if (!/^\d{6}$/.test(it.code)) { it.row.classList.add("pm-bad"); return `代码「${it.code}」不是 6 位数字`; }
-      if (seen.has(it.code)) { it.row.classList.add("pm-bad"); return `${it.code} 重复出现`; }
+      const invalid = (key, message) => {
+        it.row.classList.add("pm-bad");
+        const input = it.row.querySelector(key) || it.row.querySelector(".pm-qty");
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "pm-changes");
+        if (focus) input.focus();
+        return message;
+      };
+      if (!/^\d{6}$/.test(it.code)) return invalid(".pm-code", "代码需要 6 位数字");
+      if (seen.has(it.code)) return invalid(".pm-code", `${it.code} 已在清单中，请移除重复项`);
       seen.add(it.code);
-      if (it.qty !== null && (!Number.isSafeInteger(it.qty) || it.qty < 0)) { it.row.classList.add("pm-bad"); return `${it.code} 数量须为非负整数`; }
-      if (it.cost !== null && (!Number.isFinite(it.cost) || it.cost < 0)) { it.row.classList.add("pm-bad"); return `${it.code} 成本须为非负数字`; }
+      if (it.qty !== null && (!Number.isSafeInteger(it.qty) || it.qty < 0))
+        return invalid(".pm-qty", `${it.code} 数量须为非负整数`);
+      if (it.cost !== null && (!Number.isFinite(it.cost) || it.cost < 0))
+        return invalid(".pm-cost", `${it.code} 成本须为非负数字`);
     }
     return null;
   }
 
   function updateChanges() {
-    rows.querySelectorAll(".pm-bad").forEach((r) => r.classList.remove("pm-bad"));
+    editMessage();
     const items = collectRows();
-    if (!items.length) {
-      changesBox.innerHTML = '<span class="pm-change-warn">列表为空：保存将清空全部持仓，请确认这确实是清仓操作。</span>';
-      submitBtn.textContent = "保存（清仓全部）";
-      submitBtn.disabled = false;
-      syncPoolChips();
-      return;
-    }
     const err = validate(items);
+    syncPoolChips();
     if (err) {
       changesBox.innerHTML = `<span class="pm-change-warn">${pmEsc(err)}</span>`;
-      submitBtn.disabled = true;
-      syncPoolChips();
+      submitBtn.textContent = "检查输入";
+      submitBtn.disabled = false; // 允许定位首个错误字段，不会提交。
       return;
     }
     submitBtn.disabled = false;
@@ -310,14 +357,16 @@ function bindManualPositionForm() {
     const parts = [];
     if (added.length) parts.push(`<span class="pm-tag add">+ 新增 ${added.length}</span>`);
     if (modified.length) parts.push(`<span class="pm-tag mod">± 修改 ${modified.length}</span>`);
-    if (removedNames.length) parts.push(`<span class="pm-tag del">− 清仓 ${removedNames.length}（${pmEsc(removedNames.join("、"))}）</span>`);
+    if (removedNames.length) parts.push(`<span class="pm-tag del">− 移除 ${removedNames.length}（${pmEsc(removedNames.join("、"))}）</span>`);
+    if (account && (readDecimal(form.elements.principal.value) !== account.principal ||
+        readDecimal(form.elements.total_asset.value) !== account.total_asset)) parts.push('<span class="pm-tag mod">账户设置已修改</span>');
     changesBox.innerHTML = parts.length
       ? parts.join(" ")
       : '<span class="pm-change-none">无变更</span>';
     submitBtn.textContent = removedNames.length
-      ? `保存变更（含清仓 ${removedNames.length} 只）`
+      ? `保存变更（含移除 ${removedNames.length} 只）`
       : "保存变更";
-    syncPoolChips();
+    if (!parts.length) submitBtn.disabled = true;
   }
 
   rows.addEventListener("input", (event) => {
@@ -334,6 +383,7 @@ function bindManualPositionForm() {
     const input = fill.closest(".pm-costwrap").querySelector(".pm-cost");
     input.value = fill.dataset.fillCost;
     fill.remove();
+    input.focus();
     updateChanges();
     saveDraft();
   });
@@ -351,14 +401,37 @@ function bindManualPositionForm() {
     };
   }
 
+  // 仅在本页面存活期间保留临时编辑。旧版浏览器草稿仍可选取，不再写入持久存储。
   function saveDraft() {
-    try {
-      const items = [...rows.querySelectorAll("[data-position-row]")].map(rowSnapshot)
-        .filter((i) => i.code || i.qty || i.cost); // 忽略全空手动行
-      if (!items.length || !draftDiffers(items)) { localStorage.removeItem(DRAFT_KEY); draftBar.hidden = true; return; }
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(items));
-    } catch (e) { /* 配额/隐私模式忽略 */ }
+    const items = [...rows.querySelectorAll("[data-position-row]")].map(rowSnapshot)
+      .filter(i => i.code || i.qty || i.cost);
+    const principal = form.elements.principal.value, total = form.elements.total_asset.value;
+    const changed = draftDiffers(items) || readDecimal(principal) !== account.principal ||
+      readDecimal(total) !== account.total_asset;
+    draft = changed ? {items, principal, total, revision} : null;
+    modal.dataset.unsaved = String(changed);
+    draftBar.hidden = true;
   }
+
+  function clearDraft() {
+    try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
+    draft = null;
+    modal.dataset.unsaved = "false";
+    draftBar.hidden = true;
+  }
+
+  for (const input of [form.elements.principal, form.elements.total_asset]) {
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid");
+      updateChanges();
+      saveDraft();
+    });
+  }
+  window.addEventListener("beforeunload", event => {
+    if (!draft) return;
+    event.preventDefault();
+    event.returnValue = true;
+  });
 
   function draftDiffers(items) {
     if (items.length !== ORIGINAL.size) return true;
@@ -372,39 +445,48 @@ function bindManualPositionForm() {
     });
   }
 
+  let pendingDraft = null;
   function loadDraft() {
-    let raw = null;
-    try { raw = localStorage.getItem(DRAFT_KEY); } catch (e) { return; }
-    if (!raw) return;
-    let items;
-    try { items = JSON.parse(raw); } catch (e) { try { localStorage.removeItem(DRAFT_KEY); } catch (_) {} return; }
-    if (!Array.isArray(items) || !items.length || items.some(i => !i ||
-        typeof i.code !== "string" || typeof i.qty !== "string" || typeof i.cost !== "string")) return;
-    if (!draftDiffers(items)) { try { localStorage.removeItem(DRAFT_KEY); } catch (_) {} return; }
+    pendingDraft = draft;
+    if (!pendingDraft) {
+      let items;
+      try { items = JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch (_) { return; }
+      if (!Array.isArray(items) || !items.length || items.some(i => !i ||
+          typeof i.code !== "string" || typeof i.qty !== "string" || typeof i.cost !== "string")) return;
+      if (!draftDiffers(items)) { clearDraft(); return; }
+      pendingDraft = {items};
+    }
+    const source = pendingDraft.revision ? "本页临时草稿" : "旧版浏览器草稿";
+    const stale = pendingDraft.revision !== revision ? " 恢复后请对照当前持仓和移除项。" : "";
     draftBar.querySelector("[data-pm-draft-text]").textContent =
-      `发现上次未保存的编辑（${items.length} 行），是否恢复？`;
+      `${source}（${pendingDraft.items.length} 行），是否恢复？${stale}`;
     draftBar.hidden = false;
-    draftBar.dataset.draft = raw;
   }
 
   form.querySelector("[data-draft-restore]")?.addEventListener("click", () => {
-    try {
-      const items = JSON.parse(draftBar.dataset.draft || "[]");
-      const restored = items.map((i) => createPositionRow({
-        manual: i.manual,
-        code: i.code,
-        name: i.name || ORIGINAL.get(i.code)?.name || "",
-        draftQty: i.qty, draftCost: i.cost,
-        latest_price: ORIGINAL.get(i.code)?.latest_price || Number(i.latest) || 0,
-      }));
-      rows.replaceChildren(...restored);
-    } catch (e) { /* ignore */ }
-    draftBar.hidden = true;
+    if (!pendingDraft) return;
+    const restored = pendingDraft.items.map(i => createPositionRow({
+      manual: i.manual,
+      code: i.code,
+      name: i.name || ORIGINAL.get(i.code)?.name || "",
+      draftQty: i.qty, draftCost: i.cost,
+      latest_price: ORIGINAL.get(i.code)?.latest_price || 0,
+    }));
+    rows.replaceChildren(...restored);
+    if (pendingDraft.revision === revision) {
+      form.elements.principal.value = pendingDraft.principal;
+      form.elements.total_asset.value = pendingDraft.total;
+    }
+    pendingDraft = null;
     updateChanges();
+    saveDraft();
+    searchInput.focus();
   });
   form.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
-    try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
-    draftBar.hidden = true;
+    if (!window.confirm("丢弃未保存的草稿？已保存的持仓不会改变。")) return;
+    clearDraft();
+    pendingDraft = null;
+    searchInput.focus();
   });
 
   // ---- 打开/关闭 ----
@@ -417,6 +499,7 @@ function bindManualPositionForm() {
     ORIGINAL.clear();
     for (const p of data.positions) ORIGINAL.set(p.code, p);
     revision = data.revision;
+    account = data.account;
     POOL = data.pool;
     renderPool();
     rows.replaceChildren(...data.positions.map(createPositionRow));
@@ -430,7 +513,12 @@ function bindManualPositionForm() {
     if (editRequest || saving || !form.hidden) return;
     const request = new AbortController();
     editRequest = request;
-    modal.hidden = false;
+    if (modal.hidden) {
+      opener = document.activeElement;
+      modal.hidden = false;
+      modal.showModal?.();
+    }
+    editMessage();
     document.body.classList.add("modal-open");
     status.textContent = "正在读取持仓…";
     retry.hidden = true;
@@ -459,21 +547,30 @@ function bindManualPositionForm() {
   }
 
   function closeModal() {
+    if (saving || modal.hidden) return;
+    if (draft && !form.hidden && draftBar.hidden &&
+        !window.confirm("尚未保存。关闭后仅在本页保留临时草稿，刷新或离开页面会丢失。确定关闭？")) return;
     editRequest?.abort();
     editRequest = null;
+    modal.close?.();
     modal.hidden = form.hidden = submitBtn.disabled = true;
+    if (opener && opener !== document.body) opener.focus();
+    else document.querySelector("[data-open-position-modal]")?.focus();
     document.body.classList.remove("modal-open");
     clearTimeout(searchTimer);
     searchSeq++;
     closeSuggest();
     form.reset();
+    form.querySelector(".pm-account").open = false;
+    for (const input of [form.elements.principal, form.elements.total_asset]) input.removeAttribute("aria-invalid");
     rows.replaceChildren();
     ORIGINAL.clear();
     POOL = [];
     revision = null;
     changesBox.textContent = "";
     draftBar.hidden = true;
-    delete draftBar.dataset.draft;
+    pendingDraft = account = null;
+    editMessage();
   }
 
   retry.addEventListener("click", openModal);
@@ -484,8 +581,13 @@ function bindManualPositionForm() {
       if (event.target === modal) closeModal();
     });
   }
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && modal && !modal.hidden) closeModal();
+  modal.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeModal();
+  });
+  form.addEventListener("keydown", event => {
+    // 在数字框内用回车结束输入，不应直接覆盖持仓。
+    if (event.key === "Enter" && !event.isComposing && event.target.tagName === "INPUT") event.preventDefault();
   });
 
   addButton.addEventListener("click", () => {
@@ -502,7 +604,9 @@ function bindManualPositionForm() {
     if (!removeButton) return;
     const row = removeButton.closest("[data-position-row]");
     if (!row) return;
+    const focus = row.nextElementSibling || row.previousElementSibling;
     row.remove();
+    (focus?.querySelector(".pm-qty") || addButton).focus();
     updateChanges();
     saveDraft();
   });
@@ -512,16 +616,21 @@ function bindManualPositionForm() {
     event.preventDefault();
     if (modal.hidden || form.hidden || editRequest || saving) return;
     const items = collectRows();
-    const err = validate(items);
-    if (err) { showToast(err); return; }
+    const err = validate(items, true);
+    if (err) { changesBox.textContent = err; return; }
     const principal = readDecimal(form.elements.principal.value);
     const totalAsset = readDecimal(form.elements.total_asset.value);
     if (!Number.isFinite(principal) || !Number.isFinite(totalAsset)) {
-      showToast("请在账户设置中填写有效的本金和总资产。");
+      form.querySelector(".pm-account").open = true;
+      const input = !Number.isFinite(principal) ? form.elements.principal : form.elements.total_asset;
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", "pm-error");
+      editMessage(!Number.isFinite(principal) ? "请在账户设置中填写有效的本金。" : "请在账户设置中填写有效的总资产。");
+      input.focus();
       return;
     }
     const removals = [...ORIGINAL.values()].filter((p) => !items.some((i) => i.code === p.code));
-    if (removals.length && !window.confirm(`将清仓 ${removals.length} 只：${removals.map((r) => r.name || r.code).join("、")}。确认保存？`)) return;
+    if (removals.length && !window.confirm(`将从持仓清单移除 ${removals.length} 只（${removals.map((r) => r.name || r.code).join("、")}）。不会向券商下单。确认保存？`)) return;
     const payload = {
       revision,
       account: {principal, total_asset: totalAsset},
@@ -533,6 +642,13 @@ function bindManualPositionForm() {
     };
     submitBtn.disabled = true;
     saving = true;
+    form.inert = true;
+    form.setAttribute("aria-busy", "true");
+    loadBox.hidden = false;
+    retry.hidden = true;
+    status.textContent = "正在保存变更…";
+    status.scrollIntoView({block: "nearest"});
+    editMessage();
     submitBtn.textContent = "保存中…";
     try {
       const response = await fetch(apiUrl("/api/positions/manual"), {
@@ -543,14 +659,24 @@ function bindManualPositionForm() {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof result.detail === "string"
         ? result.detail : "持仓更新失败，请核对输入。");
-      try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
-      showToast(result.message || "持仓已更新。");
-      try { window.sessionStorage.setItem("jungle-scroll-restore", String(window.scrollY || 0)); } catch (_) {}
+      clearDraft();
+      status.textContent = result.message || "持仓已更新。";
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("update")) {
+        url.searchParams.delete("update");
+        window.history.replaceState(null, "", url);
+      }
+      try { window.sessionStorage.setItem(SCROLL_STATE_KEY, String(window.scrollY || 0)); } catch (_) {}
       window.setTimeout(() => window.location.reload(), 1200);
     } catch (error) {
       showToast(error.message || "持仓更新失败，请检查输入。");
       saving = false;
+      form.inert = false;
+      form.setAttribute("aria-busy", "false");
+      loadBox.hidden = true;
       submitBtn.disabled = form.hidden;
+      submitBtn.focus({preventScroll: true});
+      editMessage(error.message || "持仓更新失败，请检查输入。");
       submitBtn.textContent = "保存变更";
     }
   });
@@ -577,7 +703,9 @@ function bindReportDatePicker() {
   );
   const activeDate = parseIsoDate(control.dataset.currentDate) || new Date();
   let activeMonth = new Date(activeDate.getFullYear(), activeDate.getMonth(), 1);
-  let requestId = 0;
+  let requestId = 0, retryDate;
+  const retry = document.querySelector("[data-report-retry]");
+  retry.addEventListener("click", () => loadReport(retryDate));
 
   function parseIsoDate(value) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
@@ -605,13 +733,13 @@ function bindReportDatePicker() {
       const hasReport = availableDates.has(key);
       const isActive = key === control.dataset.currentDate;
       cells.push(
-        `<button type="button" class="${hasReport ? "has-report" : ""} ${isActive ? "active" : ""}" data-report-day="${key}" ${hasReport ? "" : "disabled"}>${day}</button>`,
+        `<button type="button" class="${hasReport ? "has-report" : ""} ${isActive ? "active" : ""}" data-report-day="${key}" aria-label="${key}" aria-pressed="${isActive}" ${hasReport ? "" : "disabled"}>${day}</button>`,
       );
     }
     calendar.innerHTML = `
       <div class="calendar-head">
         <button type="button" data-calendar-prev aria-label="上个月">‹</button>
-        <strong>${year}.${pad(month + 1)}</strong>
+        <strong aria-live="polite">${year} 年 ${month + 1} 月</strong>
         <button type="button" data-calendar-next aria-label="下个月">›</button>
       </div>
       <div class="calendar-week">
@@ -623,10 +751,10 @@ function bindReportDatePicker() {
 
   function placeCalendar() {
     const rect = button.getBoundingClientRect();
-    const width = Math.min(236, window.innerWidth - 16);
-    const left = clamp(rect.right - width, 8, window.innerWidth - width - 8);
-    const top = clamp(rect.bottom + 8, 8, window.innerHeight - 286);
+    const width = Math.min(316, window.innerWidth - 16);
     calendar.style.width = `${width}px`;
+    const left = clamp(rect.right - width, 8, window.innerWidth - width - 8);
+    const top = clamp(rect.bottom + 8, 8, window.innerHeight - calendar.offsetHeight - 8);
     calendar.style.left = `${left}px`;
     calendar.style.top = `${top}px`;
   }
@@ -634,6 +762,8 @@ function bindReportDatePicker() {
   async function loadReport(dateKey) {
     if (!availableDates.has(dateKey)) return;
     const id = ++requestId;
+    retry.hidden = true;
+    content.setAttribute("aria-busy", "true");
     content.classList.add("loading");
     if (timeLabel) timeLabel.textContent = `正在加载 ${dateKey} 的报告…`;
     try {
@@ -648,14 +778,20 @@ function bindReportDatePicker() {
       if (timeLabel) {
         timeLabel.textContent = payload.updated_at ? `更新于 ${payload.updated_at}` : "暂无同步时间";
       }
-      renderCalendar();
+      if (calendar.hidden) renderCalendar();
     } catch (error) {
       if (id !== requestId) return;
-      const message = `${dateKey} 报告加载失败，请重新选择日期重试。`;
+      retryDate = dateKey;
+      retry.hidden = false;
+      const previous = content.innerHTML ? `下方保留 ${control.dataset.currentDate} 的报告。` : "";
+      const message = `${dateKey} 报告加载失败。${previous}`;
       if (timeLabel) timeLabel.textContent = message;
       showToast(error.message || message);
     } finally {
-      if (id === requestId) content.classList.remove("loading");
+      if (id === requestId) {
+        content.classList.remove("loading");
+        content.setAttribute("aria-busy", "false");
+      }
     }
   }
 
@@ -665,7 +801,11 @@ function bindReportDatePicker() {
   function showCalendar(open) {
     calendar.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
-    if (open) placeCalendar();
+    if (open) {
+      renderCalendar();
+      placeCalendar();
+      (calendar.querySelector(".active") || calendar.querySelector("[data-report-day]:enabled"))?.focus();
+    }
   }
 
   button.addEventListener("click", (event) => {
@@ -680,16 +820,19 @@ function bindReportDatePicker() {
     if (event.target.closest("[data-calendar-prev]")) {
       activeMonth = new Date(activeMonth.getFullYear(), activeMonth.getMonth() - 1, 1);
       renderCalendar();
+      calendar.querySelector("[data-calendar-prev]").focus();
       return;
     }
     if (event.target.closest("[data-calendar-next]")) {
       activeMonth = new Date(activeMonth.getFullYear(), activeMonth.getMonth() + 1, 1);
       renderCalendar();
+      calendar.querySelector("[data-calendar-next]").focus();
       return;
     }
     const dayButton = event.target.closest("[data-report-day]");
     if (!dayButton || dayButton.disabled) return;
     showCalendar(false);
+    button.focus?.();
     loadReport(dayButton.dataset.reportDay);
   });
 
@@ -697,6 +840,9 @@ function bindReportDatePicker() {
     if (!calendar.hidden && !control.contains(event.target)) showCalendar(false);
   });
 
+  control.addEventListener("focusout", event => {
+    if (event.relatedTarget && !control.contains(event.relatedTarget)) showCalendar(false);
+  });
   control.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !calendar.hidden) {
       showCalendar(false);
@@ -995,11 +1141,11 @@ function openKlineSettings() {
             <button type="button" data-k-form="basic">基本K线</button>
             <button type="button" data-k-form="strategy">策略指标版</button>
           </div>
-          <div class="k-sheet-note" data-k-form-note hidden>按 MA5×MA20 策略状态染色：红=多头持有、绿=空头观望；B买/S卖/T做T。与回测页均线策略同口径。</div>
+          <div class="k-sheet-note" data-k-form-note hidden>按 MA5 与 MA20 交叉状态染色。红色为多头持有，绿色为空头观望。B 表示买入模拟信号，S 表示卖出，T 提示偏离 MA5。</div>
           <div class="k-sheet-group">提示信号</div>
-          <div class="k-sheet-toggle-row"><span>神奇九转 <i class="k-info" title="与4根前收盘比较，连续同向达6才显示，未满9中断则隐藏，满9保留。暂表示盘中未确认，收盘后刷新确认。">i</i></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转"></button></div>
-          <div class="k-sheet-toggle-row"><span>多空信号 <i class="k-info" title="MA5 上穿 MA20 提示「多」，下穿提示「空」">i</i></span><button type="button" class="k-switch" data-k-toggle="bs" role="switch" aria-label="多空信号"></button></div>
-          <div class="k-sheet-toggle-row"><span>筹码分布 <i class="k-info" title="按成交量分布估算的持仓成本峰，铺在K线背后">i</i></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布"></button></div>
+          <div class="k-sheet-toggle-row"><span>神奇九转<small id="k-nine-how">与 4 日前收盘相比，连续 6 次开始显示，未满 9 中断则隐藏，满 9 保留。「暂」表示收盘后需刷新确认。</small></span><button type="button" class="k-switch" data-k-toggle="nine" role="switch" aria-label="神奇九转" aria-describedby="k-nine-how"></button></div>
+          <div class="k-sheet-toggle-row"><span>多空信号<small id="k-bs-how">仅基本 K 线显示。MA5 上穿 MA20 提示「多」，下穿提示「空」。</small></span><button type="button" class="k-switch" data-k-toggle="bs" role="switch" aria-label="多空信号" aria-describedby="k-bs-how"></button></div>
+          <div class="k-sheet-toggle-row"><span>筹码分布<small id="k-chips-how">按当前加载的整段成交量估算。切换查看日期不改变此分布，逐日换手估算见信号中心。</small></span><button type="button" class="k-switch" data-k-toggle="chips" role="switch" aria-label="筹码分布" aria-describedby="k-chips-how"></button></div>
           <div class="k-sheet-foot">设置自动保存，对所有持仓K线生效</div>
         </div>
       </div>`;
@@ -1030,7 +1176,7 @@ function openKlineSettings() {
         event.preventDefault();
         closeKlineSettings();
       } else if (event.key === "Tab") {
-        const buttons = sheet.querySelectorAll("button");
+        const buttons = sheet.querySelectorAll("button:not(:disabled)");
         const first = buttons[0];
         const last = buttons[buttons.length - 1];
         if (event.shiftKey && document.activeElement === first) {
@@ -1044,6 +1190,7 @@ function openKlineSettings() {
     });
   }
   syncKSettingsUI();
+  document.querySelector(".container").inert = true;
   sheet.classList.add("open");
   document.body.style.overflow = "hidden";
   sheet.querySelector("[data-k-close]").focus();
@@ -1052,14 +1199,19 @@ function closeKlineSettings() {
   const sheet = document.getElementById("k-settings-sheet");
   if (!sheet?.classList.contains("open")) return;
   sheet.classList.remove("open");
+  document.querySelector(".container").inert = false;
   document.body.style.overflow = "";
   document.getElementById("chart-settings").focus();
 }
 function syncKSettingsUI() {
   const sheet = document.getElementById("k-settings-sheet");
   if (!sheet) return;
-  sheet.querySelectorAll("[data-k-ind]").forEach((b) => b.classList.toggle("active", b.dataset.kInd === K_SETTINGS.indicator));
-  sheet.querySelectorAll("[data-k-form]").forEach((b) => b.classList.toggle("active", b.dataset.kForm === K_SETTINGS.form));
+  sheet.querySelectorAll("[data-k-ind], [data-k-form]").forEach(b => {
+    const active = b.dataset.kInd === K_SETTINGS.indicator || b.dataset.kForm === K_SETTINGS.form;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  sheet.querySelector('[data-k-toggle="bs"]').disabled = K_SETTINGS.form === "strategy";
   const note = sheet.querySelector("[data-k-form-note]");
   if (note) note.hidden = K_SETTINGS.form !== "strategy";
   sheet.querySelectorAll("[data-k-toggle]").forEach((b) => {
@@ -1092,7 +1244,7 @@ function ensureKlineState(el) {
 }
 
 function klineGeometry(el, state) {
-  const width = Math.max(300, Math.floor(el.clientWidth || 320));
+  const width = Math.max(160, Math.floor(el.clientWidth || 320));
   const height = clamp(Math.round(width * 0.48), 176, 380);
   const pad = { top: 8, right: 6, bottom: 20, left: 36 };
   const plotW = width - pad.left - pad.right;
@@ -1154,6 +1306,8 @@ function calcChipDistribution(points, binCount) {
 function renderKlineChart(el) {
   const state = ensureKlineState(el);
   const points = state.points;
+  const controls = el.ownerDocument?.getElementById("chart-controls");
+  if (controls) controls.hidden = !points.length;
   if (!points.length) {
     el.innerHTML = '<p class="kline-empty">暂无K线数据</p>';
     return;
@@ -1314,6 +1468,7 @@ function renderKlineChart(el) {
     const selected = selectedIndex >= 0 && selectedIndex < view.length ? view[selectedIndex] : last;
     const selectedLocal = selectedIndex >= 0 && selectedIndex < view.length ? selectedIndex : view.length - 1;
     const selectedGlobal = state.start + selectedLocal;
+    state.selected = selectedGlobal;
     const previous = points[selectedGlobal - 1];
     const changePercent = previous && previous.close ? ((selected.close - previous.close) / previous.close) * 100 : null;
     const changeClass = changePercent === null ? "" : changePercent >= 0 ? "gain" : "loss";
@@ -1325,7 +1480,7 @@ function renderKlineChart(el) {
       .map((l) => {
         const v = l.slice[selectedLocal];
         if (v == null || !Number.isFinite(v)) return "";
-        return `<span style="color:${l.color}">${l.name}:${fmtPrice(v)}</span>`;
+        return `<span style="--indicator-color:${l.color}">${l.name}:${fmtPrice(v)}</span>`;
       })
       .join("");
     // 策略形态状态读数
@@ -1333,15 +1488,31 @@ function renderKlineChart(el) {
       ? `<span class="k-strat-state ${strat.state[selectedGlobal] === 1 ? "st-long" : "st-short"}">${strat.state[selectedGlobal] === 1 ? "策略·多头持有" : "策略·空头观望"}</span>`
       : "";
 
+    const turn = nine && (nine.low[selectedGlobal] || nine.high[selectedGlobal]);
+    const signal = (strat?.marks ?? crossMarks).find(m => m.i === selectedGlobal);
+    const readings = [
+      turn && `${nine.low[selectedGlobal] ? '低' : '高'}九转 ${turn}${selectedGlobal === points.length - 1 && nine.pending ? '（盘中暂定）' : ''}`,
+      signal && (strat ? `策略 ${signal.type}` : signal.type === 'B' ? '均线上穿' : '均线下穿'),
+    ].filter(Boolean).join(" · ");
     const tip = `
-      <strong>${selected.date}</strong>
+      <strong>${selected.date} ${readings}</strong>
       <span class="${changeClass}">涨幅 ${fmtPercent(changePercent)}</span>
       <span>开 ${fmtPrice(selected.open)}</span>
       <span>收 ${fmtPrice(selected.close)}</span>
       <span>高 ${fmtPrice(selected.high)}</span>
       <span>低 ${fmtPrice(selected.low)}</span>
-      ${chips.max > 0 ? `<span class="k-chip-hint">峰 ${fmtPrice(chips.peakPrice)} · 均 ${fmtPrice(chips.avgCost)}</span>` : ""}
+      ${chips.max > 0 ? `<span class="k-chip-hint">全段估算峰 ${fmtPrice(chips.peakPrice)} · 均 ${fmtPrice(chips.avgCost)}</span>` : ""}
     `;
+    if (controls) {
+      const slider = controls.querySelector("#chart-cursor");
+      slider.max = points.length - 1;
+      slider.value = selectedGlobal;
+      const text = (tip + stratLegend + legend).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+      slider.setAttribute("aria-valuetext", text);
+      const range = controls.querySelector("#chart-range");
+      const label = `显示 ${state.visible} 日 · ${selected.date}`;
+      if (range.textContent !== label) range.textContent = label;
+    }
     return { tip, legend: stratLegend + legend, selectedX, selectedY };
   }
 
@@ -1425,6 +1596,35 @@ function selectKlineAt(el, clientX) {
 function bindKlineInteraction(el) {
   if (el._klineBound) return;
   el._klineBound = true;
+  const controls = document.getElementById("chart-controls");
+  const cursor = controls.querySelector("#chart-cursor");
+  function goTo(index) {
+    const state = ensureKlineState(el);
+    if (!state.points.length) return;
+    state.selected = clamp(index, 0, state.points.length - 1);
+    const start = clamp(state.start, state.selected - state.visible + 1, state.selected);
+    if (start === state.start && !state.pendingFrame) return state.updateSelection();
+    state.start = start;
+    scheduleKlineRender(el);
+  }
+  cursor.addEventListener("input", () => goTo(Number(cursor.value)));
+  controls.addEventListener("click", event => {
+    const action = event.target.closest("[data-k-action]")?.dataset.kAction;
+    if (!action) return;
+    const state = ensureKlineState(el);
+    const n = state.points.length;
+    if (!n) return;
+    if (action === "prev" || action === "next") return goTo(state.selected + (action === "next" ? 1 : -1));
+    if (action === "reset") {
+      state.visible = Math.min(60, n);
+      state.start = n - state.visible;
+      state.selected = n - 1;
+      scheduleKlineRender(el);
+      return;
+    }
+    const ratio = (state.selected + .5 - state.start) / state.visible;
+    setKlineVisibleAround(el, Math.round(state.visible * (action === "in" ? .75 : 1.4)), ratio);
+  });
   el.addEventListener("pointerdown", (event) => {
     const state = ensureKlineState(el);
     if (!state.points.length) return;
@@ -1496,7 +1696,7 @@ function bindKlineInteraction(el) {
     "wheel",
     (event) => {
       const state = ensureKlineState(el);
-      if (!state.points.length) return;
+      if (!state.points.length || event.ctrlKey || event.metaKey || !event.shiftKey) return;
       event.preventDefault();
       const geom = klineGeometry(el, state);
       const rect = el.getBoundingClientRect();
@@ -1554,13 +1754,16 @@ function bindPositionChart() {
   const chart = document.getElementById("position-kline");
   const status = document.getElementById("chart-status");
   const search = document.getElementById("chart-search");
+  const filterResult = document.getElementById("chart-filter-result");
+  const retry = document.getElementById("chart-retry");
   const initial = JSON.parse(document.getElementById("position-kline-data").textContent);
   const initialCode = [...stock.options].find(option => option.defaultSelected).value;
   // 只在当前页面保留最近查看的图表，切回持仓先显示上次快照并立即校验。
   const recent = new Map();
   let request;
 
-  async function showStock(cached) {
+  async function showStock(cached, force = false) {
+    retry.hidden = true;
     request?.abort();
     const controller = new AbortController();
     request = controller;
@@ -1568,10 +1771,10 @@ function bindPositionChart() {
     const code = option.value;
     const held = option.hasAttribute("data-held");
     const endpoint = `/api/${held ? "positions" : "charts"}/${encodeURIComponent(code)}/kline`;
-    let data = cached || recent.get(code) || (!held ? initial : null);
+    let data = cached || recent.get(code) || (code === initialCode ? initial : null);
 
     function display(message = "") {
-      const latest = data?.latest_date ? `最新交易日 ${data.latest_date}` : "暂无日 K 数据";
+      const latest = data?.latest_date ? `日 K 截至 ${data.latest_date}${data.needs_refresh ? '（可能滞后）' : ''}` : "暂无日 K 数据";
       status.textContent = !data ? message : [latest, message].filter(Boolean).join(" · ");
       const signalDate = document.getElementById("signal-chart-date");
       if (signalDate) signalDate.textContent = data?.latest_date || "—";
@@ -1591,28 +1794,30 @@ function bindPositionChart() {
     }
 
     try {
-      if (!data || (held && !cached)) {
+      if (force || !data || (held && !cached)) {
         display(data ? "正在核对缓存" : "正在加载");
-        data = await load(endpoint);
+        data = await load(force && held ? `${endpoint}?refresh=1` : endpoint);
         if (controller.signal.aborted) return;
       }
-      if (held && data.needs_refresh) {
+      if (!force && held && data.needs_refresh) {
         display("正在检查更新");
         data = await load(`${endpoint}?refresh=1`);
         if (controller.signal.aborted) return;
         display(data.checked ? "" : "暂未获取到更新");
       } else {
-        display();
+        display(data.checked === false ? "暂未获取到更新" : "");
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      display("加载失败，请稍后重试");
+      retry.hidden = false;
+      display(data ? "加载失败，保留上次行情" : "加载失败，请稍后重试");
       if (!data) {
         document.getElementById("chart-regime-status").textContent = "暂无分析数据";
         return;
       }
     }
 
+    if (!data?.kline?.length || data.checked === false) retry.hidden = false;
     recent.delete(code);
     recent.set(code, data);
     if (recent.size > 8) recent.delete(recent.keys().next().value);
@@ -1630,9 +1835,12 @@ function bindPositionChart() {
 
   function filterStocks() {
     const query = search.value.trim().toLowerCase();
-    for (const option of stock.options) {
-      option.hidden = !option.selected && !option.textContent.toLowerCase().includes(query);
-    }
+    const matches = [...stock.options].filter(option => option.textContent.toLowerCase().includes(query));
+    for (const option of stock.options) option.hidden = !option.selected && !matches.includes(option);
+    filterResult.hidden = !query;
+    filterResult.textContent = matches.length ?
+      `匹配 ${matches.length} 只。${matches.length === 1 ? '按回车查看。' : '从列表切换股票。'}` : "未匹配可选股票，仍显示当前图表。";
+    return matches;
   }
 
   function changeStock() {
@@ -1649,6 +1857,16 @@ function bindPositionChart() {
     showStock();
   }
 
+  retry.addEventListener("click", () => showStock(null, true));
+  search.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    const matches = filterStocks();
+    if (matches.length !== 1) return;
+    stock.value = matches[0].value;
+    changeStock();
+    stock.focus();
+  });
   search.addEventListener("input", filterStocks);
   stock.addEventListener("change", changeStock);
   document.getElementById("chart-settings").addEventListener("click", openKlineSettings);
@@ -1700,11 +1918,20 @@ bindNewsCards();
 
 // ETF资金流向（双维度：盘中主力净流入 + 当日申购净流入T+1）
 let _etfData = null;
+let _etfBusy = false;
+function etfText(value) {
+    return String(value ?? '—').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 let _etfTab = 'realtime';
 
 async function loadETFFlow() {
     const listEl = document.getElementById('etf-flow-list');
-    if (!listEl) return;
+    if (!listEl || _etfBusy) return;
+    _etfBusy = true;
+    const reload = document.getElementById('etf-refresh');
+    reload.disabled = true;
+    reload.textContent = '读取中…';
+    listEl.setAttribute('aria-busy', 'true');
     try {
         const response = await fetch(apiUrl('/api/etf-moneyflow'));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1718,7 +1945,16 @@ async function loadETFFlow() {
     } catch (err) {
         console.error('加载ETF资金流向失败:', err);
         document.getElementById('etf-update-time').textContent = '读取失败';
-        listEl.innerHTML = '<div class="etf-loading">加载失败，请刷新重试</div>';
+        if (!_etfData?.items?.length && !_etfData?.apply?.top_inflow?.length) {
+            listEl.innerHTML = '<div class="etf-loading">加载失败，请点击上方按钮重试</div>';
+        } else {
+            document.getElementById('etf-update-time').textContent = `读取失败，保留上次结果（${_etfData.readAt} 读取）`;
+        }
+    } finally {
+        _etfBusy = false;
+        reload.disabled = false;
+        reload.textContent = '重新读取';
+        listEl.setAttribute('aria-busy', 'false');
     }
 }
 
@@ -1740,31 +1976,32 @@ function renderETFTab() {
             return;
         }
         timeEl.textContent = `页面读取于 ${data.readAt}（北京时间）`;
-        const totalInflow = items.filter(x => x.main_net_inflow > 0).reduce((s, x) => s + x.main_net_inflow, 0);
+        const totalInflow = items.every(x => Number.isFinite(x.main_net_inflow))
+            ? items.reduce((s, x) => s + x.main_net_inflow, 0) : null;
         const top = items[0];
         summaryEl.innerHTML = `
-            <div class="etf-summary-card"><div class="label">TOP15净流入合计</div><div class="value ${totalInflow > 0 ? 'positive' : 'negative'}">${formatMoney(totalInflow)}</div></div>
-            <div class="etf-summary-card"><div class="label">最强流入</div><div class="value positive" style="font-size:13px;">${(top.name || '').slice(0, 8)}</div></div>
+            <div class="etf-summary-card"><div class="label">榜内 ${items.length} 只净额合计</div><div class="value ${totalInflow > 0 ? 'positive' : 'negative'}">${formatMoney(totalInflow)}</div></div>
+            <div class="etf-summary-card"><div class="label">净额最高</div><div class="value" style="font-size:13px;">${etfText(top.name)}</div></div>
             <div class="etf-summary-card"><div class="label">统计口径</div><div class="value" style="font-size:13px;">超大单+大单净额</div></div>
         `;
         listEl.innerHTML = `
-            <table class="etf-flow-table">
+            <table class="etf-flow-table" aria-label="盘中主力净流入">
                 <thead><tr><th>ETF</th><th>现价</th><th>涨跌幅</th><th class="etf-hide-mobile">成交额</th><th>主力净流入</th></tr></thead>
                 <tbody>
                 ${items.map(it => {
                     const chgCls = it.change_pct > 0 ? 'gain' : it.change_pct < 0 ? 'loss' : 'neutral';
                     const flowCls = it.main_net_inflow > 0 ? 'positive' : 'negative';
                     return `<tr>
-                        <td class="etf-name-cell"><span class="n">${it.name}</span><span class="c">${it.code}</span></td>
-                        <td>${(it.price || 0).toFixed(3)}</td>
-                        <td class="${chgCls}">${it.change_pct > 0 ? '+' : ''}${(it.change_pct || 0).toFixed(2)}%</td>
-                        <td class="etf-hide-mobile neutral">${formatMoney(it.amount || 0)}</td>
+                        <th scope="row" class="etf-name-cell"><span class="n">${etfText(it.name)}</span><span class="c">${etfText(it.code)}</span></th>
+                        <td>${it.price > 0 ? it.price.toFixed(3) : "—"}</td>
+                        <td class="${chgCls}">${it.change_pct > 0 ? '+' : ''}${Number.isFinite(it.change_pct) ? it.change_pct.toFixed(2) + "%" : "—"}</td>
+                        <td class="etf-hide-mobile neutral">${formatMoney(it.amount)}</td>
                         <td class="inflow-cell ${flowCls}">${it.main_net_inflow > 0 ? '+' : ''}${formatMoney(it.main_net_inflow)}</td>
                     </tr>`;
                 }).join('')}
                 </tbody>
             </table>`;
-        noteEl.textContent = '盘中主力净流入＝当日超大单+大单买卖净额，反映二级市场大资金动向（股票/跨境/商品型ETF，剔除债基）。';
+        noteEl.textContent = '主力净流入为超大单和大单买卖净额。新浪行情最多缓存约 3 分钟，页面读取时间与成交时间可能不同。金额单位为元。';
     } else {
         const apply = data.apply;
         if (!apply || !apply.top_inflow || !apply.top_inflow.length) {
@@ -1774,45 +2011,49 @@ function renderETFTab() {
             noteEl.textContent = '';
             return;
         }
-        timeEl.textContent = `数据日期 ${apply.data_date}（T+1官方份额）`;
+        timeEl.textContent = `数据日期 ${apply.data_date || "未知"}（T+1 官方份额）`;
         summaryEl.innerHTML = `
-            <div class="etf-summary-card"><div class="label">净申购ETF数</div><div class="value positive">${apply.inflow_count} 只</div></div>
+            <div class="etf-summary-card"><div class="label">净申购ETF数</div><div class="value positive">${etfText(apply.inflow_count)} 只</div></div>
             <div class="etf-summary-card"><div class="label">净申购总额</div><div class="value positive">${formatMoney(apply.total_inflow)}</div></div>
             <div class="etf-summary-card"><div class="label">净赎回总额</div><div class="value negative">${formatMoney(apply.total_outflow)}</div></div>
         `;
         listEl.innerHTML = `
-            <table class="etf-flow-table">
+            <table class="etf-flow-table" aria-label="申购净流入">
                 <thead><tr><th>ETF</th><th>现价</th><th class="etf-hide-mobile">份额变动</th><th>申购净流入</th></tr></thead>
                 <tbody>
                 ${apply.top_inflow.map(it => {
                     const chgCls = it.change_pct > 0 ? 'gain' : it.change_pct < 0 ? 'loss' : 'neutral';
                     const flowCls = it.net_inflow > 0 ? 'positive' : 'negative';
-                    const deltaTxt = it.delta_shares > 0 ? '+' + (it.delta_shares / 1e8).toFixed(2) + '亿份' : (it.delta_shares / 1e8).toFixed(2) + '亿份';
+                    const deltaTxt = !Number.isFinite(it.delta_shares) ? "—" : it.delta_shares > 0 ? '+' + (it.delta_shares / 1e8).toFixed(2) + '亿份' : (it.delta_shares / 1e8).toFixed(2) + '亿份';
                     return `<tr>
-                        <td class="etf-name-cell"><span class="n">${it.name}</span><span class="c">${it.code}</span></td>
-                        <td>${(it.price || 0).toFixed(3)}</td>
+                        <th scope="row" class="etf-name-cell"><span class="n">${etfText(it.name)}</span><span class="c">${etfText(it.code)}</span></th>
+                        <td>${it.price > 0 ? it.price.toFixed(3) : "—"}</td>
                         <td class="etf-hide-mobile ${flowCls}">${deltaTxt}</td>
                         <td class="inflow-cell ${flowCls}">${it.net_inflow > 0 ? '+' : ''}${formatMoney(it.net_inflow)}</td>
                     </tr>`;
                 }).join('')}
                 </tbody>
             </table>`;
-        noteEl.textContent = '申购净流入＝交易所官方份额变动 × 单位净值，一级市场申赎（机构建仓），为收盘后确认的 T+1 数据。';
+        noteEl.textContent = '申购净流入按交易所份额变动 × 单位净值估算，反映一级市场申赎，金额单位为元。';
     }
 }
 
 function bindETFTabs() {
+    document.getElementById('etf-refresh')?.addEventListener('click', loadETFFlow);
     document.querySelectorAll('.etf-tab').forEach(btn => {
         btn.addEventListener('click', () => {
             _etfTab = btn.dataset.etfTab;
-            document.querySelectorAll('.etf-tab').forEach(b => b.classList.toggle('active', b === btn));
+            document.querySelectorAll('.etf-tab').forEach(b => {
+                b.classList.toggle('active', b === btn);
+                b.setAttribute('aria-pressed', String(b === btn));
+            });
             renderETFTab();
         });
     });
 }
 
 function formatMoney(value) {
-    value = value || 0;
+    if (!Number.isFinite(value)) return "—";
     const abs = Math.abs(value);
     if (abs >= 100000000) {
         return (value / 100000000).toFixed(2) + '亿';
@@ -1867,6 +2108,7 @@ async function loadPositionRegime(refresh = false) {
     const poolEl = document.getElementById('regime-pool');
     listEl.dataset.scanning = '1';
     const rescan = document.getElementById('regime-rescan-btn');
+    const restoreRescan = rescan && document.activeElement === rescan;
     if (rescan) {
         rescan.disabled = true;
         rescan.textContent = '扫描中…';
@@ -2020,6 +2262,9 @@ async function loadPositionRegime(refresh = false) {
             rescan.disabled = false;
             rescan.textContent = '重新扫描';
         }
+        if (restoreRescan && document.activeElement === document.body) {
+            document.getElementById('regime-rescan-btn')?.focus({preventScroll:true});
+        }
     }
 }
 
@@ -2056,12 +2301,29 @@ function isCnTradingRefreshWindow() {
 }
 
 function bindAutoRefresh() {
-  if (!document.querySelector(".positions-section")) return;
+  const toggle = document.getElementById("auto-holdings");
+  if (!toggle) return;
+  const key = "jungle-auto-refresh", hint = document.getElementById("refresh-hint");
+  const reload = () => {
+    try { window.sessionStorage.setItem(SCROLL_STATE_KEY, String(window.scrollY || 0)); } catch (_) {}
+    window.location.reload();
+  };
+  const editor = document.querySelector("[data-position-modal]");
+  const calendar = document.querySelector("[data-report-calendar]");
+  try { toggle.checked = localStorage.getItem(key) !== "off"; } catch (_) {}
+  toggle.addEventListener("change", () => {
+    hint.textContent = toggle.checked ? "已开启自动刷新" : "已暂停自动刷新";
+    try { localStorage.setItem(key, toggle.checked ? "on" : "off"); } catch (_) {}
+  });
+  document.getElementById("refresh-holdings").addEventListener("click", reload);
   window.setInterval(() => {
-    if (isCnTradingRefreshWindow()) {
-      try { window.sessionStorage.setItem(SCROLL_STATE_KEY, String(window.scrollY || 0)); } catch (_) {}
-      window.location.reload();
+    if (!toggle.checked || document.hidden || !isCnTradingRefreshWindow()) return;
+    if (!editor.hidden || editor.dataset.unsaved === "true" || (calendar && !calendar.hidden) ||
+        document.querySelector('.holdings-detail:not([hidden]), #holdings-search:focus, [data-report-date-control]:focus-within')) {
+      hint.textContent = "正在查看或编辑，本轮已跳过自动刷新";
+      return;
     }
+    reload();
   }, 15 * 60 * 1000);
 }
 

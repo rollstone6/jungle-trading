@@ -3,14 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}{% endblock %} · Jungle Trading</title>
+  <title>{% if error %}请检查输入 · {% endif %}{% block title %}{% endblock %} · Jungle Trading</title>
+  {% include "_theme_init.html" %}
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/auth.css?v=20261225a">
+  <link rel="stylesheet" href="/static/auth.css?v=20261229d">
+  <script defer src="/static/interaction.js?v=20261229d"></script>
+  <script defer src="/static/auth.js?v=20261229d"></script>
 </head>
 <body>
   <main class="{% block layout %}account{% endblock %}">
     <header>
       <div class="brand"><img src="/static/favicon.svg" width="31" height="31" alt="">Jungle Trading</div>
+      <button type="button" class="secondary" id="theme-toggle" hidden>主题</button>
       {% block navigation %}{% endblock %}
     </header>
     {% block content %}{% endblock %}

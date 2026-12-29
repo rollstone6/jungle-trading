@@ -117,6 +117,12 @@ def test_member_session_only_allows_research(site, monkeypatch):
     assert member.get("/api/positions/edit-data").status_code == 403
     assert member.post("/api/positions/manual", json={"positions": []}).status_code == 403
     assert member.get(MANAGE).status_code == 403
+    for path in (MANAGE, "/charts", "/backtest", "/quant", "/lab", "/regime"):
+        denied = member.get(path, headers={"Accept": "text/html"})
+        assert denied.status_code == 403 and "no-store" in denied.headers["cache-control"]
+        assert 'href="/research"' in denied.text and "csrf_token" not in denied.text
+    api = member.get("/api/positions/edit-data", headers={"Accept": "text/html"})
+    assert api.status_code == 403 and api.json()["detail"] == "仅管理员可以访问。"
     assert member.post(MANAGE, data=management(site.admin)[1]).status_code == 403
     assert site.admin.get("/api/positions/edit-data").status_code == 200
 

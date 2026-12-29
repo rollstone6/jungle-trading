@@ -1,5 +1,13 @@
-{% if request is defined and request.state.is_member %}
-  <a href="/research" class="on">研究中心</a>
+{% if research_topic is defined %}
+  <nav class="research-topics" aria-label="研究主题">
+    {% for slug, name, subtitle in [
+        ("funds", "基金", "跟踪"), ("rankings", "组合", "排行"), ("moneyflow", "资金", "背离"),
+        ("pboc", "央行", "操作"), ("valuation", "估值", "回测")] %}
+      <a href="/research/{{ slug }}"{% if research_topic == slug %} aria-current="page"{% endif %}>{{ name }}<span>{{ subtitle }}</span></a>
+    {% endfor %}
+  </nav>
+{% elif request is defined and request.state.is_member %}
+  <a href="/research" class="on" aria-current="{{ 'page' if request is defined and request.url.path == '/research' else 'location' }}">研究中心</a>
   <form method="post" action="/logout" style="display:flex;align-items:center;gap:10px;margin-left:auto;white-space:nowrap;font-size:13px">
     <span>{{ request.state.username }}</span>
     <button type="submit" style="cursor:pointer;color:inherit;background:transparent;border:1px solid var(--line);border-radius:16px;padding:7px 12px">退出登录</button>
@@ -9,5 +17,6 @@
   <a href="/charts">日 K 图</a>
   <a href="/quant">信号中心</a>
   <a href="/backtest">回测</a>
-  <a href="/research" class="on">研究中心</a>
+  <a href="/research" class="on" aria-current="{{ 'page' if request is defined and request.url.path == '/research' else 'location' }}">研究中心</a>
+  <a href="/admin/invitations">邀请与成员</a>
 {% endif %}

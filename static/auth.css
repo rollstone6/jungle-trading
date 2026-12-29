@@ -88,3 +88,47 @@ li p { margin: 0; }
   li { gap: 10px; }
   .fields { gap: 13px; }
 }
+
+/* 错误跟随字段并可通过键盘定位。 */
+input { border-color: #738b84; background: white; }
+input[aria-invalid] { border: 2px solid #a33028; }
+small[hidden] { display: none; }
+.field-error { color: #9b2b22; font-weight: 600; }
+.password-row { display: flex; align-items: stretch; gap: 8px; }
+.password-row input { min-width: 0; flex: 1; }
+.fields .reveal {
+  margin: 0;
+  padding: 8px 14px;
+  background: #edf6f3;
+  border-color: #738b84;
+  color: var(--teal);
+  font-size: 14px;
+}
+.fields .reveal:hover { background: #dceee8; }
+footer a, nav a { display: inline-flex; min-height: 36px; align-items: center; }
+button[aria-disabled="true"] { cursor: progress; }
+li:target { background: #edf9f4; outline: 2px solid #08725d; border-radius: 8px; padding: 12px; }
+li[id] { scroll-margin-top: 12px; }
+@media (max-width: 480px) {
+  footer a, nav a, .secondary { min-height: 44px; }
+  .copy-row button { width: 100%; }
+  .brand { flex-wrap: nowrap; }
+}
+#theme-toggle { padding: 6px 9px; min-height: 36px; font-size: 13px; }
+@media (max-width: 380px) {
+  header { gap: 8px; }
+  .brand { font-size: 14px; gap: 6px; }
+  #theme-toggle { padding-inline: 6px; }
+}
+html[data-theme="dark"] { --ink: #eef7f4; --muted: #b8cfca; --teal: #7fe6c7; --line: #375750; color-scheme: dark; }
+html[data-theme="dark"] main { background: #122624; }
+html[data-theme="dark"] a:hover { color: white; }
+html[data-theme="dark"] button { background: #096a55; }
+html[data-theme="dark"] .secondary, html[data-theme="dark"] .fields .reveal, html[data-theme="dark"] input { background: #132e29; border-color: #709c91; }
+html[data-theme="dark"] .secondary:hover, html[data-theme="dark"] .fields .reveal:hover { background: #284941; }
+html[data-theme="dark"] :focus-visible { outline-color: #83ecd0; }
+html[data-theme="dark"] .issued, html[data-theme="dark"] li:target { background: #183b33; }
+html[data-theme="dark"] li:target { outline-color: #7fe6c7; }
+html[data-theme="dark"] .danger, html[data-theme="dark"] .field-error { color: #ffa8a1; }
+html[data-theme="dark"] input[aria-invalid] { border-color: #ffa8a1; }
+html[data-theme="dark"] code, html[data-theme="dark"] [role="status"] { color: #7fe6c7; }

@@ -3,10 +3,12 @@
 {% block content %}
   <h1>邀请码注册</h1>
   <p>请使用管理员发给你的一次性邀请码。注册后自动进入研究中心，成员无法查看管理员持仓。</p>
-  <form class="fields" method="post" action="/register">
+  {% if error %}<p id="form-error" role="alert" tabindex="-1" autofocus>{{ error }} 请重新填写邀请码和密码。</p>{% endif %}
+  <form class="fields" method="post" action="/register"{% if error %} aria-describedby="form-error"{% endif %}>
     <div>
       <label for="invite_code">邀请码</label>
-      <input id="invite_code" name="invite_code" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+      <input id="invite_code" name="invite_code" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="code-hint" required>
+      <small id="code-hint">粘贴 32 位邀请码，有效期为 24 小时。</small>
     </div>
     <div>
       <label for="username">用户名</label>
@@ -25,7 +27,6 @@
       <input id="confirm_password" name="confirm_password" type="password" minlength="12" maxlength="128"
              autocomplete="new-password" required>
     </div>
-    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <button type="submit">注册并登录</button>
   </form>
   <footer>已有账号？<a href="/login">返回登录</a></footer>
