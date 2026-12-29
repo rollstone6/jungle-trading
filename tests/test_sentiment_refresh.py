@@ -29,6 +29,7 @@ def market(monkeypatch, tmp_path):
     feed = {"day": [[PRIOR, 99, 99, 100, 98], [TODAY, 99, 103, 104, 98]],
             "qt": {"sh000001": ["1", "上证指数", "000001", "103"] + [""] * 26 + ["20261229145459"]}}
     monkeypatch.setattr(ms, "datetime", Clock)
+    monkeypatch.setattr(ms, "_HISTORY", None)
     monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace(index_zh_daily_sina=lambda symbol: history))
     monkeypatch.setattr(quant_scan, "DATA_DIR", tmp_path)
     monkeypatch.setattr(ms.requests, "get", lambda *a, **kw: SimpleNamespace(
@@ -38,6 +39,31 @@ def market(monkeypatch, tmp_path):
     monkeypatch.setattr(ms, "update_breadth", lambda ds: {
         "daily": dict.fromkeys(ds, 70), "asOf": ds[-1], "status": "ok"})
     return Clock, feed, flow, history
+
+
+def test_history_retries_once_then_reuses_only_settled_rows(market, monkeypatch):
+    clock, feed, _, history = market
+    calls = []
+
+    def fetch(symbol):
+        calls.append(symbol)
+        if len(calls) in (1, 3):
+            raise ms.requests.exceptions.SSLError("connection closed")
+        return history
+
+    monkeypatch.setattr(sys.modules["akshare"], "index_zh_daily_sina", fetch)
+    assert ms.compute_sentiment()["latest"]["close"] == 103
+    feed["day"][-1][2] = 104
+    feed["qt"]["sh000001"][3] = "104"
+    assert ms.compute_sentiment()["latest"]["close"] == 104
+    assert len(calls) == 2
+    clock.hour_now = 15
+    feed["qt"]["sh000001"][30] = "20261229150001"
+    assert ms.compute_sentiment()["latest"]["close"] == 104
+    assert len(calls) == 3  # 15:00 后重查新浪，瞬断时旧历史仍可接上腾讯报价。
+    history.loc[len(history)] = [pd.Timestamp(TODAY), 100, 102, 98, 105]
+    assert ms.compute_sentiment()["latest"]["close"] == 102
+    assert len(calls) == 4
 
 
 def test_live_and_confirmed_close_are_distinct(market):
@@ -113,7 +139,7 @@ def test_older_index_never_overwrites_last_good_cache(market, tmp_path):
 
 @pytest.mark.parametrize("hour,minute,second,expected", [
     (9, 29, 45, 15), (9, 30, 0, 60), (11, 30, 0, 60), (11, 32, 0, 88 * 60),
-    (12, 59, 50, 10), (13, 0, 0, 60), (14, 59, 51, 9), (15, 0, 0, 9 * 3600),
+    (12, 59, 50, 10), (13, 0, 0, 60), (14, 59, 51, 9), (15, 0, 0, 300), (16, 0, 0, 8 * 3600),
 ])
 def test_refresh_deadline_follows_shanghai_market_clock(hour, minute, second, expected):
     start = datetime(2026, 12, 29, hour, minute, second, tzinfo=ms.SHANGHAI)
@@ -124,6 +150,8 @@ def test_refresh_deadline_follows_shanghai_market_clock(hour, minute, second, ex
     if hour >= 15:
         assert ms.refresh_after_seconds(dict(payload, intraday=True), start) == 300
         assert ms.refresh_after_seconds(dict(payload, forcePending=True), start) == 300
+    if hour >= 16:
+        assert ms.refresh_after_seconds(dict(payload, indexSource="tencent"), start) == 1800
 
 
 def test_gap_blocks_only_the_affected_breadth_window(market, monkeypatch):

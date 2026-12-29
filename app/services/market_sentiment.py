@@ -811,18 +811,50 @@ def _load_force() -> dict[str, float]:
     return force_map
 
 
+_HISTORY = None
+
+
+def _index_history(started):
+    """复用进程内已收盘的长历史，盘中仍每次独立取腾讯报价。"""
+    import akshare as ak
+
+    global _HISTORY
+    get_index = getattr(ak, "index_zh_daily_sina", None) or ak.stock_zh_index_daily
+    cached = _HISTORY
+    if cached and cached[0] is get_index:
+        _, fetched, frame = cached
+        # 15:00 后未取到当日日线时要继续检查新浪，不能让盘中缓存掩盖新收盘价。
+        current = started.hour < PROVISIONAL_CUTOFF_HOUR or frame.iloc[-1].date.date() == started.date()
+        if current and fetched.date() == started.date() and timedelta(0) <= started - fetched < timedelta(minutes=30):
+            return frame
+    try:
+        history = get_index(symbol="sh000001")
+    except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+        # 网络瞬断时，优先沿用最近一次完整历史，首次加载仅重试一次。
+        if cached and cached[0] is get_index and timedelta(0) <= started - cached[1] < timedelta(days=1):
+            return cached[2]
+        history = get_index(symbol="sh000001")
+    df = history[["date", "open", "close", "high", "low"]].copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[df.date <= pd.Timestamp(started.date())].sort_values(
+        "date", kind="stable").drop_duplicates("date", keep="last")
+    # 不能复用今天盘中尚会变化的行，或长时间缺报的数据。
+    if len(df) >= 120:
+        age = (started.date() - df.iloc[-1].date.date()).days
+        settled = 0 < age <= 3 or (age == 0 and started.hour >= PROVISIONAL_CUTOFF_HOUR)
+        closes = df["close"].astype(float)
+        if settled and closes.gt(0).all() and closes.map(math.isfinite).all():
+            _HISTORY = (get_index, started, df)
+    return df
+
+
 def compute_sentiment() -> dict:
     started = datetime.now(SHANGHAI)
     with ThreadPoolExecutor(max_workers=2) as pool:
         # 新浪长历史通常盘后才有当天这根。并行请求短日线和资金流。
         future = pool.submit(_load_force)
         tail = pool.submit(_index_tail)
-        import akshare as ak
-        get_index = getattr(ak, "index_zh_daily_sina", None) or ak.stock_zh_index_daily
-        df = get_index(symbol="sh000001").copy()
-        df["date"] = pd.to_datetime(df["date"])
-        df = df[df.date <= pd.Timestamp(started.date())].sort_values(
-            "date", kind="stable").drop_duplicates("date", keep="last")
+        df = _index_history(started)
         df, tick, extended = _extend_index(df, tail.result(), started)
         dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
         breadth = update_breadth(dates)
@@ -879,10 +911,14 @@ def refresh_after_seconds(payload, now=None) -> int:
             expiry = min(afternoon, stamp + timedelta(minutes=5)) if payload.get("indexPending") else afternoon
         elif stamp < close:
             expiry = min(stamp + timedelta(seconds=60), close)
-        elif (payload.get("asOf") != stamp.date().isoformat() or payload.get("intraday")
+        # 收盘刚过，资金流可能继续修订。腾讯补点也要等长历史追上后再缓存到次日。
+        elif (stamp.hour == PROVISIONAL_CUTOFF_HOUR
+              or payload.get("asOf") != stamp.date().isoformat() or payload.get("intraday")
               or payload.get("breadth", {}).get("status") in ("stale", "unavailable")
               or payload.get("forcePending") or payload.get("forceSource") == "none"):
             expiry = min(stamp + timedelta(minutes=5), expiry)
+        elif payload.get("indexSource") == "tencent":
+            expiry = min(stamp + timedelta(minutes=30), expiry)
     return max(0, math.ceil((expiry - now).total_seconds()))
 
 

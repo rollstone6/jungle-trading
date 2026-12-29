@@ -95,7 +95,7 @@ def test_snapshot_expiry_and_close_in_shanghai():
     assert ms.snapshot_fresh(snap, stamp + timedelta(seconds=59))
     assert not ms.snapshot_fresh(snap, stamp + timedelta(minutes=1))
     assert not ms.snapshot_fresh(snap, stamp + timedelta(minutes=2))
-    stamp = stamp.replace(hour=15)
+    stamp = stamp.replace(hour=16)
     snap["generatedAt"] = stamp.isoformat()
     assert ms.snapshot_fresh(snap, stamp + timedelta(hours=1))
     snap["asOf"] = "2024-01-05"

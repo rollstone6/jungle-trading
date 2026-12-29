@@ -353,7 +353,7 @@
             .quant-container .tab-btn .ic { display:none; }
             .scan-bar .sb-right { gap:8px; width:100%; justify-content:space-between; }
             #sent-rule { flex:1; min-width:min(122px,100%); }
-            #sent-refresh { flex:1 1 90px; }
+            #sent-refresh { flex:1 1 90px; padding-inline:8px; }
             .scan-bar .sb-left { max-width:100%; }
             .lab-subtabs .lab-subtab-btn { width:100%; }
         }
@@ -665,7 +665,7 @@
                     <option value="original">原规则</option>
                     <option value="experimental">趋势确认（实验）</option>
                 </select>
-                <button class="scan-btn" id="sent-refresh" type="button">重新计算</button></div>
+                <button class="scan-btn" id="sent-refresh" type="button">刷新数据</button></div>
                 <span class="scan-meta" id="sent-meta" aria-live="polite">加载中...</span>
             </div>
             <div class="sent-breadth-warn" id="sent-preview" role="status" hidden></div>
