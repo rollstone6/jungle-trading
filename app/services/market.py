@@ -104,7 +104,10 @@ async def fetch_kline_sina_minute(code: str, scale: int = 60, datalen: int = 102
     """
     if scale not in (60, 30, 15, 240):
         return []
-    prefix = "sh" if code.startswith(("6", "5", "9")) else "sz"
+    if code.startswith(("92", "4", "8")):
+        prefix = "bj"
+    else:
+        prefix = "sh" if code.startswith(("6", "5", "9")) else "sz"
     url = (
         "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_=/CN_MarketDataService.getKLineData"
         f"?symbol={prefix}{code}&scale={scale}&ma=no&datalen={datalen}"
@@ -113,21 +116,22 @@ async def fetch_kline_sina_minute(code: str, scale: int = 60, datalen: int = 102
     async with _client(timeout=15) as client:
         try:
             resp = await client.get(url)
+            resp.raise_for_status()
             m = re.search(r"\((\[.*\])\)", resp.text, re.S)
             if not m:
                 return []
-            items = json.loads(m.group(1))
-            return [
-                {
-                    "date": item.get("day", ""),
-                    "open": float(item.get("open", 0)),
-                    "high": float(item.get("high", 0)),
-                    "low": float(item.get("low", 0)),
-                    "close": float(item.get("close", 0)),
-                    "volume": float(item.get("volume", 0)),
-                }
-                for item in items
-            ]
+            rows = []
+            fields = ("open", "high", "low", "close", "volume")
+            for item in json.loads(m.group(1)):
+                try:
+                    if any(isinstance(item[k], bool) for k in fields):
+                        continue
+                    values = {k: float(item[k]) for k in fields}
+                    if all(math.isfinite(v) for v in values.values()):
+                        rows.append({"date": item["day"], **values})
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue  # 单行缺报不应丢掉其余行情。
+            return rows
         except Exception:
             return []
 

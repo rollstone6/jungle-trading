@@ -3,7 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ "日 K 图" if charts_page else "持仓清单" }} · 持仓工作台</title>
+    {% set period = chart_period|default('1d') %}
+    {% set period_choices = {'1d':'日 K', '60m':'60 分钟', '120m':'120 分钟'} %}
+    {% set chart_title = '日 K 图' if period == '1d' else period_choices[period] ~ '图' %}
+    <title>{{ chart_title if charts_page else "持仓清单" }} · 持仓工作台</title>
     {% include "_theme_init.html" %}
     <link rel="stylesheet" href="/static/styles.css?v=20261229d">
     {% if not charts_page %}<link rel="stylesheet" href="/static/holdings.css?v=20261229d">{% endif %}
@@ -157,6 +160,36 @@
 
 
         {% if charts_page %}
+        .chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 8px; }
+        #chart-periods {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            padding: 3px;
+            gap: 3px;
+            border-radius: 10px;
+            background: var(--panel);
+            border: 1px solid var(--line);
+        }
+        #chart-periods button {
+            min-height: 36px;
+            border: 0;
+            padding: 5px 12px;
+            border-radius: 7px;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--text-mid);
+            background: transparent;
+            box-shadow: none;
+            cursor: pointer;
+        }
+        #chart-periods button:hover { background: var(--tint-blue-bg); }
+        #chart-periods button[aria-pressed="true"] { color: #fff; background: var(--accent-grad); }
+        #chart-status { flex: 1 1 170px; color: var(--text-mid); font-variant-numeric: tabular-nums; }
+        @media (max-width: 650px) {
+            #chart-periods { width: 100%; }
+            #chart-periods button { min-height: 44px; padding-inline: 2px; }
+            #chart-status { flex-basis: 130px; margin: 0; }
+        }
         /* 与当前日 K 共用一张卡片，缩放和十字线只作用于图表。 */
         .chart-regime, .regime-panel {
             margin-top: 12px;
@@ -585,12 +618,12 @@
 
         {% if charts_page %}
         <section class="position-charts" aria-labelledby="position-charts-title">
-            <h2 id="position-charts-title">日 K 图</h2>
+            <h2 id="position-charts-title">{{ chart_title }}</h2>
             {% if selected_position %}
             {% if chart_strategy %}
             <div class="signal-context" role="note">
                 <strong>来自信号：{{ {"breakout": "突破回踩", "mean_reversion": "均值回归", "ma_cross": "双均线交叉", "accumulation": "筹码吸筹"}[chart_strategy] }}</strong>
-                <span>信号日期 {{ chart_signal_date or "—" }} · 当前图表数据至 <span id="signal-chart-date">{{ chart_data.latest_date or "—" }}</span></span>
+                <span>信号日期 {{ chart_signal_date or "—" }} · 图表末根 <span id="signal-chart-date">{{ chart_data.latest_date or "—" }}</span></span>
                 {% if chart_backtest_eligible %}
                 <a href="/backtest?code={{ selected_position.code }}&name={{ selected_position.name|urlencode }}&strategy={{ chart_strategy }}&date={{ chart_signal_date|urlencode }}">同标的、同规则进入回测</a>
                 {% else %}
@@ -609,24 +642,31 @@
                 <button type="button" class="k-gear" id="chart-settings" aria-haspopup="dialog">图表设置</button>
             </div>
             <p id="chart-filter-result" class="chart-status" role="status" hidden></p>
-            <article class="kline-card" aria-label="日 K 图">
-                <p class="chart-status" id="chart-status" role="status">
-                    {% if not chart_data %}正在加载日 K…{% elif chart_data.latest_date %}最新交易日 {{ chart_data.latest_date }}{% else %}暂无日 K 数据{% endif %}
-                </p>
-                <button type="button" class="desk-action" id="chart-retry" hidden>重试加载日 K</button>
-                <div class="mini-kline" id="position-kline" role="group" aria-label="日 K 走势" aria-describedby="chart-instructions"></div>
-                <div id="chart-controls" role="group" aria-label="查看交易日和缩放图表" hidden>
-                    <button type="button" class="desk-action" data-k-action="prev" aria-label="前一日（上一交易日）">前一日</button>
-                    <input type="range" id="chart-cursor" aria-label="查看交易日" min="0" max="0" step="1">
-                    <button type="button" class="desk-action" data-k-action="next" aria-label="后一日（下一交易日）">后一日</button>
+            <article class="kline-card" aria-labelledby="position-charts-title">
+                <div class="chart-head">
+                    <div id="chart-periods" role="group" aria-label="K 线周期">
+                        {% for key, label in period_choices.items() %}
+                        <button type="button" data-period="{{ key }}" aria-pressed="{{ 'true' if key == period else 'false' }}" aria-controls="position-kline">{{ label }}</button>
+                        {% endfor %}
+                    </div>
+                    <p class="chart-status" id="chart-status" role="status">
+                        {% if not chart_data %}正在加载{{ chart_title }}…{% elif chart_data.latest_date %}最新交易日 {{ chart_data.latest_date }}{% else %}暂无{{ chart_title }}数据{% endif %}
+                    </p>
+                    <button type="button" class="desk-action" id="chart-retry" hidden>重试加载</button>
+                </div>
+                <div class="mini-kline" id="position-kline" role="group" aria-label="{{ chart_title }}走势" aria-describedby="chart-instructions"></div>
+                <div id="chart-controls" role="group" aria-label="查看 K 线和缩放图表" hidden>
+                    <button type="button" class="desk-action" data-k-action="prev">上一根</button>
+                    <input type="range" id="chart-cursor" aria-label="查看每根 K 线" min="0" max="0" step="1">
+                    <button type="button" class="desk-action" data-k-action="next">下一根</button>
                     <div class="chart-zoom">
-                        <button type="button" class="desk-action" data-k-action="out" aria-label="缩小图表，显示更多交易日">缩小</button>
-                        <button type="button" class="desk-action" data-k-action="in" aria-label="放大图表，显示更少交易日">放大</button>
+                        <button type="button" class="desk-action" data-k-action="out" aria-label="缩小图表，显示更多 K 线">缩小</button>
+                        <button type="button" class="desk-action" data-k-action="in" aria-label="放大图表，显示更少 K 线">放大</button>
                         <button type="button" class="desk-action" data-k-action="reset">回到最新</button>
                         <span id="chart-range" role="status"></span>
                     </div>
                 </div>
-                <p id="chart-instructions" class="chart-status">点选蜡烛或移动滑块查看每日数据。滑块支持方向键，按 Home 或 End 跳到首日或末日。</p>
+                <p id="chart-instructions" class="chart-status">点选蜡烛或移动滑块查看数据。滑块支持方向键，按 Home 或 End 跳到第一根或最后一根。</p>
                 <section class="chart-regime" aria-labelledby="chart-regime-heading">
                     <div class="chart-regime-head">
                         <h3 id="chart-regime-heading">走势 × 波动</h3>
@@ -804,6 +844,6 @@
 
     <script src="/static/theme.js?v=20261229d"></script>
     {% if not charts_page %}<script src="/static/holdings.js?v=20261229d"></script>{% endif %}
-    <script src="/static/app.js?v=20261229d"></script>
+    <script src="/static/app.js?v=20261229f"></script>
 </body>
 </html>
